@@ -28,6 +28,7 @@ class SchoolSerializer(serializers.ModelSerializer):
             "max_teachers",
             "question_bank_enabled",
             "validation_workflow_enabled",
+            "pyq_analysis_enabled",
             "student_count",
             "teacher_count",
             "config",

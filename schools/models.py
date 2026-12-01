@@ -47,6 +47,12 @@ class School(models.Model):
         help_text="Controls whether the school uses the DEO -> Validator validation workflow or direct question generation.",
     )
 
+    # Super Admin configurable PYQ Trend & Summary Notes Analyzer toggle
+    pyq_analysis_enabled = models.BooleanField(
+        default=False,
+        help_text="Whether Previous Year Paper (PYQ) Trend & Summary Notes Analyzer is enabled for this organization by Super Admin.",
+    )
+
     # Reserved for future school-level configuration (e.g. logo URL, timezone,
     # feature flags). Stored as JSON so schema changes don't require migrations.
     config = models.JSONField(
