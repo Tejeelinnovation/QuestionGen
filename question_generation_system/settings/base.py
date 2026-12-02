@@ -74,6 +74,8 @@ LOCAL_APPS = [
     "generation",
     # Document Ingestion & Training Dataset Collection Engine
     "content_ingestion",
+    # Past Year Papers & Topic Revision Notes Analyzer
+    "pyq",
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
