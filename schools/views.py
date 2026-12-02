@@ -100,6 +100,22 @@ class SchoolViewSet(viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         school = serializer.save()
+        if school.pyq_analysis_enabled:
+            from users.models import Capability, CapabilityName, User, UserCapability
+
+            view_cap, _ = Capability.objects.get_or_create(name=CapabilityName.VIEW_PYQ_INSIGHTS)
+            manage_cap, _ = Capability.objects.get_or_create(name=CapabilityName.MANAGE_PYQ_PAPERS)
+            admins_qs = User.objects.filter(school=school).filter(
+                Q(user_capabilities__capability__name=CapabilityName.VIEW_SCHOOL_WIDE_CONTROLS)
+                | Q(role__in=["School Admin", "school_admin"])
+            ).distinct()
+            admin_caps = []
+            for admin_user in admins_qs:
+                admin_caps.append(UserCapability(user=admin_user, capability=view_cap, granted_by=self.request.user))
+                admin_caps.append(UserCapability(user=admin_user, capability=manage_cap, granted_by=self.request.user))
+            if admin_caps:
+                UserCapability.objects.bulk_create(admin_caps, ignore_conflicts=True)
+
         log_action(
             self.request.user,
             "school.updated",
@@ -284,6 +300,148 @@ class SchoolViewSet(viewsets.ModelViewSet):
                     "prior_users": p_users,
                 }
             return Response(result)
+
+    @action(detail=True, methods=["get", "post"], url_path="pyq-policy")
+    def pyq_policy(self, request, pk=None):
+        """
+        Manage school-level Previous Year Paper (PYQ) & Summary Notes access policy.
+        - Super Admin enables/disables `school.pyq_analysis_enabled`.
+        - School Admin (or Super Admin) chooses audience: NONE | TEACHERS | STUDENTS | BOTH.
+        """
+        school = self.get_object()
+        is_super = bool(request.user.is_superuser or request.user.has_capability("CREATE_SCHOOL"))
+        is_school_admin = bool(
+            request.user.has_capability("VIEW_SCHOOL_WIDE_CONTROLS")
+            and request.user.school_id == school.id
+        )
+        if not (is_super or is_school_admin):
+            return Response(
+                {"detail": "You do not have permission to manage this school's PYQ access policy."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        from users.models import Capability, CapabilityName, User, UserCapability
+
+        config = dict(school.config or {})
+        policy = dict(config.get("pyq_access_policy") or {})
+
+        teachers_qs = User.objects.filter(school=school).filter(
+            Q(user_capabilities__capability__name=CapabilityName.CREATE_PAPER)
+            | Q(role__in=["Teacher", "teacher"])
+        ).distinct()
+        students_qs = User.objects.filter(school=school).filter(
+            Q(user_capabilities__capability__name=CapabilityName.ATTEMPT_TEST)
+            | Q(role__in=["Student", "student"])
+        ).distinct()
+        admins_qs = User.objects.filter(school=school).filter(
+            Q(user_capabilities__capability__name=CapabilityName.VIEW_SCHOOL_WIDE_CONTROLS)
+            | Q(role__in=["School Admin", "school_admin"])
+        ).distinct()
+
+        def build_response():
+            t_enabled = bool(policy.get("teachers", False))
+            s_enabled = bool(policy.get("students", False))
+            if t_enabled and s_enabled:
+                aud = "BOTH"
+            elif t_enabled:
+                aud = "TEACHERS"
+            elif s_enabled:
+                aud = "STUDENTS"
+            else:
+                aud = "NONE"
+            return {
+                "school_id": school.id,
+                "school_name": school.name,
+                "pyq_analysis_enabled": bool(school.pyq_analysis_enabled),
+                "audience": aud,
+                "teachers": t_enabled,
+                "students": s_enabled,
+                "teacher_count": teachers_qs.filter(is_active=True).count(),
+                "student_count": students_qs.filter(is_active=True).count(),
+            }
+
+        if request.method == "GET":
+            return Response(build_response())
+
+        if not school.pyq_analysis_enabled:
+            return Response(
+                {"detail": "PYQ Analysis is disabled for this institution by the Super Admin."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        audience = str(request.data.get("audience") or "").upper().strip()
+        if audience in {"NONE", "TEACHERS", "STUDENTS", "BOTH"}:
+            enable_teachers = audience in {"TEACHERS", "BOTH"}
+            enable_students = audience in {"STUDENTS", "BOTH"}
+        elif "teachers" in request.data or "students" in request.data:
+            enable_teachers = bool(request.data.get("teachers", policy.get("teachers", False)))
+            enable_students = bool(request.data.get("students", policy.get("students", False)))
+        else:
+            return Response(
+                {"detail": "Provide 'audience' (NONE, TEACHERS, STUDENTS, BOTH) or 'teachers'/'students' booleans."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        view_cap, _ = Capability.objects.get_or_create(name=CapabilityName.VIEW_PYQ_INSIGHTS)
+        manage_cap, _ = Capability.objects.get_or_create(name=CapabilityName.MANAGE_PYQ_PAPERS)
+
+        with transaction.atomic():
+            # Ensure school admins of an enabled school can manage/view PYQ workspace
+            admin_caps = []
+            for admin_user in admins_qs:
+                admin_caps.append(UserCapability(user=admin_user, capability=view_cap, granted_by=request.user))
+                admin_caps.append(UserCapability(user=admin_user, capability=manage_cap, granted_by=request.user))
+            if admin_caps:
+                UserCapability.objects.bulk_create(admin_caps, ignore_conflicts=True)
+
+            # Teachers: VIEW + MANAGE when enabled
+            if enable_teachers:
+                t_caps = []
+                for t in teachers_qs:
+                    t_caps.append(UserCapability(user=t, capability=view_cap, granted_by=request.user))
+                    t_caps.append(UserCapability(user=t, capability=manage_cap, granted_by=request.user))
+                if t_caps:
+                    UserCapability.objects.bulk_create(t_caps, ignore_conflicts=True)
+            else:
+                UserCapability.objects.filter(
+                    user__in=teachers_qs,
+                    capability__in=[view_cap, manage_cap],
+                ).delete()
+
+            # Students: VIEW_PYQ_INSIGHTS only when enabled (read/export notes, never manage/upload quota)
+            if enable_students:
+                s_caps = [
+                    UserCapability(user=s, capability=view_cap, granted_by=request.user)
+                    for s in students_qs
+                ]
+                if s_caps:
+                    UserCapability.objects.bulk_create(s_caps, ignore_conflicts=True)
+            else:
+                UserCapability.objects.filter(
+                    user__in=students_qs,
+                    capability=view_cap,
+                ).delete()
+
+            policy = {
+                "teachers": enable_teachers,
+                "students": enable_students,
+            }
+            config["pyq_access_policy"] = policy
+            school.config = config
+            school.save(update_fields=["config"])
+
+            log_action(
+                request.user,
+                "school.pyq_policy.updated",
+                school,
+                metadata={
+                    "teachers": enable_teachers,
+                    "students": enable_students,
+                    "school_id": school.id,
+                },
+            )
+
+        return Response(build_response())
 
 
 class ClassSectionViewSet(viewsets.ModelViewSet):
