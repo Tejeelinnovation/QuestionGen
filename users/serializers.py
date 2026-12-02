@@ -140,6 +140,9 @@ class UserSerializer(serializers.ModelSerializer):
     school_validation_workflow_enabled = serializers.BooleanField(
         source="school.validation_workflow_enabled", read_only=True, default=False
     )
+    school_pyq_analysis_enabled = serializers.BooleanField(
+        source="school.pyq_analysis_enabled", read_only=True, default=False
+    )
     school_board = serializers.SerializerMethodField()
     school_curriculum = serializers.SerializerMethodField()
 
@@ -157,6 +160,7 @@ class UserSerializer(serializers.ModelSerializer):
             "school_board",
             "school_curriculum",
             "school_validation_workflow_enabled",
+            "school_pyq_analysis_enabled",
             "class_section",
             "class_section_name",
             "gr_number",

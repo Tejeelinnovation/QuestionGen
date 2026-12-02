@@ -40,6 +40,8 @@ class CapabilityName(models.TextChoices):
     DATA_ENTRY_OPERATOR = "DATA_ENTRY_OPERATOR", _("Data Entry Operator (QBM)")
     VALIDATOR = "VALIDATOR", _("Question Validator (QBM)")
     UPLOAD_STUDY_MATERIAL = "UPLOAD_STUDY_MATERIAL", _("Upload Study Material")
+    VIEW_PYQ_INSIGHTS = "VIEW_PYQ_INSIGHTS", _("View PYQ Insights & Summary Notes")
+    MANAGE_PYQ_PAPERS = "MANAGE_PYQ_PAPERS", _("Upload & Analyze Past Year Papers")
 
 
 class Capability(models.Model):

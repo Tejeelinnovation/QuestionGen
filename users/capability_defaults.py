@@ -103,6 +103,12 @@ def grant_teacher_defaults(user: "User", granted_by: "User | None" = None) -> No
     if user.school and getattr(user.school, "question_bank_enabled", False):
         caps.append(CapabilityName.GENERATE_SELECT_QUESTIONS)
 
+    # Grant PYQ capabilities if enabled by Super Admin and permitted for teachers by School Admin
+    if user.school and getattr(user.school, "pyq_analysis_enabled", False):
+        pyq_policy = (user.school.config or {}).get("pyq_access_policy") or {}
+        if pyq_policy.get("teachers"):
+            caps.extend([CapabilityName.VIEW_PYQ_INSIGHTS, CapabilityName.MANAGE_PYQ_PAPERS])
+
     for cap in caps:
         _grant(user, cap, granted_by)
 
@@ -115,10 +121,16 @@ def grant_student_defaults(user: "User", granted_by: "User | None" = None) -> No
     """
     from users.models import CapabilityName  # noqa: PLC0415
 
-    for cap in [
+    caps = [
         CapabilityName.ATTEMPT_TEST,
         CapabilityName.VIEW_OWN_RESULT,
-    ]:
+    ]
+    if user.school and getattr(user.school, "pyq_analysis_enabled", False):
+        pyq_policy = (user.school.config or {}).get("pyq_access_policy") or {}
+        if pyq_policy.get("students"):
+            caps.append(CapabilityName.VIEW_PYQ_INSIGHTS)
+
+    for cap in caps:
         _grant(user, cap, granted_by)
 
 
