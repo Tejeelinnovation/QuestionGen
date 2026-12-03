@@ -1,0 +1,588 @@
+"""API views for Past Year Paper (PYQ) stock, trend analysis, and summary notes."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from typing import List
+
+from django.db.models import Q
+from django.http import HttpResponse
+from rest_framework import status
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from core.audit import log_action
+from papers.models import PaperVersion, VersionStatus
+from users.models import CapabilityName
+from .models import PastPaperDocument, PyqAnalysisReport, PyqReportStatus, PyqSourceType
+from .serializers import (
+    PastPaperDocumentDetailSerializer,
+    PastPaperDocumentListSerializer,
+    PyqAnalysisReportDetailSerializer,
+    PyqAnalysisReportListSerializer,
+)
+from .services import (
+    analyze_past_papers,
+    build_pyq_notes_docx,
+    extract_past_paper_from_bytes,
+    extract_past_paper_from_paper_version,
+)
+
+
+def _is_super_admin(user) -> bool:
+    return bool(user.is_superuser or user.has_capability(CapabilityName.CREATE_SCHOOL))
+
+
+def _can_view_pyq(user) -> bool:
+    if _is_super_admin(user):
+        return True
+    if not user.school or not getattr(user.school, "pyq_analysis_enabled", False):
+        return False
+    return bool(
+        user.has_capability(CapabilityName.VIEW_PYQ_INSIGHTS)
+        or user.has_capability(CapabilityName.MANAGE_PYQ_PAPERS)
+    )
+
+
+def _can_manage_pyq(user) -> bool:
+    if _is_super_admin(user):
+        return True
+    if not user.school or not getattr(user.school, "pyq_analysis_enabled", False):
+        return False
+    return bool(user.has_capability(CapabilityName.MANAGE_PYQ_PAPERS))
+
+
+def _infer_year_from_filename(filename: str, fallback_year: int = 2024) -> int:
+    m = re.search(r"(20[0-2]\d|199\d)", filename or "")
+    if m:
+        return int(m.group(1))
+    return fallback_year
+
+
+def _accessible_papers_qs(user):
+    qs = PastPaperDocument.objects.select_related("school", "uploaded_by")
+    if _is_super_admin(user):
+        return qs
+    if user.school_id:
+        return qs.filter(Q(school_id=user.school_id) | Q(school__isnull=True))
+    return qs.filter(school__isnull=True)
+
+
+def _accessible_reports_qs(user):
+    qs = PyqAnalysisReport.objects.select_related("school", "created_by")
+    if _is_super_admin(user):
+        return qs
+    if _can_manage_pyq(user):
+        return qs.filter(Q(school_id=user.school_id) | Q(school__isnull=True))
+    # View-only users (e.g. students) see published reports only
+    return qs.filter(
+        Q(school_id=user.school_id) | Q(school__isnull=True),
+        status=PyqReportStatus.PUBLISHED,
+    )
+
+
+class PastPaperListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not _can_view_pyq(request.user):
+            return Response(
+                {"detail": "PYQ Trend & Summary Notes is not enabled for your account or school."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        qs = _accessible_papers_qs(request.user)
+        board = request.query_params.get("board")
+        standard = request.query_params.get("standard")
+        subject = request.query_params.get("subject")
+        medium = request.query_params.get("medium")
+        scope = request.query_params.get("scope")
+
+        if board:
+            qs = qs.filter(board__iexact=board.strip())
+        if standard:
+            try:
+                qs = qs.filter(standard=int(standard))
+            except ValueError:
+                pass
+        if subject:
+            qs = qs.filter(subject__icontains=subject.strip())
+        if medium:
+            qs = qs.filter(medium__iexact=medium.strip())
+        if scope == "global":
+            qs = qs.filter(school__isnull=True)
+        elif scope == "school" and request.user.school_id:
+            qs = qs.filter(school_id=request.user.school_id)
+
+        serializer = PastPaperDocumentListSerializer(qs[:200], many=True)
+        return Response(serializer.data)
+
+
+class PastPaperDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk: int):
+        if not _can_view_pyq(request.user):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        doc = _accessible_papers_qs(request.user).filter(pk=pk).first()
+        if not doc:
+            return Response({"detail": "Past paper not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(PastPaperDocumentDetailSerializer(doc).data)
+
+    def delete(self, request, pk: int):
+        if not _can_manage_pyq(request.user):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        doc = PastPaperDocument.objects.filter(pk=pk).first()
+        if not doc:
+            return Response({"detail": "Past paper not found."}, status=status.HTTP_404_NOT_FOUND)
+        if not _is_super_admin(request.user) and doc.school_id != request.user.school_id:
+            return Response(
+                {"detail": "You can only delete papers belonging to your own institution."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        title = doc.title
+        log_action(request.user, "pyq.paper_deleted", doc, metadata={"paper_id": pk, "title": title})
+        doc.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class PastPaperBatchUploadView(APIView):
+    """
+    Upload 1–10 past-year PDF/DOCX/TXT papers, extract structured questions JSON
+    in PostgreSQL, and immediately discard the raw uploaded binary (zero file storage).
+    """
+
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request):
+        if not _can_manage_pyq(request.user):
+            return Response(
+                {"detail": "You do not have permission to upload past year papers."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        uploaded_files = request.FILES.getlist("files")
+        if not uploaded_files and "file" in request.FILES:
+            uploaded_files = [request.FILES["file"]]
+        if not uploaded_files:
+            return Response(
+                {"detail": "Please attach at least one PDF, DOCX, or TXT question paper."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if len(uploaded_files) > 10:
+            return Response(
+                {"detail": "Upload up to 10 papers per batch to keep extraction fast."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        board = (request.data.get("board") or "CBSE").strip()
+        subject = (request.data.get("subject") or "").strip()
+        medium = (request.data.get("medium") or "English").strip()
+        exam_session = (request.data.get("exam_session") or "").strip()
+        if not subject:
+            return Response(
+                {"detail": "Subject is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            standard = int(request.data.get("standard") or 10)
+        except (TypeError, ValueError):
+            return Response({"detail": "Invalid class/standard."}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Optional per-file year overrides (JSON array or comma-separated)
+        raw_years = request.data.get("years")
+        parsed_years: List[int] = []
+        if raw_years:
+            try:
+                loaded = json.loads(raw_years) if isinstance(raw_years, str) else raw_years
+                if isinstance(loaded, list):
+                    parsed_years = [int(y) for y in loaded]
+            except Exception:
+                pass
+
+        default_year = int(request.data.get("exam_year") or 2024)
+        is_global_req = str(request.data.get("is_global") or "").lower() in {"1", "true", "yes"}
+        if is_global_req and _is_super_admin(request.user):
+            target_school = None
+            source_type = PyqSourceType.GLOBAL_SEED
+        else:
+            target_school = request.user.school
+            source_type = PyqSourceType.SCHOOL_UPLOAD
+
+        created_docs: List[PastPaperDocument] = []
+        skipped_duplicates: List[str] = []
+        errors: List[dict] = []
+
+        for idx, f_obj in enumerate(uploaded_files):
+            fname = f_obj.name or f"paper_{idx + 1}.pdf"
+            if f_obj.size and f_obj.size > 25 * 1024 * 1024:
+                errors.append({"filename": fname, "error": "File exceeds 25 MB limit."})
+                continue
+
+            exam_year = (
+                parsed_years[idx]
+                if idx < len(parsed_years)
+                else _infer_year_from_filename(fname, fallback_year=default_year)
+            )
+
+            try:
+                file_bytes = f_obj.read()
+                extracted = extract_past_paper_from_bytes(
+                    file_bytes,
+                    fname,
+                    board=board,
+                    standard=standard,
+                    subject=subject,
+                    medium=medium,
+                    exam_year=exam_year,
+                )
+            except Exception as exc:
+                errors.append({"filename": fname, "error": str(exc)})
+                continue
+
+            c_hash = extracted.get("content_hash") or ""
+            if c_hash:
+                dup_qs = PastPaperDocument.objects.filter(
+                    school=target_school,
+                    content_hash=c_hash,
+                )
+                if dup_qs.exists():
+                    skipped_duplicates.append(fname)
+                    continue
+
+            clean_base = os.path.splitext(os.path.basename(fname))[0].replace("_", " ").strip()
+            title = f"{board} Class {standard} {subject} ({exam_year})"
+            if clean_base and str(exam_year) not in clean_base:
+                title = f"{title} — {clean_base[:60]}"
+
+            doc = PastPaperDocument.objects.create(
+                school=target_school,
+                uploaded_by=request.user,
+                source_type=source_type,
+                title=title[:255],
+                board=board,
+                standard=standard,
+                subject=subject,
+                medium=medium,
+                exam_year=exam_year,
+                exam_session=exam_session,
+                content_hash=c_hash,
+                questions_json=extracted["questions"],
+                question_count=extracted["question_count"],
+                total_marks=extracted["total_marks"],
+                extraction_metadata=extracted["extraction_metadata"],
+            )
+            created_docs.append(doc)
+
+        if created_docs:
+            log_action(
+                request.user,
+                "pyq.papers_uploaded",
+                created_docs[0],
+                metadata={
+                    "count": len(created_docs),
+                    "board": board,
+                    "standard": standard,
+                    "subject": subject,
+                    "is_global": target_school is None,
+                },
+            )
+
+        return Response(
+            {
+                "created_count": len(created_docs),
+                "skipped_duplicates": skipped_duplicates,
+                "errors": errors,
+                "papers": PastPaperDocumentListSerializer(created_docs, many=True).data,
+            },
+            status=status.HTTP_201_CREATED if created_docs else status.HTTP_200_OK,
+        )
+
+
+class PastPaperImportVersionView(APIView):
+    """Import an existing finalized platform PaperVersion into PYQ JSON stock."""
+
+    permission_classes = [IsAuthenticated]
+    parser_classes = [JSONParser]
+
+    def post(self, request):
+        if not _can_manage_pyq(request.user):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+
+        version_id = request.data.get("paper_version_id")
+        if not version_id:
+            return Response({"detail": "paper_version_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        pv = PaperVersion.objects.select_related("paper", "paper__school", "paper__chapter__book").filter(
+            pk=version_id, status=VersionStatus.FINALIZED
+        ).first()
+        if not pv:
+            return Response({"detail": "Finalized PaperVersion not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not _is_super_admin(request.user) and pv.paper.school_id != request.user.school_id:
+            return Response({"detail": "Cross-school import is not permitted."}, status=status.HTTP_403_FORBIDDEN)
+
+        extracted = extract_past_paper_from_paper_version(pv)
+        book = pv.paper.chapter.book if pv.paper.chapter_id else None
+        board = (request.data.get("board") or (book.board if book else "") or "CBSE").strip()
+        standard = int(request.data.get("standard") or 10)
+        subject = (
+            request.data.get("subject")
+            or (pv.paper.subjects[0] if pv.paper.subjects else "")
+            or (book.subject if book else "")
+            or "General"
+        ).strip()
+        medium = (request.data.get("medium") or "English").strip()
+        exam_year = int(request.data.get("exam_year") or pv.created_at.year)
+
+        doc = PastPaperDocument.objects.create(
+            school=pv.paper.school if not _is_super_admin(request.user) else pv.paper.school,
+            uploaded_by=request.user,
+            source_type=PyqSourceType.INTERNAL_PAPER,
+            source_paper_version=pv,
+            title=f"{pv.paper.title} (v{pv.version_label})",
+            board=board,
+            standard=standard,
+            subject=subject,
+            medium=medium,
+            exam_year=exam_year,
+            content_hash=extracted["content_hash"],
+            questions_json=extracted["questions"],
+            question_count=extracted["question_count"],
+            total_marks=extracted["total_marks"],
+            extraction_metadata=extracted["extraction_metadata"],
+        )
+        log_action(request.user, "pyq.version_imported", doc, metadata={"version_id": pv.id})
+        return Response(PastPaperDocumentListSerializer(doc).data, status=status.HTTP_201_CREATED)
+
+
+class PyqReportListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not _can_view_pyq(request.user):
+            return Response(
+                {"detail": "PYQ Trend & Summary Notes is not enabled for your account or school."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        qs = _accessible_reports_qs(request.user)
+        board = request.query_params.get("board")
+        standard = request.query_params.get("standard")
+        subject = request.query_params.get("subject")
+        if board:
+            qs = qs.filter(board__iexact=board.strip())
+        if standard:
+            try:
+                qs = qs.filter(standard=int(standard))
+            except ValueError:
+                pass
+        if subject:
+            qs = qs.filter(subject__icontains=subject.strip())
+
+        return Response(PyqAnalysisReportListSerializer(qs[:100], many=True).data)
+
+
+class PyqReportAnalyzeView(APIView):
+    """
+    Analyze matching past papers (Global Stock, School Stock, or Combined),
+    calculate repeat-frequency stats, enrich with matching ingested textbooks,
+    and persist high-yield Summary Notes.
+    """
+
+    permission_classes = [IsAuthenticated]
+    parser_classes = [JSONParser]
+
+    def post(self, request):
+        if not _can_manage_pyq(request.user):
+            return Response(
+                {"detail": "You do not have permission to run PYQ trend analysis."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        board = (request.data.get("board") or "CBSE").strip()
+        subject = (request.data.get("subject") or "").strip()
+        medium = (request.data.get("medium") or "English").strip()
+        try:
+            standard = int(request.data.get("standard") or 10)
+        except (TypeError, ValueError):
+            return Response({"detail": "Invalid class/standard."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if not subject:
+            return Response({"detail": "Subject is required for analysis."}, status=status.HTTP_400_BAD_REQUEST)
+
+        include_global = bool(request.data.get("include_global_stock", True))
+        enrich_textbook = bool(request.data.get("enrich_with_textbook", True))
+        paper_ids = request.data.get("paper_ids")
+
+        qs = _accessible_papers_qs(request.user)
+        if isinstance(paper_ids, list) and paper_ids:
+            qs = qs.filter(id__in=paper_ids)
+        else:
+            qs = qs.filter(
+                board__iexact=board,
+                standard=standard,
+                subject__icontains=subject,
+                medium__iexact=medium,
+            )
+            if not include_global and request.user.school_id:
+                qs = qs.filter(school_id=request.user.school_id)
+
+        papers = list(qs.order_by("-exam_year"))
+        if not papers:
+            return Response(
+                {
+                    "detail": (
+                        f"No past papers found for {board} Class {standard} {subject} ({medium}). "
+                        "Upload past papers first or include Global Board Stock."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        is_global_report = bool(
+            _is_super_admin(request.user) and request.data.get("is_global", False)
+        )
+        target_school = None if is_global_report else request.user.school
+
+        analysis = analyze_past_papers(
+            papers,
+            board=board,
+            standard=standard,
+            subject=subject,
+            medium=medium,
+            school_id=target_school.id if target_school else None,
+            enrich_with_textbook=enrich_textbook,
+        )
+
+        req_status = str(request.data.get("status") or PyqReportStatus.PUBLISHED).upper()
+        if req_status not in {PyqReportStatus.DRAFT, PyqReportStatus.PUBLISHED}:
+            req_status = PyqReportStatus.PUBLISHED
+
+        years_lbl = (
+            f"{analysis['years_covered'][0]}–{analysis['years_covered'][-1]}"
+            if len(analysis["years_covered"]) > 1
+            else (str(analysis["years_covered"][0]) if analysis["years_covered"] else "PYQ")
+        )
+        title = (
+            request.data.get("title") or f"{board} Class {standard} {subject} ({years_lbl}) Revision Notes"
+        ).strip()
+
+        report = PyqAnalysisReport.objects.create(
+            school=target_school,
+            created_by=request.user,
+            title=title[:255],
+            board=board,
+            standard=standard,
+            subject=subject,
+            medium=medium,
+            include_global_stock=include_global,
+            textbook_enriched=analysis["textbook_enriched"],
+            matched_textbook_titles=analysis["matched_textbook_titles"],
+            paper_ids=analysis["paper_ids"],
+            years_covered=analysis["years_covered"],
+            papers_analyzed_count=analysis["papers_analyzed_count"],
+            total_questions_analyzed=analysis["total_questions_analyzed"],
+            topic_stats_json=analysis["topic_stats"],
+            repeated_clusters_json=analysis["repeated_clusters"],
+            summary_notes_json=analysis["summary_notes"],
+            status=req_status,
+        )
+
+        log_action(
+            request.user,
+            "pyq.report_generated",
+            report,
+            metadata={
+                "papers_count": report.papers_analyzed_count,
+                "questions_count": report.total_questions_analyzed,
+                "textbook_enriched": report.textbook_enriched,
+            },
+        )
+        return Response(PyqAnalysisReportDetailSerializer(report).data, status=status.HTTP_201_CREATED)
+
+
+class PyqReportDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+    parser_classes = [JSONParser]
+
+    def get(self, request, pk: int):
+        if not _can_view_pyq(request.user):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        report = _accessible_reports_qs(request.user).filter(pk=pk).first()
+        if not report:
+            return Response({"detail": "PYQ report not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(PyqAnalysisReportDetailSerializer(report).data)
+
+    def patch(self, request, pk: int):
+        if not _can_manage_pyq(request.user):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        report = PyqAnalysisReport.objects.filter(pk=pk).first()
+        if not report:
+            return Response({"detail": "PYQ report not found."}, status=status.HTTP_404_NOT_FOUND)
+        if not _is_super_admin(request.user) and report.school_id != request.user.school_id:
+            return Response(
+                {"detail": "You can only edit reports belonging to your own institution."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        updated_fields: List[str] = []
+        if "title" in request.data and str(request.data["title"]).strip():
+            report.title = str(request.data["title"]).strip()[:255]
+            updated_fields.append("title")
+        if "status" in request.data:
+            new_st = str(request.data["status"]).upper().strip()
+            if new_st in {PyqReportStatus.DRAFT, PyqReportStatus.PUBLISHED}:
+                report.status = new_st
+                updated_fields.append("status")
+        if "summary_notes_json" in request.data and isinstance(request.data["summary_notes_json"], list):
+            report.summary_notes_json = request.data["summary_notes_json"]
+            updated_fields.append("summary_notes_json")
+
+        if updated_fields:
+            report.save(update_fields=updated_fields + ["updated_at"])
+            log_action(request.user, "pyq.report_updated", report, metadata={"fields": updated_fields})
+
+        return Response(PyqAnalysisReportDetailSerializer(report).data)
+
+    def delete(self, request, pk: int):
+        if not _can_manage_pyq(request.user):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        report = PyqAnalysisReport.objects.filter(pk=pk).first()
+        if not report:
+            return Response({"detail": "PYQ report not found."}, status=status.HTTP_404_NOT_FOUND)
+        if not _is_super_admin(request.user) and report.school_id != request.user.school_id:
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        log_action(request.user, "pyq.report_deleted", report, metadata={"report_id": pk})
+        report.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class PyqReportDocxExportView(APIView):
+    """Download A4 Word (.docx) Revision Summary Notes for a PYQ report."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk: int):
+        if not _can_view_pyq(request.user):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        report = _accessible_reports_qs(request.user).filter(pk=pk).first()
+        if not report:
+            return Response({"detail": "PYQ report not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        docx_bytes = build_pyq_notes_docx(report)
+        safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", report.title or "PYQ_Notes").strip("_")
+        filename = f"{safe_name}_Summary_Notes.docx"
+        response = HttpResponse(
+            docx_bytes,
+            content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+        response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        response["X-Filename"] = filename
+        return response
