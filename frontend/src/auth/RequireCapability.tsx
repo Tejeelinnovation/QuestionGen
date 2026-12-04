@@ -69,6 +69,14 @@ const CAPABILITY_METADATA: Record<string, { label: string; description: string }
     label: 'Question Validation',
     description: 'Verify accuracy, syllabus tags, and academic correctness of questions.',
   },
+  VIEW_PYQ_INSIGHTS: {
+    label: 'PYQ Trend & Summary Notes',
+    description: 'View past-year question frequency analysis and topic-wise revision summary notes.',
+  },
+  MANAGE_PYQ_PAPERS: {
+    label: 'Manage & Analyze PYQ Papers',
+    description: 'Upload past-year papers, run trend analysis, and publish revision summary notes.',
+  },
 };
 
 export const RequireCapability: React.FC<RequireCapabilityProps> = ({ capability, anyOf, children }) => {

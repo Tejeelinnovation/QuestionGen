@@ -12,7 +12,9 @@ export type CapabilityName =
   | 'INGEST_GLOBAL_QUESTIONS'
   | 'DATA_ENTRY_OPERATOR'
   | 'VALIDATOR'
-  | 'UPLOAD_STUDY_MATERIAL';
+  | 'UPLOAD_STUDY_MATERIAL'
+  | 'VIEW_PYQ_INSIGHTS'
+  | 'MANAGE_PYQ_PAPERS';
 
 export type RoleLabel =
   | 'Super Admin'
@@ -68,6 +70,7 @@ export interface User {
   school_board?: string;
   school_curriculum?: string;
   school_validation_workflow_enabled?: boolean;
+  school_pyq_analysis_enabled?: boolean;
   class_section?: number | null;
   class_section_name?: string | null;
   gr_number?: string;
@@ -560,6 +563,7 @@ export interface School {
   max_teachers?: number;
   question_bank_enabled?: boolean;
   validation_workflow_enabled?: boolean;
+  pyq_analysis_enabled?: boolean;
   student_count?: number;
   teacher_count?: number;
   created_at?: string;
@@ -581,6 +585,7 @@ export interface SchoolCreateInput {
   max_teachers?: number;
   question_bank_enabled?: boolean;
   validation_workflow_enabled?: boolean;
+  pyq_analysis_enabled?: boolean;
   config?: Record<string, any>;
   admin?: SchoolAdminCreateInput;
 }
@@ -591,6 +596,7 @@ export interface SchoolUpdateInput {
   max_teachers?: number;
   question_bank_enabled?: boolean;
   validation_workflow_enabled?: boolean;
+  pyq_analysis_enabled?: boolean;
   config?: Record<string, any>;
 }
 

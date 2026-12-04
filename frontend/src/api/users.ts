@@ -164,7 +164,36 @@ export const usersApi = {
     );
     return response.data;
   },
+
+  getSchoolPyqPolicy: async (schoolId: number): Promise<SchoolPyqPolicyResponse> => {
+    const response = await apiClient.get<SchoolPyqPolicyResponse>(
+      `/api/schools/${schoolId}/pyq-policy/`
+    );
+    return response.data;
+  },
+
+  setSchoolPyqPolicy: async (
+    schoolId: number,
+    audience: 'NONE' | 'TEACHERS' | 'STUDENTS' | 'BOTH'
+  ): Promise<SchoolPyqPolicyResponse> => {
+    const response = await apiClient.post<SchoolPyqPolicyResponse>(
+      `/api/schools/${schoolId}/pyq-policy/`,
+      { audience }
+    );
+    return response.data;
+  },
 };
+
+export interface SchoolPyqPolicyResponse {
+  school_id: number;
+  school_name: string;
+  pyq_analysis_enabled: boolean;
+  audience: 'NONE' | 'TEACHERS' | 'STUDENTS' | 'BOTH';
+  teachers: boolean;
+  students: boolean;
+  teacher_count: number;
+  student_count: number;
+}
 
 export interface RoleUploadPolicyInfo {
   enabled: boolean;
