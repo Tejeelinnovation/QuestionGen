@@ -45,6 +45,7 @@ const ResetPasswordPage = React.lazy(() => import('./pages/auth/ResetPasswordPag
 const DemoLaunchPage = React.lazy(() => import('./pages/auth/DemoLaunchPage').then(m => ({ default: m.DemoLaunchPage })));
 const DatasetIngestionPage = React.lazy(() => import('./pages/ingestion/DatasetIngestionPage').then(m => ({ default: m.DatasetIngestionPage })));
 const BenchmarkResultsPage = React.lazy(() => import('./pages/benchmarks/BenchmarkResultsPage').then(m => ({ default: m.BenchmarkResultsPage })));
+const PyqInsightsPage = React.lazy(() => import('./pages/pyq/PyqInsightsPage').then(m => ({ default: m.PyqInsightsPage })));
 
 /**
  * Root index redirector: resolves the starting dashboard based on the user's
@@ -266,6 +267,14 @@ export const routes: RouteObject[] = [
         element: (
           <RequireCapability anyOf={['UPLOAD_STUDY_MATERIAL', 'CREATE_SCHOOL']}>
             <DatasetIngestionPage />
+          </RequireCapability>
+        ),
+      },
+      {
+        path: 'pyq-insights',
+        element: (
+          <RequireCapability anyOf={['VIEW_PYQ_INSIGHTS', 'MANAGE_PYQ_PAPERS', 'CREATE_SCHOOL']}>
+            <PyqInsightsPage />
           </RequireCapability>
         ),
       },

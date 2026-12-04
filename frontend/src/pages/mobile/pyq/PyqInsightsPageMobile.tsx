@@ -1,0 +1,186 @@
+import React, { useState } from 'react';
+import { Sparkles, UploadCloud, Database, Trash2, Lock } from 'lucide-react';
+import { usePyqWorkspace } from '../../pyq/usePyqWorkspace';
+import { PyqReportViewer } from '../../pyq/components/PyqReportViewer';
+import { PyqBatchUploadModal } from '../../pyq/components/PyqBatchUploadModal';
+import { PyqAnalyzeModal } from '../../pyq/components/PyqAnalyzeModal';
+import { SkeletonPage } from '../../../components/ui/skeleton';
+
+export const PyqInsightsPageMobile: React.FC = () => {
+  const ws = usePyqWorkspace();
+  const [mobileTab, setMobileTab] = useState<'notes' | 'reports' | 'stock'>('notes');
+  const [isUploadOpen, setIsUploadOpen] = useState(false);
+  const [isAnalyzeOpen, setIsAnalyzeOpen] = useState(false);
+
+  if (ws.isLoading) return <SkeletonPage />;
+
+  if (!ws.canView) {
+    return (
+      <div className="py-12 px-4 text-center space-y-2.5 bg-surface border border-border rounded-card">
+        <Lock className="w-6 h-6 text-amber-600 mx-auto" />
+        <h2 className="font-heading font-bold text-base text-ink">PYQ Insights Disabled</h2>
+        <p className="text-xs text-ink/65">
+          Ask your School Admin to enable PYQ Trend & Summary Notes for your account.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4 pb-10">
+      <div className="border-b border-border pb-3 space-y-2 print:hidden">
+        <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-pill bg-surface border border-border text-[11px] font-semibold text-forest">
+          <Sparkles className="w-3 h-3" />
+          <span>PYQ Insights • Mobile</span>
+        </div>
+        <h1 className="font-heading font-bold text-xl text-ink tracking-tight">
+          PYQ Trends & Summary Notes
+        </h1>
+        {ws.canManage && (
+          <div className="grid grid-cols-2 gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setIsUploadOpen(true)}
+              className="py-2 px-3 rounded-pill border border-forest/30 bg-forest/10 text-forest text-xs font-heading font-semibold inline-flex items-center justify-center gap-1.5 min-h-[40px]"
+            >
+              <UploadCloud className="w-3.5 h-3.5" />
+              <span>Upload Papers</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsAnalyzeOpen(true)}
+              className="py-2 px-3 rounded-pill bg-forest text-white text-xs font-heading font-semibold inline-flex items-center justify-center gap-1.5 min-h-[40px]"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Analyze</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Mobile Tab Strip */}
+      <div className="grid grid-cols-3 gap-1 p-1 bg-surface-muted rounded-card border border-border print:hidden">
+        <button
+          type="button"
+          onClick={() => setMobileTab('notes')}
+          className={`py-2 rounded-pill text-[11px] font-heading font-semibold min-h-[36px] ${
+            mobileTab === 'notes' ? 'bg-forest text-white shadow-xs' : 'text-ink/65'
+          }`}
+        >
+          Active Notes
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileTab('reports')}
+          className={`py-2 rounded-pill text-[11px] font-heading font-semibold min-h-[36px] ${
+            mobileTab === 'reports' ? 'bg-ink text-white shadow-xs' : 'text-ink/65'
+          }`}
+        >
+          Reports ({ws.filteredReports.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileTab('stock')}
+          className={`py-2 rounded-pill text-[11px] font-heading font-semibold min-h-[36px] ${
+            mobileTab === 'stock' ? 'bg-ember text-white shadow-xs' : 'text-ink/65'
+          }`}
+        >
+          Stock ({ws.filteredPapers.length})
+        </button>
+      </div>
+
+      {mobileTab === 'notes' && (
+        ws.isLoadingReport ? (
+          <SkeletonPage />
+        ) : ws.selectedReport ? (
+          <PyqReportViewer
+            report={ws.selectedReport}
+            canManage={ws.canManage}
+            compact
+            onToggleStatus={ws.toggleReportStatus}
+            onUpdateNote={ws.updateSummaryNote}
+            onDownloadDocx={ws.downloadDocx}
+            onDeleteReport={ws.deleteReport}
+          />
+        ) : (
+          <div className="bg-surface border border-border rounded-card p-6 text-center text-xs text-ink/60">
+            Tap &quot;Reports&quot; to open a summary or analyze past papers.
+          </div>
+        )
+      )}
+
+      {mobileTab === 'reports' && (
+        <div className="space-y-2.5">
+          {ws.filteredReports.map((rep) => (
+            <button
+              key={rep.id}
+              type="button"
+              onClick={() => {
+                ws.selectReport(rep.id);
+                setMobileTab('notes');
+              }}
+              className={`w-full p-3.5 rounded-card border text-left ${
+                ws.selectedReport?.id === rep.id ? 'border-forest bg-forest/10' : 'border-border bg-surface'
+              }`}
+            >
+              <span className="font-mono text-[10px] font-bold text-forest">
+                {rep.board} • Class {rep.standard} • {rep.is_global ? 'Global' : 'School'}
+              </span>
+              <p className="font-heading font-bold text-sm text-ink mt-0.5">{rep.title}</p>
+              <p className="text-[11px] font-mono text-ink/60 mt-1">
+                {rep.papers_analyzed_count} papers • {rep.total_questions_analyzed} Qs
+              </p>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {mobileTab === 'stock' && (
+        <div className="space-y-2.5">
+          {ws.filteredPapers.map((p) => (
+            <div key={p.id} className="bg-surface border border-border rounded-card p-3 flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-[10px] font-mono text-forest">
+                  <Database className="w-3 h-3" />
+                  <span>{p.is_global ? 'Global' : 'School'} • {p.exam_year}</span>
+                </div>
+                <p className="font-heading font-bold text-xs text-ink truncate mt-0.5">{p.title}</p>
+                <p className="text-[10px] font-mono text-ink/60">{p.question_count} Qs • {p.total_marks}M</p>
+              </div>
+              {ws.canManage && (!p.is_global || ws.isSuperAdmin) && (
+                <button
+                  type="button"
+                  onClick={() => ws.deletePaper(p.id)}
+                  className="p-1.5 text-ink/40 hover:text-ember"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <PyqBatchUploadModal
+        isOpen={isUploadOpen}
+        isSuperAdmin={ws.isSuperAdmin}
+        onClose={() => setIsUploadOpen(false)}
+        onUploaded={ws.loadWorkspace}
+      />
+
+      <PyqAnalyzeModal
+        isOpen={isAnalyzeOpen}
+        isSuperAdmin={ws.isSuperAdmin}
+        defaultBoard={ws.boardFilter !== 'ALL' ? ws.boardFilter : 'CBSE'}
+        defaultStandard={ws.standardFilter !== 'ALL' ? Number(ws.standardFilter) : 10}
+        defaultSubject={ws.subjectSearch}
+        onClose={() => setIsAnalyzeOpen(false)}
+        onAnalyzed={(rep) => {
+          ws.loadWorkspace();
+          ws.selectReport(rep.id);
+          setMobileTab('notes');
+        }}
+      />
+    </div>
+  );
+};

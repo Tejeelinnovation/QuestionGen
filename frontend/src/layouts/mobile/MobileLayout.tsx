@@ -9,6 +9,7 @@ import {
   Database,
   UploadCloud,
   Cpu,
+  Sparkles,
 } from 'lucide-react';
 
 export const MobileLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
@@ -22,6 +23,10 @@ export const MobileLayout: React.FC<{ children?: React.ReactNode }> = ({ childre
   const isStudent = hasCapability('ATTEMPT_TEST') && !isTeacher && !isSchoolAdmin && !isSuperAdmin;
   const isQBM = (hasCapability('INGEST_GLOBAL_QUESTIONS') || hasCapability('DATA_ENTRY_OPERATOR') || hasCapability('VALIDATOR')) && !isSuperAdmin;
   const canUploadMaterial = hasCapability('UPLOAD_STUDY_MATERIAL') || isSuperAdmin;
+  const canAccessPyq =
+    isSuperAdmin ||
+    (Boolean(user?.school_pyq_analysis_enabled) &&
+      (hasCapability('VIEW_PYQ_INSIGHTS') || hasCapability('MANAGE_PYQ_PAPERS')));
 
   const tabs = [
     {
@@ -90,6 +95,17 @@ export const MobileLayout: React.FC<{ children?: React.ReactNode }> = ({ childre
             icon: Database,
             path: '/dashboard/qbm',
             isActive: location.pathname.startsWith('/dashboard/qbm') || location.pathname.startsWith('/qbm'),
+          },
+        ]
+      : []),
+    ...(canAccessPyq
+      ? [
+          {
+            id: 'pyq-insights',
+            label: 'PYQ Notes',
+            icon: Sparkles,
+            path: '/pyq-insights',
+            isActive: location.pathname.startsWith('/pyq-insights'),
           },
         ]
       : []),

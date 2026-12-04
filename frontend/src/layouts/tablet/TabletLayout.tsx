@@ -27,6 +27,10 @@ export const TabletLayout: React.FC<{ children?: React.ReactNode }> = ({ childre
   const canUploadMaterial =
     hasCapability('UPLOAD_STUDY_MATERIAL') || hasCapability('CREATE_SCHOOL');
   const isSuperAdmin = hasCapability('CREATE_SCHOOL');
+  const canAccessPyq =
+    isSuperAdmin ||
+    (Boolean(user?.school_pyq_analysis_enabled) &&
+      (hasCapability('VIEW_PYQ_INSIGHTS') || hasCapability('MANAGE_PYQ_PAPERS')));
 
   const navItems = [
     { label: 'Dashboard', path: '/' },
@@ -35,6 +39,9 @@ export const TabletLayout: React.FC<{ children?: React.ReactNode }> = ({ childre
       : []),
     ...(canUploadMaterial
       ? [{ label: isSuperAdmin ? 'Dataset Ingestion' : 'Upload Material', path: '/dataset-ingestion' }]
+      : []),
+    ...(canAccessPyq
+      ? [{ label: 'PYQ Insights', path: '/pyq-insights' }]
       : []),
     ...(isSuperAdmin
       ? [{ label: 'SLM Benchmarks', path: '/superadmin/benchmark-results' }]
