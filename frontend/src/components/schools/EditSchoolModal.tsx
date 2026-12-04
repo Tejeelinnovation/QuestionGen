@@ -33,6 +33,7 @@ export const EditSchoolModal: React.FC<EditSchoolModalProps> = ({
   const [maxTeachers, setMaxTeachers] = useState<number>(50);
   const [questionBankEnabled, setQuestionBankEnabled] = useState<boolean>(false);
   const [validationWorkflowEnabled, setValidationWorkflowEnabled] = useState<boolean>(false);
+  const [pyqAnalysisEnabled, setPyqAnalysisEnabled] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -66,6 +67,7 @@ export const EditSchoolModal: React.FC<EditSchoolModalProps> = ({
       setMaxTeachers(school.max_teachers ?? 50);
       setQuestionBankEnabled(Boolean(school.question_bank_enabled));
       setValidationWorkflowEnabled(Boolean(school.validation_workflow_enabled));
+      setPyqAnalysisEnabled(Boolean(school.pyq_analysis_enabled));
       setErrorMessage(null);
       setSuccessMessage(null);
       setActiveTab('quotas');
@@ -192,6 +194,7 @@ export const EditSchoolModal: React.FC<EditSchoolModalProps> = ({
         max_teachers: Number(maxTeachers),
         question_bank_enabled: questionBankEnabled,
         validation_workflow_enabled: validationWorkflowEnabled,
+        pyq_analysis_enabled: pyqAnalysisEnabled,
       });
 
       setSuccessMessage('Organization settings & quotas updated successfully!');
@@ -389,6 +392,29 @@ export const EditSchoolModal: React.FC<EditSchoolModalProps> = ({
                     id="edit-school-validation-workflow-enabled"
                     checked={validationWorkflowEnabled}
                     onChange={(e) => setValidationWorkflowEnabled(e.target.checked)}
+                    disabled={isSubmitting}
+                    className="sr-only peer"
+                  />
+                  <div className="w-10 h-5 bg-border peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-border after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-forest"></div>
+                </label>
+              </div>
+
+              {/* PYQ Trend & Summary Notes Analyzer Toggle */}
+              <div className="bg-surface-muted/40 border border-border rounded-card p-3.5 flex items-center justify-between gap-4">
+                <div className="space-y-0.5">
+                  <span className="text-xs font-heading font-semibold text-ink block">
+                    PYQ Trend & Summary Notes Analyzer
+                  </span>
+                  <span className="text-[11px] text-ink/65 block">
+                    Enable past-year paper analysis & revision summary notes for this institution.
+                  </span>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    id="edit-school-pyq-analysis-enabled"
+                    checked={pyqAnalysisEnabled}
+                    onChange={(e) => setPyqAnalysisEnabled(e.target.checked)}
                     disabled={isSubmitting}
                     className="sr-only peer"
                   />

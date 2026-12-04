@@ -27,6 +27,7 @@ export const CreateSchoolDrawer: React.FC<CreateSchoolDrawerProps> = ({
   const [maxTeachers, setMaxTeachers] = useState<number>(50);
   const [questionBankEnabled, setQuestionBankEnabled] = useState<boolean>(false);
   const [validationWorkflowEnabled, setValidationWorkflowEnabled] = useState<boolean>(false);
+  const [pyqAnalysisEnabled, setPyqAnalysisEnabled] = useState<boolean>(false);
   // System timezone is fixed to 'Asia/Kolkata' for Indian institutions (hidden from UI)
   const [timezone] = useState('Asia/Kolkata');
   const [isCustomJson] = useState(false);
@@ -105,6 +106,7 @@ export const CreateSchoolDrawer: React.FC<CreateSchoolDrawerProps> = ({
       max_teachers: Number(maxTeachers) > 0 ? Number(maxTeachers) : 50,
       question_bank_enabled: questionBankEnabled,
       validation_workflow_enabled: validationWorkflowEnabled,
+      pyq_analysis_enabled: pyqAnalysisEnabled,
       config: configPayload,
       admin: {
         username: uName,
@@ -129,6 +131,8 @@ export const CreateSchoolDrawer: React.FC<CreateSchoolDrawerProps> = ({
       setMaxStudents(500);
       setMaxTeachers(50);
       setQuestionBankEnabled(false);
+      setValidationWorkflowEnabled(false);
+      setPyqAnalysisEnabled(false);
       setAdminUsername('');
       setAdminPassword('');
       setAdminEmail('');
@@ -355,6 +359,34 @@ export const CreateSchoolDrawer: React.FC<CreateSchoolDrawerProps> = ({
                     id="school-validation-workflow-enabled"
                     checked={validationWorkflowEnabled}
                     onChange={(e) => setValidationWorkflowEnabled(e.target.checked)}
+                    disabled={isSubmitting}
+                    className="sr-only peer"
+                  />
+                  <div className="w-10 h-5 bg-border peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-border after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-forest"></div>
+                </label>
+              </div>
+            </div>
+
+            {/* PYQ Trend & Summary Notes Analyzer Toggle */}
+            <div className="pt-2">
+              <label className="block font-heading text-xs font-semibold uppercase tracking-wider text-ink mb-1.5">
+                PYQ Trend & Summary Notes Analyzer
+              </label>
+              <div className="bg-surface-muted/40 border border-border rounded-card p-3.5 flex items-center justify-between gap-4">
+                <div className="space-y-0.5">
+                  <span className="text-xs font-heading font-semibold text-ink block">
+                    Enable Previous Year Paper Analyzer
+                  </span>
+                  <span className="text-[11px] text-ink/65 block">
+                    Allow this school or coaching institute to use past-year repeat analysis & topic summary notes. School Admin chooses whether Teachers, Students, or Both get access.
+                  </span>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    id="school-pyq-analysis-enabled"
+                    checked={pyqAnalysisEnabled}
+                    onChange={(e) => setPyqAnalysisEnabled(e.target.checked)}
                     disabled={isSubmitting}
                     className="sr-only peer"
                   />
