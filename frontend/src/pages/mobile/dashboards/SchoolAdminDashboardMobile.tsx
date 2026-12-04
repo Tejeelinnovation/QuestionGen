@@ -11,6 +11,7 @@ import { BulkImportModal } from '../../../components/schools/BulkImportModal';
 import { Pagination } from '../../../components/ui/pagination';
 import { PhoneInput } from '../../../components/ui/phone-input';
 import { ClassManagementView } from '../../../components/schools/ClassManagementView';
+import { SchoolPyqPolicyPanel } from '../../../components/schools/SchoolPyqPolicyPanel';
 import {
   Building2,
   UserPlus,
@@ -241,6 +242,8 @@ export const SchoolAdminDashboardMobile: React.FC = () => {
         <FileSpreadsheet className="w-4 h-4" />
         <span>Excel Bulk Import ({activeTab === 'students' ? 'Students' : 'Teachers'})</span>
       </button>
+
+      {currentUser?.school && <SchoolPyqPolicyPanel schoolId={currentUser.school} compact />}
 
       {/* ── Segmented Tab Selector ── */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 bg-surface-muted rounded-card border border-border">

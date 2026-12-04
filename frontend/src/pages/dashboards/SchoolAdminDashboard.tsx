@@ -11,6 +11,7 @@ import { CreateUserDrawer } from '../../components/users/CreateUserDrawer';
 import { BulkImportModal } from '../../components/schools/BulkImportModal';
 import { PhoneInput } from '../../components/ui/phone-input';
 import { ClassManagementView } from '../../components/schools/ClassManagementView';
+import { SchoolPyqPolicyPanel } from '../../components/schools/SchoolPyqPolicyPanel';
 import {
   Edit2,
   Users,
@@ -271,6 +272,8 @@ const SchoolAdminDashboardDesktop: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {currentUser?.school && <SchoolPyqPolicyPanel schoolId={currentUser.school} />}
 
       {/* ── Navigation Tabs ── */}
       <div className="flex items-center gap-2 border-b border-border pb-2">
