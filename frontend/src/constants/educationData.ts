@@ -282,3 +282,235 @@ export const INDIAN_CURRICULA: SelectOption[] = [
     searchTags: ['custom', 'school', 'internal', 'private'],
   },
 ];
+
+/**
+ * PYQ-aligned Education Boards (short canonical codes that match Global Board Stock
+ * and institution uploads, alongside Indian National, State, and International boards).
+ */
+export const PYQ_BOARD_OPTIONS: SelectOption[] = [
+  // --- Primary Gujarat & National Boards ---
+  {
+    value: 'CBSE',
+    label: 'CBSE — Central Board of Secondary Education',
+    category: 'Popular Boards',
+    searchTags: ['cbse', 'ncert', 'central', 'delhi', 'national'],
+  },
+  {
+    value: 'GSEB',
+    label: 'GSEB — Gujarat Secondary & Higher Secondary Education Board',
+    category: 'Popular Boards',
+    searchTags: ['gseb', 'gujarat', 'ssc', 'hsc', 'gandhinagar', 'ahmedabad'],
+  },
+  {
+    value: 'ICSE',
+    label: 'ICSE — Indian Certificate of Secondary Education (CISCE Class 10)',
+    category: 'National Boards',
+    searchTags: ['icse', 'cisce', 'council'],
+  },
+  {
+    value: 'ISC',
+    label: 'ISC — Indian School Certificate (CISCE Class 12)',
+    category: 'National Boards',
+    searchTags: ['isc', 'cisce', 'council'],
+  },
+  {
+    value: 'NIOS',
+    label: 'NIOS — National Institute of Open Schooling',
+    category: 'National Boards',
+    searchTags: ['nios', 'open', 'distance'],
+  },
+
+  // --- Major State Boards ---
+  {
+    value: 'MSBSHSE',
+    label: 'Maharashtra — MSBSHSE (SSC / HSC)',
+    category: 'State Boards',
+    searchTags: ['maharashtra', 'msbshse', 'ssc', 'hsc', 'mumbai', 'pune'],
+  },
+  {
+    value: 'RBSE',
+    label: 'Rajasthan — RBSE / BSER',
+    category: 'State Boards',
+    searchTags: ['rajasthan', 'rbse', 'bser', 'ajmer', 'jaipur'],
+  },
+  {
+    value: 'UPMSP',
+    label: 'Uttar Pradesh — UPMSP (UP Board)',
+    category: 'State Boards',
+    searchTags: ['uttar pradesh', 'upmsp', 'up board', 'prayagraj'],
+  },
+  {
+    value: 'MPBSE',
+    label: 'Madhya Pradesh — MPBSE',
+    category: 'State Boards',
+    searchTags: ['madhya pradesh', 'mpbse', 'bhopal', 'mp'],
+  },
+  {
+    value: 'KSEAB',
+    label: 'Karnataka — KSEAB (SSLC / PUC)',
+    category: 'State Boards',
+    searchTags: ['karnataka', 'kseab', 'kseeb', 'puc', 'sslc'],
+  },
+  {
+    value: 'TNBSE',
+    label: 'Tamil Nadu — TNBSE / DGE',
+    category: 'State Boards',
+    searchTags: ['tamil nadu', 'tnbse', 'chennai'],
+  },
+  {
+    value: 'BSEB',
+    label: 'Bihar — BSEB',
+    category: 'State Boards',
+    searchTags: ['bihar', 'bseb', 'patna'],
+  },
+  {
+    value: 'WBBSE',
+    label: 'West Bengal — WBBSE / WBCHSE',
+    category: 'State Boards',
+    searchTags: ['west bengal', 'wbbse', 'wbchse', 'kolkata'],
+  },
+  {
+    value: 'HBSE',
+    label: 'Haryana — HBSE / BSEH',
+    category: 'State Boards',
+    searchTags: ['haryana', 'hbse', 'bseh'],
+  },
+  {
+    value: 'PSEB',
+    label: 'Punjab — PSEB',
+    category: 'State Boards',
+    searchTags: ['punjab', 'pseb'],
+  },
+  {
+    value: 'KBPE',
+    label: 'Kerala — KBPE / DHSE',
+    category: 'State Boards',
+    searchTags: ['kerala', 'kbpe', 'dhse'],
+  },
+  {
+    value: 'BSEAP',
+    label: 'Andhra Pradesh — BSEAP / BIEAP',
+    category: 'State Boards',
+    searchTags: ['andhra pradesh', 'bseap', 'bieap'],
+  },
+  {
+    value: 'TSBIE',
+    label: 'Telangana — TSBIE / BSE Telangana',
+    category: 'State Boards',
+    searchTags: ['telangana', 'tsbie'],
+  },
+
+  // --- International Boards ---
+  {
+    value: 'CAIE / IGCSE',
+    label: 'Cambridge International (CAIE / IGCSE / A-Levels)',
+    category: 'International Boards',
+    searchTags: ['cambridge', 'caie', 'igcse', 'olevel', 'a levels'],
+  },
+  {
+    value: 'IB',
+    label: 'International Baccalaureate (IB — PYP / MYP / DP)',
+    category: 'International Boards',
+    searchTags: ['ib', 'international baccalaureate', 'myp', 'dp'],
+  },
+];
+
+/**
+ * Standard academic Class / Std choices for Past Year Question Papers.
+ */
+export const PYQ_STANDARD_OPTIONS: SelectOption[] = Array.from({ length: 12 }, (_, idx) => {
+  const std = idx + 1;
+  return {
+    value: String(std),
+    label: `Class ${std} (Std ${std})`,
+    category: std >= 8 ? 'Secondary & Higher Secondary' : 'Primary & Middle',
+    searchTags: [String(std), `class ${std}`, `std ${std}`, `${std}th`],
+  };
+});
+
+/**
+ * Standard exam languages / mediums supported across Indian boards.
+ */
+export const PYQ_LANGUAGE_OPTIONS: SelectOption[] = [
+  {
+    value: 'English',
+    label: 'English',
+    category: 'Primary Mediums',
+    searchTags: ['english', 'eng', 'em'],
+  },
+  {
+    value: 'Gujarati',
+    label: 'Gujarati (ગુજરાતી)',
+    category: 'Primary Mediums',
+    searchTags: ['gujarati', 'guj', 'gm', 'gseb'],
+  },
+  {
+    value: 'Hindi',
+    label: 'Hindi (हिन्दी)',
+    category: 'Primary Mediums',
+    searchTags: ['hindi', 'hin', 'hm'],
+  },
+  {
+    value: 'Sanskrit',
+    label: 'Sanskrit (संस्कृतम्)',
+    category: 'Regional & Classical',
+    searchTags: ['sanskrit', 'skt'],
+  },
+  {
+    value: 'Marathi',
+    label: 'Marathi (मराठी)',
+    category: 'Regional & Classical',
+    searchTags: ['marathi'],
+  },
+  {
+    value: 'Tamil',
+    label: 'Tamil',
+    category: 'Regional & Classical',
+    searchTags: ['tamil'],
+  },
+  {
+    value: 'Telugu',
+    label: 'Telugu',
+    category: 'Regional & Classical',
+    searchTags: ['telugu'],
+  },
+  {
+    value: 'Kannada',
+    label: 'Kannada',
+    category: 'Regional & Classical',
+    searchTags: ['kannada'],
+  },
+  {
+    value: 'Bengali',
+    label: 'Bengali',
+    category: 'Regional & Classical',
+    searchTags: ['bengali'],
+  },
+  {
+    value: 'Urdu',
+    label: 'Urdu',
+    category: 'Regional & Classical',
+    searchTags: ['urdu'],
+  },
+  {
+    value: 'Punjabi',
+    label: 'Punjabi',
+    category: 'Regional & Classical',
+    searchTags: ['punjabi'],
+  },
+  {
+    value: 'Bilingual (English + Hindi)',
+    label: 'Bilingual (English + Hindi)',
+    category: 'Bilingual',
+    searchTags: ['bilingual', 'english', 'hindi'],
+  },
+];
+
+/** Extract a positive integer Class / Std value (e.g. "10" or "Class 13" -> 13). */
+export function parseStandardValue(raw: string): number | null {
+  const match = String(raw || '').match(/\d+/);
+  if (!match) return null;
+  const num = parseInt(match[0], 10);
+  if (!Number.isFinite(num) || num < 1 || num > 99) return null;
+  return num;
+}

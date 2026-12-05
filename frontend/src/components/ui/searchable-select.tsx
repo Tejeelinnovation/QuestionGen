@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useId } from 'react';
-import { Search, ChevronDown, Check, X } from 'lucide-react';
+import { Search, ChevronDown, Check, Plus, X } from 'lucide-react';
 import type { SelectOption } from '../../constants/educationData';
 
 interface SearchableSelectProps {
@@ -9,6 +9,7 @@ interface SearchableSelectProps {
   onChange: (value: string) => void;
   options: SelectOption[];
   placeholder?: string;
+  searchPlaceholder?: string;
   disabled?: boolean;
   required?: boolean;
   allowCustom?: boolean;
@@ -21,6 +22,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
   onChange,
   options,
   placeholder = 'Select an option...',
+  searchPlaceholder = 'Type to search or add custom...',
   disabled = false,
   required = false,
   allowCustom = true,
@@ -36,15 +38,19 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  // Close dropdown on click outside
+  // Close dropdown on click/touch outside
   useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
+    const handleClickOutside = (event: MouseEvent | TouchEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         setIsOpen(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('touchstart', handleClickOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('touchstart', handleClickOutside);
+    };
   }, []);
 
   // Focus search input when opened
@@ -58,9 +64,18 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
     }
   }, [isOpen]);
 
-  // Find currently selected label
-  const selectedOption = options.find((opt) => opt.value === value);
+  // Find currently selected label (case-insensitive fallback for seeded/custom casing)
+  const selectedOption = options.find(
+    (opt) => opt.value.toLowerCase() === value.toLowerCase()
+  );
   const displayLabel = selectedOption ? selectedOption.label : value;
+
+  const trimmedQuery = searchQuery.trim();
+  const exactMatchExists = options.some(
+    (opt) =>
+      opt.value.toLowerCase() === trimmedQuery.toLowerCase() ||
+      opt.label.toLowerCase() === trimmedQuery.toLowerCase()
+  );
 
   // Filter options based on search query
   const filteredOptions = options.filter((opt) => {
@@ -198,7 +213,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
                   setSearchQuery(e.target.value);
                   setHighlightedIndex(0);
                 }}
-                placeholder="Type to search (e.g. CBSE, State name, etc.)..."
+                placeholder={searchPlaceholder}
                 className="w-full pl-8 pr-7 py-1.5 text-xs bg-surface rounded-md border border-border text-ink placeholder:text-ink/40 focus:outline-none focus:border-forest"
               />
               {searchQuery && (
@@ -235,20 +250,27 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
                 </button>
               </div>
             )}
+            {/* Custom option prompt whenever typed text doesn't match an existing option */}
+            {allowCustom && trimmedQuery && !exactMatchExists && (
+              <div className="p-1.5 border-b border-border/50">
+                <button
+                  type="button"
+                  onClick={() => handleSelect(trimmedQuery)}
+                  className="w-full text-left px-2.5 py-2 rounded-md text-xs text-forest bg-forest/5 hover:bg-forest/10 font-heading font-semibold flex items-center gap-1.5 transition-colors cursor-pointer border border-dashed border-forest/35"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Use custom: <strong className="font-bold">&ldquo;{trimmedQuery}&rdquo;</strong>
+                  </span>
+                </button>
+              </div>
+            )}
+
             {filteredOptions.length === 0 ? (
               <div className="p-4 text-center space-y-2">
                 <p className="text-xs text-ink/60">
                   No matching options found for &ldquo;<span className="font-semibold text-ink">{searchQuery}</span>&rdquo;.
                 </p>
-                {allowCustom && searchQuery.trim() && (
-                  <button
-                    type="button"
-                    onClick={() => handleSelect(searchQuery.trim())}
-                    className="inline-flex items-center gap-1.5 text-xs text-forest hover:underline font-medium cursor-pointer"
-                  >
-                    <span>Use &ldquo;{searchQuery.trim()}&rdquo; as custom value</span>
-                  </button>
-                )}
               </div>
             ) : (
               categories.map((group) => (

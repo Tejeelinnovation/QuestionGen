@@ -121,6 +121,20 @@ export function usePyqWorkspace() {
     return Array.from(s).sort((a, b) => a - b);
   }, [papers, reports]);
 
+  const distinctSubjects = useMemo(() => {
+    const s = new Set<string>();
+    papers.forEach((p) => { if (p.subject?.trim()) s.add(p.subject.trim()); });
+    reports.forEach((r) => { if (r.subject?.trim()) s.add(r.subject.trim()); });
+    return Array.from(s).sort();
+  }, [papers, reports]);
+
+  const distinctMediums = useMemo(() => {
+    const s = new Set<string>();
+    papers.forEach((p) => { if (p.medium?.trim()) s.add(p.medium.trim()); });
+    reports.forEach((r) => { if (r.medium?.trim()) s.add(r.medium.trim()); });
+    return Array.from(s).sort();
+  }, [papers, reports]);
+
   const toggleReportStatus = async (report: PyqAnalysisReport) => {
     const nextStatus = report.status === 'PUBLISHED' ? 'DRAFT' : 'PUBLISHED';
     try {
@@ -211,6 +225,8 @@ export function usePyqWorkspace() {
     setPaperScopeFilter,
     distinctBoards,
     distinctStandards,
+    distinctSubjects,
+    distinctMediums,
     loadWorkspace,
     selectReport,
     toggleReportStatus,

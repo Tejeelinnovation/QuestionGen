@@ -2,10 +2,16 @@ import React, { useState } from 'react';
 import { UploadCloud, X, FileText, Trash2, AlertCircle, CheckCircle2, Loader2, Database } from 'lucide-react';
 import { pyqApi, type BatchUploadResult } from '../../../api/pyq';
 import { useToast } from '../../../context/ToastContext';
+import { PyqMetadataFields } from './PyqMetadataFields';
+import { parseStandardValue } from '../../../constants/educationData';
 
 interface PyqBatchUploadModalProps {
   isOpen: boolean;
   isSuperAdmin: boolean;
+  existingBoards?: string[];
+  existingStandards?: number[];
+  existingSubjects?: string[];
+  existingMediums?: string[];
   onClose: () => void;
   onUploaded: () => void;
 }
@@ -23,12 +29,16 @@ const inferYearFromName = (name: string): number => {
 export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
   isOpen,
   isSuperAdmin,
+  existingBoards = [],
+  existingStandards = [],
+  existingSubjects = [],
+  existingMediums = [],
   onClose,
   onUploaded,
 }) => {
   const toast = useToast();
   const [board, setBoard] = useState('CBSE');
-  const [standard, setStandard] = useState<number>(10);
+  const [standard, setStandard] = useState<string>('10');
   const [subject, setSubject] = useState('');
   const [medium, setMedium] = useState('English');
   const [isGlobal, setIsGlobal] = useState<boolean>(isSuperAdmin);
@@ -55,8 +65,17 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    if (!board.trim()) {
+      setErrorMsg('Please select or enter the education board.');
+      return;
+    }
+    const parsedStandard = parseStandardValue(standard);
+    if (parsedStandard === null) {
+      setErrorMsg('Please select a valid Class / Std number (e.g. 8, 9, 10, 11, 12).');
+      return;
+    }
     if (!subject.trim()) {
-      setErrorMsg('Please enter the subject name (e.g. Science, Physics, Mathematics).');
+      setErrorMsg('Please select or enter the subject name (e.g. Science, Physics, Mathematics).');
       return;
     }
     if (items.length === 0) {
@@ -68,7 +87,7 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
     try {
       const fd = new FormData();
       fd.append('board', board.trim() || 'CBSE');
-      fd.append('standard', String(standard));
+      fd.append('standard', String(parsedStandard));
       fd.append('subject', subject.trim());
       fd.append('medium', medium.trim() || 'English');
       fd.append('is_global', String(isGlobal && isSuperAdmin));
@@ -145,50 +164,22 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
             </div>
           )}
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="space-y-1">
-              <label className="text-[11px] font-heading font-semibold text-ink">Board</label>
-              <input
-                type="text"
-                value={board}
-                onChange={(e) => setBoard(e.target.value)}
-                placeholder="CBSE / GSEB"
-                className="w-full px-3 py-2 rounded-card bg-bg border border-border text-xs focus:border-forest focus:outline-none"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-[11px] font-heading font-semibold text-ink">Class / Std</label>
-              <input
-                type="number"
-                min={1}
-                max={12}
-                value={standard}
-                onChange={(e) => setStandard(Number(e.target.value) || 10)}
-                className="w-full px-3 py-2 rounded-card bg-bg border border-border text-xs focus:border-forest focus:outline-none font-mono"
-              />
-            </div>
-            <div className="space-y-1 col-span-2 sm:col-span-1">
-              <label className="text-[11px] font-heading font-semibold text-ink">Subject *</label>
-              <input
-                type="text"
-                value={subject}
-                onChange={(e) => setSubject(e.target.value)}
-                placeholder="e.g. Science"
-                required
-                className="w-full px-3 py-2 rounded-card bg-bg border border-border text-xs focus:border-forest focus:outline-none"
-              />
-            </div>
-            <div className="space-y-1 col-span-2 sm:col-span-1">
-              <label className="text-[11px] font-heading font-semibold text-ink">Language</label>
-              <input
-                type="text"
-                value={medium}
-                onChange={(e) => setMedium(e.target.value)}
-                placeholder="English / Hindi"
-                className="w-full px-3 py-2 rounded-card bg-bg border border-border text-xs focus:border-forest focus:outline-none"
-              />
-            </div>
-          </div>
+          <PyqMetadataFields
+            idPrefix="pyq-upload"
+            board={board}
+            onBoardChange={setBoard}
+            standard={standard}
+            onStandardChange={setStandard}
+            subject={subject}
+            onSubjectChange={setSubject}
+            medium={medium}
+            onMediumChange={setMedium}
+            existingBoards={existingBoards}
+            existingStandards={existingStandards}
+            existingSubjects={existingSubjects}
+            existingMediums={existingMediums}
+            disabled={isSubmitting}
+          />
 
           {isSuperAdmin && (
             <label className="flex items-center justify-between gap-3 p-3 rounded-card border border-border bg-surface-muted/40 cursor-pointer">

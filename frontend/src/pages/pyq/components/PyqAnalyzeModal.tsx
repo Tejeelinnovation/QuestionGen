@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { Sparkles, X, Loader2, AlertCircle, BookOpen, Database } from 'lucide-react';
 import { pyqApi, type PyqAnalysisReport } from '../../../api/pyq';
 import { useToast } from '../../../context/ToastContext';
+import { PyqMetadataFields } from './PyqMetadataFields';
+import { parseStandardValue } from '../../../constants/educationData';
 
 interface PyqAnalyzeModalProps {
   isOpen: boolean;
@@ -9,23 +11,35 @@ interface PyqAnalyzeModalProps {
   defaultBoard?: string;
   defaultStandard?: number;
   defaultSubject?: string;
+  existingBoards?: string[];
+  existingStandards?: number[];
+  existingSubjects?: string[];
+  existingMediums?: string[];
   onClose: () => void;
   onAnalyzed: (report: PyqAnalysisReport) => void;
 }
 
-export const PyqAnalyzeModal: React.FC<PyqAnalyzeModalProps> = ({
-  isOpen,
+export const PyqAnalyzeModal: React.FC<PyqAnalyzeModalProps> = (props) => {
+  if (!props.isOpen) return null;
+  return <PyqAnalyzeModalContent {...props} />;
+};
+
+const PyqAnalyzeModalContent: React.FC<PyqAnalyzeModalProps> = ({
   isSuperAdmin,
   defaultBoard = 'CBSE',
   defaultStandard = 10,
   defaultSubject = '',
+  existingBoards = [],
+  existingStandards = [],
+  existingSubjects = [],
+  existingMediums = [],
   onClose,
   onAnalyzed,
 }) => {
   const toast = useToast();
-  const [board, setBoard] = useState(defaultBoard);
-  const [standard, setStandard] = useState(defaultStandard);
-  const [subject, setSubject] = useState(defaultSubject);
+  const [board, setBoard] = useState(defaultBoard || 'CBSE');
+  const [standard, setStandard] = useState<string>(String(defaultStandard || 10));
+  const [subject, setSubject] = useState(defaultSubject || '');
   const [medium, setMedium] = useState('English');
   const [title, setTitle] = useState('');
   const [includeGlobalStock, setIncludeGlobalStock] = useState(true);
@@ -35,11 +49,18 @@ export const PyqAnalyzeModal: React.FC<PyqAnalyzeModalProps> = ({
   const [isRunning, setIsRunning] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  if (!isOpen) return null;
-
   const handleAnalyze = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    if (!board.trim()) {
+      setErrorMsg('Please select or enter the education board.');
+      return;
+    }
+    const parsedStandard = parseStandardValue(standard);
+    if (parsedStandard === null) {
+      setErrorMsg('Please select a valid Class / Std number (e.g. 8, 9, 10, 11, 12).');
+      return;
+    }
     if (!subject.trim()) {
       setErrorMsg('Subject is required.');
       return;
@@ -48,7 +69,7 @@ export const PyqAnalyzeModal: React.FC<PyqAnalyzeModalProps> = ({
     try {
       const report = await pyqApi.analyzePapers({
         board: board.trim() || 'CBSE',
-        standard,
+        standard: parsedStandard,
         subject: subject.trim(),
         medium: medium.trim() || 'English',
         title: title.trim() || undefined,
@@ -103,48 +124,22 @@ export const PyqAnalyzeModal: React.FC<PyqAnalyzeModalProps> = ({
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="text-[11px] font-heading font-semibold text-ink">Board</label>
-              <input
-                type="text"
-                value={board}
-                onChange={(e) => setBoard(e.target.value)}
-                className="w-full px-3 py-2 rounded-card bg-bg border border-border text-xs focus:border-forest focus:outline-none"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-[11px] font-heading font-semibold text-ink">Class / Std</label>
-              <input
-                type="number"
-                min={1}
-                max={12}
-                value={standard}
-                onChange={(e) => setStandard(Number(e.target.value) || 10)}
-                className="w-full px-3 py-2 rounded-card bg-bg border border-border text-xs focus:border-forest focus:outline-none font-mono"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-[11px] font-heading font-semibold text-ink">Subject *</label>
-              <input
-                type="text"
-                value={subject}
-                onChange={(e) => setSubject(e.target.value)}
-                placeholder="e.g. Science"
-                required
-                className="w-full px-3 py-2 rounded-card bg-bg border border-border text-xs focus:border-forest focus:outline-none"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-[11px] font-heading font-semibold text-ink">Language</label>
-              <input
-                type="text"
-                value={medium}
-                onChange={(e) => setMedium(e.target.value)}
-                className="w-full px-3 py-2 rounded-card bg-bg border border-border text-xs focus:border-forest focus:outline-none"
-              />
-            </div>
-          </div>
+          <PyqMetadataFields
+            idPrefix="pyq-analyze"
+            board={board}
+            onBoardChange={setBoard}
+            standard={standard}
+            onStandardChange={setStandard}
+            subject={subject}
+            onSubjectChange={setSubject}
+            medium={medium}
+            onMediumChange={setMedium}
+            existingBoards={existingBoards}
+            existingStandards={existingStandards}
+            existingSubjects={existingSubjects}
+            existingMediums={existingMediums}
+            disabled={isRunning}
+          />
 
           <div className="space-y-1">
             <label className="text-[11px] font-heading font-semibold text-ink">

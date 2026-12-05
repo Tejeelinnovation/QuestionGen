@@ -311,6 +311,10 @@ const PyqInsightsPageDesktop: React.FC = () => {
       <PyqBatchUploadModal
         isOpen={isUploadOpen}
         isSuperAdmin={ws.isSuperAdmin}
+        existingBoards={ws.distinctBoards}
+        existingStandards={ws.distinctStandards}
+        existingSubjects={ws.distinctSubjects}
+        existingMediums={ws.distinctMediums}
         onClose={() => setIsUploadOpen(false)}
         onUploaded={ws.loadWorkspace}
       />
@@ -321,6 +325,10 @@ const PyqInsightsPageDesktop: React.FC = () => {
         defaultBoard={ws.boardFilter !== 'ALL' ? ws.boardFilter : 'CBSE'}
         defaultStandard={ws.standardFilter !== 'ALL' ? Number(ws.standardFilter) : 10}
         defaultSubject={ws.subjectSearch}
+        existingBoards={ws.distinctBoards}
+        existingStandards={ws.distinctStandards}
+        existingSubjects={ws.distinctSubjects}
+        existingMediums={ws.distinctMediums}
         onClose={() => setIsAnalyzeOpen(false)}
         onAnalyzed={(rep) => {
           ws.loadWorkspace();

@@ -3,6 +3,9 @@ import { Search, ChevronDown, Check, Plus, X } from 'lucide-react';
 
 export const MAJOR_ACADEMIC_SUBJECTS: string[] = [
   'Mathematics',
+  'Mathematics Standard',
+  'Mathematics Basic',
+  'Applied Mathematics',
   'Science',
   'Physics',
   'Chemistry',
@@ -13,17 +16,27 @@ export const MAJOR_ACADEMIC_SUBJECTS: string[] = [
   'Civics',
   'Political Science',
   'Economics',
+  'Accountancy',
+  'Business Studies',
+  'Business Administration',
+  'Statistics',
+  'Secretarial Practice (SPCC)',
   'English',
   'English Literature',
   'Hindi',
+  'Gujarati',
   'Sanskrit',
   'Computer Science',
+  'Computer Applications',
+  'Informatics Practices',
   'Information Technology',
+  'Psychology',
+  'Sociology',
+  'Philosophy',
   'Environmental Studies (EVS)',
   'Physical Education',
   'Art & Craft',
   'Marathi',
-  'Gujarati',
   'Tamil',
   'Telugu',
   'Kannada',
@@ -43,6 +56,7 @@ interface SearchableSubjectSelectProps {
   id?: string;
   required?: boolean;
   className?: string;
+  extraOptions?: string[];
 }
 
 export const SearchableSubjectSelect: React.FC<SearchableSubjectSelectProps> = ({
@@ -53,6 +67,7 @@ export const SearchableSubjectSelect: React.FC<SearchableSubjectSelectProps> = (
   id,
   required = false,
   className = '',
+  extraOptions = [],
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -64,9 +79,9 @@ export const SearchableSubjectSelect: React.FC<SearchableSubjectSelectProps> = (
     setSearchQuery(value || '');
   }, [value]);
 
-  // Handle outside click to close dropdown
+  // Handle outside click/touch to close dropdown
   useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
+    const handleClickOutside = (event: MouseEvent | TouchEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         setIsOpen(false);
         // If user typed something custom that is not empty, commit it
@@ -77,14 +92,31 @@ export const SearchableSubjectSelect: React.FC<SearchableSubjectSelectProps> = (
     };
 
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('touchstart', handleClickOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('touchstart', handleClickOutside);
+    };
   }, [searchQuery, value, onChange]);
 
-  const filteredSubjects = MAJOR_ACADEMIC_SUBJECTS.filter((s) =>
+  const allSubjects = React.useMemo(() => {
+    const seen = new Set(MAJOR_ACADEMIC_SUBJECTS.map((s) => s.toLowerCase()));
+    const merged = [...MAJOR_ACADEMIC_SUBJECTS];
+    for (const item of extraOptions) {
+      const clean = item.trim();
+      if (clean && !seen.has(clean.toLowerCase())) {
+        seen.add(clean.toLowerCase());
+        merged.push(clean);
+      }
+    }
+    return merged;
+  }, [extraOptions]);
+
+  const filteredSubjects = allSubjects.filter((s) =>
     s.toLowerCase().includes(searchQuery.trim().toLowerCase())
   );
 
-  const exactMatchExists = MAJOR_ACADEMIC_SUBJECTS.some(
+  const exactMatchExists = allSubjects.some(
     (s) => s.toLowerCase() === searchQuery.trim().toLowerCase()
   );
 
