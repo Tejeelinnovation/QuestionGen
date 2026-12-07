@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from rest_framework import serializers
 
+from schools.models import ClassSection
 from .models import PastPaperDocument, PyqAnalysisReport
 
 
@@ -57,6 +58,8 @@ class PyqAnalysisReportListSerializer(serializers.ModelSerializer):
         source="created_by.username", read_only=True, default=None
     )
     is_global = serializers.SerializerMethodField()
+    can_publish_to_institute = serializers.SerializerMethodField()
+    publish_blocked_reason = serializers.SerializerMethodField()
 
     class Meta:
         model = PyqAnalysisReport
@@ -79,6 +82,8 @@ class PyqAnalysisReportListSerializer(serializers.ModelSerializer):
             "papers_analyzed_count",
             "total_questions_analyzed",
             "status",
+            "can_publish_to_institute",
+            "publish_blocked_reason",
             "created_at",
             "updated_at",
         ]
@@ -86,6 +91,32 @@ class PyqAnalysisReportListSerializer(serializers.ModelSerializer):
 
     def get_is_global(self, obj: PyqAnalysisReport) -> bool:
         return obj.school_id is None
+
+    def _school_standards_for(self, school_id: int | None) -> set[int]:
+        if not school_id:
+            return set()
+        cache = getattr(self, "_school_standards_cache", None)
+        if cache is None:
+            cache = {}
+            self._school_standards_cache = cache
+        if school_id not in cache:
+            cache[school_id] = set(
+                ClassSection.objects.filter(school_id=school_id).values_list("standard", flat=True)
+            )
+        return cache[school_id]
+
+    def get_can_publish_to_institute(self, obj: PyqAnalysisReport) -> bool:
+        if obj.school_id is None:
+            return True
+        return int(obj.standard) in self._school_standards_for(obj.school_id)
+
+    def get_publish_blocked_reason(self, obj: PyqAnalysisReport) -> str | None:
+        if self.get_can_publish_to_institute(obj):
+            return None
+        return (
+            f"Class {obj.standard} is not set up in your institute yet. "
+            f"Ask your School Admin to add Class {obj.standard} before publishing to students."
+        )
 
 
 class PyqAnalysisReportDetailSerializer(PyqAnalysisReportListSerializer):

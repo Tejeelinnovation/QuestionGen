@@ -52,24 +52,35 @@ export const PyqInsightsPageTablet: React.FC = () => {
             <RefreshCw className="w-3.5 h-3.5" />
           </button>
           {ws.canManage && (
-            <>
+            ws.isSuperAdmin ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setIsUploadOpen(true)}
+                  className="px-4 py-2 rounded-pill border border-forest/30 bg-forest/10 text-forest text-xs font-heading font-semibold inline-flex items-center gap-1.5 cursor-pointer min-h-[40px]"
+                >
+                  <UploadCloud className="w-3.5 h-3.5" />
+                  <span>Upload Papers</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsAnalyzeOpen(true)}
+                  className="px-4 py-2 rounded-pill bg-forest text-white text-xs font-heading font-semibold inline-flex items-center gap-1.5 cursor-pointer min-h-[40px]"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Analyze</span>
+                </button>
+              </>
+            ) : (
               <button
                 type="button"
                 onClick={() => setIsUploadOpen(true)}
-                className="px-4 py-2 rounded-pill border border-forest/30 bg-forest/10 text-forest text-xs font-heading font-semibold inline-flex items-center gap-1.5 cursor-pointer min-h-[40px]"
-              >
-                <UploadCloud className="w-3.5 h-3.5" />
-                <span>Upload Papers</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsAnalyzeOpen(true)}
                 className="px-4 py-2 rounded-pill bg-forest text-white text-xs font-heading font-semibold inline-flex items-center gap-1.5 cursor-pointer min-h-[40px]"
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Analyze</span>
+                <UploadCloud className="w-3.5 h-3.5" />
+                <span>Upload Papers &amp; Get Notes</span>
               </button>
-            </>
+            )
           )}
         </div>
       </div>
@@ -92,17 +103,21 @@ export const PyqInsightsPageTablet: React.FC = () => {
             activeTab === 'reports' ? 'bg-ink text-white' : 'text-ink/70 hover:bg-surface-muted'
           }`}
         >
-          All Reports ({ws.filteredReports.length})
+          {ws.canManage ? `All Reports (${ws.filteredReports.length})` : `Revision Notes (${ws.filteredReports.length})`}
         </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('stock')}
-          className={`px-4 py-2 rounded-pill text-xs font-heading font-semibold min-h-[40px] cursor-pointer ${
-            activeTab === 'stock' ? 'bg-ember text-white' : 'text-ink/70 hover:bg-surface-muted'
-          }`}
-        >
-          Paper Stock ({ws.filteredPapers.length})
-        </button>
+        {ws.canManage && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('stock')}
+            className={`px-4 py-2 rounded-pill text-xs font-heading font-semibold min-h-[40px] cursor-pointer ${
+              activeTab === 'stock' ? 'bg-ember text-white' : 'text-ink/70 hover:bg-surface-muted'
+            }`}
+          >
+            {ws.isSuperAdmin
+              ? `Paper Stock (${ws.filteredPapers.length})`
+              : `My Uploads (${ws.myUploadedCount})`}
+          </button>
+        )}
       </div>
 
       {activeTab === 'viewer' && (
@@ -183,64 +198,114 @@ export const PyqInsightsPageTablet: React.FC = () => {
         </div>
       )}
 
-      {activeTab === 'stock' && (
-        <div className="grid grid-cols-2 gap-3">
-          {ws.filteredPapers.map((p) => {
-            const visualCount = Number(p.extraction_metadata?.visual_count) || 0;
-            return (
-              <div
-                key={p.id}
-                onClick={() => setPreviewPaperId(p.id)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    setPreviewPaperId(p.id);
-                  }
-                }}
-                className="bg-surface border border-border hover:border-forest/45 rounded-card p-3.5 flex items-start justify-between gap-2 cursor-pointer transition-colors"
+      {ws.canManage && activeTab === 'stock' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {(['mine', 'all', 'school', 'global'] as const).map((sc) => (
+                <button
+                  key={sc}
+                  type="button"
+                  onClick={() => ws.setPaperScopeFilter(sc)}
+                  className={`px-3 py-1.5 rounded-pill font-heading font-semibold cursor-pointer ${
+                    ws.paperScopeFilter === sc
+                      ? 'bg-ink text-white'
+                      : 'bg-surface border border-border text-ink/70'
+                  }`}
+                >
+                  {sc === 'mine'
+                    ? `My Uploads (${ws.myUploadedCount})`
+                    : sc === 'all'
+                      ? 'All Stock'
+                      : sc === 'global'
+                        ? 'Global'
+                        : 'Institution'}
+                </button>
+              ))}
+            </div>
+            {!ws.isSuperAdmin && ws.canManage && ws.myUploadedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setIsAnalyzeOpen(true)}
+                className="px-3.5 py-1.5 rounded-pill border border-forest/30 bg-forest/10 text-forest text-xs font-heading font-semibold inline-flex items-center gap-1.5 cursor-pointer"
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-[10px] font-mono text-forest">
-                    <Database className="w-3 h-3" />
-                    <span>{p.is_global ? 'Global Stock' : 'School Stock'} • {p.exam_year}</span>
-                  </div>
-                  <p className="font-heading font-bold text-xs text-ink truncate mt-1">{p.title}</p>
-                  <p className="text-[11px] font-mono text-ink/60 mt-0.5">
-                    {p.question_count} Qs • {p.total_marks}M • {p.medium}
-                    {visualCount > 0 ? ` • ${visualCount} Visuals` : ''}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setPreviewPaperId(p.id);
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Generate Notes from Uploaded Papers</span>
+              </button>
+            )}
+          </div>
+
+          {ws.filteredPapers.length === 0 ? (
+            <div className="bg-surface border border-dashed border-border rounded-card p-8 text-center text-xs text-ink/60">
+              {ws.paperScopeFilter === 'mine'
+                ? 'You have not uploaded any past papers yet.'
+                : 'No past papers found in stock.'}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              {ws.filteredPapers.map((p) => {
+                const visualCount = Number(p.extraction_metadata?.visual_count) || 0;
+                const uploadedByMe = Boolean(ws.user?.id) && p.uploaded_by === ws.user?.id;
+                const uploadedDate = p.created_at ? new Date(p.created_at).toLocaleDateString() : '';
+                return (
+                  <div
+                    key={p.id}
+                    onClick={() => setPreviewPaperId(p.id)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setPreviewPaperId(p.id);
+                      }
                     }}
-                    className="p-1.5 text-ink/40 hover:text-forest cursor-pointer"
-                    title="Inspect extracted questions & visuals"
+                    className="bg-surface border border-border hover:border-forest/45 rounded-card p-3.5 flex items-start justify-between gap-2 cursor-pointer transition-colors"
                   >
-                    <Eye className="w-4 h-4" />
-                  </button>
-                  {ws.canManage && (!p.is_global || ws.isSuperAdmin) && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        ws.deletePaper(p.id);
-                      }}
-                      className="p-1.5 text-ink/40 hover:text-ember cursor-pointer"
-                      title="Delete paper JSON"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-forest">
+                        <Database className="w-3 h-3 shrink-0" />
+                        <span>
+                          {uploadedByMe ? 'Uploaded by You' : p.is_global ? 'Global Stock' : 'School Stock'} • {p.exam_year}
+                        </span>
+                        {uploadedDate && <span className="text-ink/50">• {uploadedDate}</span>}
+                      </div>
+                      <p className="font-heading font-bold text-xs text-ink truncate mt-1">{p.title}</p>
+                      <p className="text-[11px] font-mono text-ink/60 mt-0.5">
+                        {p.question_count} Qs • {p.total_marks}M • {p.medium}
+                        {visualCount > 0 ? ` • ${visualCount} Visuals` : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPreviewPaperId(p.id);
+                        }}
+                        className="p-1.5 text-ink/40 hover:text-forest cursor-pointer"
+                        title="Inspect extracted questions & visuals"
+                      >
+                        <Eye className="w-4 h-4" />
+                      </button>
+                      {ws.canManage && (!p.is_global || ws.isSuperAdmin) && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            ws.deletePaper(p.id);
+                          }}
+                          className="p-1.5 text-ink/40 hover:text-ember cursor-pointer"
+                          title="Delete paper JSON"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -251,8 +316,13 @@ export const PyqInsightsPageTablet: React.FC = () => {
         existingStandards={ws.distinctStandards}
         existingSubjects={ws.distinctSubjects}
         existingMediums={ws.distinctMediums}
+        instituteStandards={ws.instituteStandards}
         onClose={() => setIsUploadOpen(false)}
         onUploaded={ws.loadWorkspace}
+        onReportGenerated={(rep) => {
+          ws.selectReport(rep.id);
+          setActiveTab('viewer');
+        }}
       />
 
       <PyqAnalyzeModal
@@ -265,6 +335,7 @@ export const PyqInsightsPageTablet: React.FC = () => {
         existingStandards={ws.distinctStandards}
         existingSubjects={ws.distinctSubjects}
         existingMediums={ws.distinctMediums}
+        instituteStandards={ws.instituteStandards}
         onClose={() => setIsAnalyzeOpen(false)}
         onAnalyzed={(rep) => {
           ws.loadWorkspace();
@@ -275,6 +346,9 @@ export const PyqInsightsPageTablet: React.FC = () => {
 
       <PyqPaperDetailModal
         paperId={previewPaperId}
+        canManage={ws.canManage}
+        isSuperAdmin={ws.isSuperAdmin}
+        onVisualDeleted={ws.loadWorkspace}
         onClose={() => setPreviewPaperId(null)}
       />
     </div>

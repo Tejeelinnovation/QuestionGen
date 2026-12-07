@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { pyqApi, type PastPaperDocument, type PyqAnalysisReport, type PyqSummaryNote } from '../../api/pyq';
+import { formatFriendlyApiError, pyqApi, type PastPaperDocument, type PyqAnalysisReport, type PyqSummaryNote } from '../../api/pyq';
+import { classesApi } from '../../api/classes';
 import { useAuth } from '../../auth/AuthContext';
 import { useToast } from '../../context/ToastContext';
 
@@ -16,6 +17,7 @@ export function usePyqWorkspace() {
 
   const [papers, setPapers] = useState<PastPaperDocument[]>([]);
   const [reports, setReports] = useState<PyqAnalysisReport[]>([]);
+  const [instituteStandards, setInstituteStandards] = useState<number[] | undefined>(undefined);
   const [selectedReport, setSelectedReport] = useState<PyqAnalysisReport | null>(null);
 
   const [isLoading, setIsLoading] = useState(true);
@@ -26,7 +28,9 @@ export function usePyqWorkspace() {
   const [boardFilter, setBoardFilter] = useState<string>('ALL');
   const [standardFilter, setStandardFilter] = useState<string>('ALL');
   const [subjectSearch, setSubjectSearch] = useState<string>('');
-  const [paperScopeFilter, setPaperScopeFilter] = useState<'all' | 'global' | 'school'>('all');
+  const [paperScopeFilter, setPaperScopeFilter] = useState<'all' | 'mine' | 'global' | 'school'>(
+    () => (isSuperAdmin ? 'all' : 'mine')
+  );
 
   const loadWorkspace = useCallback(async () => {
     if (!canView) {
@@ -36,12 +40,18 @@ export function usePyqWorkspace() {
     setIsLoading(true);
     setErrorMessage(null);
     try {
-      const [papersData, reportsData] = await Promise.all([
-        pyqApi.getPapers(),
+      const [papersData, reportsData, classesData] = await Promise.all([
+        canManage ? pyqApi.getPapers() : Promise.resolve([] as PastPaperDocument[]),
         pyqApi.getReports(),
+        canManage && !isSuperAdmin ? classesApi.getClasses().catch(() => null) : Promise.resolve(null),
       ]);
       setPapers(papersData);
       setReports(reportsData);
+      if (Array.isArray(classesData)) {
+        setInstituteStandards(Array.from(new Set(classesData.map((c) => Number(c.standard)))).sort((a, b) => a - b));
+      } else {
+        setInstituteStandards(undefined);
+      }
       if (reportsData.length > 0) {
         setSelectedReport((prev) => {
           const keepId = prev?.id;
@@ -63,7 +73,7 @@ export function usePyqWorkspace() {
     } finally {
       setIsLoading(false);
     }
-  }, [canView]);
+  }, [canView, canManage, isSuperAdmin]);
 
   useEffect(() => {
     loadWorkspace();
@@ -93,8 +103,14 @@ export function usePyqWorkspace() {
     });
   }, [reports, boardFilter, standardFilter, subjectSearch]);
 
+  const myUploadedCount = useMemo(
+    () => papers.filter((p) => Boolean(user?.id) && p.uploaded_by === user?.id).length,
+    [papers, user?.id]
+  );
+
   const filteredPapers = useMemo(() => {
     return papers.filter((p) => {
+      if (paperScopeFilter === 'mine' && (!user?.id || p.uploaded_by !== user.id)) return false;
       if (paperScopeFilter === 'global' && !p.is_global) return false;
       if (paperScopeFilter === 'school' && p.is_global) return false;
       if (boardFilter !== 'ALL' && p.board.toLowerCase() !== boardFilter.toLowerCase()) return false;
@@ -105,7 +121,7 @@ export function usePyqWorkspace() {
       }
       return true;
     });
-  }, [papers, paperScopeFilter, boardFilter, standardFilter, subjectSearch]);
+  }, [papers, paperScopeFilter, boardFilter, standardFilter, subjectSearch, user?.id]);
 
   const distinctBoards = useMemo(() => {
     const s = new Set<string>();
@@ -147,7 +163,7 @@ export function usePyqWorkspace() {
           : 'Summary notes moved to Draft (hidden from students).'
       );
     } catch (err: any) {
-      toast.error(err.response?.data?.detail || 'Failed to update report status.');
+      toast.error(formatFriendlyApiError(err, 'Failed to update report status.'));
     }
   };
 
@@ -210,6 +226,7 @@ export function usePyqWorkspace() {
     papers,
     reports,
     filteredPapers,
+    myUploadedCount,
     filteredReports,
     selectedReport,
     isLoading,
@@ -227,6 +244,7 @@ export function usePyqWorkspace() {
     distinctStandards,
     distinctSubjects,
     distinctMediums,
+    instituteStandards,
     loadWorkspace,
     selectReport,
     toggleReportStatus,

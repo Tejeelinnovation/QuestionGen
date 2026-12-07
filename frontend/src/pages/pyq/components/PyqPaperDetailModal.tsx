@@ -1,19 +1,47 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { X, FileText, Image as ImageIcon, Loader2, AlertCircle, Database, ExternalLink } from 'lucide-react';
+import { X, FileText, Image as ImageIcon, Loader2, AlertCircle, Database, ExternalLink, Trash2 } from 'lucide-react';
 import { pyqApi, type PastPaperDocument, type PyqVisualAsset } from '../../../api/pyq';
+import { useToast } from '../../../context/ToastContext';
 import { MathText } from '../../../components/ui/MathText';
 
 interface PyqPaperDetailModalProps {
   paperId: number | null;
+  canManage?: boolean;
+  isSuperAdmin?: boolean;
+  onVisualDeleted?: () => void;
   onClose: () => void;
 }
 
-export const PyqPaperDetailModal: React.FC<PyqPaperDetailModalProps> = ({ paperId, onClose }) => {
+export const PyqPaperDetailModal: React.FC<PyqPaperDetailModalProps> = ({
+  paperId,
+  canManage = false,
+  isSuperAdmin = false,
+  onVisualDeleted,
+  onClose,
+}) => {
+  const toast = useToast();
   const [paper, setPaper] = useState<PastPaperDocument | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<'questions' | 'visuals'>('questions');
   const [zoomedVisual, setZoomedVisual] = useState<PyqVisualAsset | null>(null);
+  const [deletingAssetId, setDeletingAssetId] = useState<string | null>(null);
+
+  const handleDeleteVisual = async (assetId: string) => {
+    if (!paper) return;
+    setDeletingAssetId(assetId);
+    try {
+      const updated = await pyqApi.deletePaperVisual(paper.id, assetId);
+      setPaper(updated);
+      if (zoomedVisual?.asset_id === assetId) setZoomedVisual(null);
+      toast.success('Removed unwanted visual from paper, Drive & reports.');
+      onVisualDeleted?.();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.detail || 'Could not remove visual.');
+    } finally {
+      setDeletingAssetId(null);
+    }
+  };
 
   useEffect(() => {
     if (!paperId) return;
@@ -174,7 +202,7 @@ export const PyqPaperDetailModal: React.FC<PyqPaperDetailModalProps> = ({ paperI
                             <img
                               src={va.url}
                               alt={va.caption}
-                              loading="lazy"
+                              referrerPolicy="no-referrer"
                               className="w-full max-h-36 object-contain rounded bg-white"
                             />
                             <span className="block text-[10px] font-mono text-ink/65 truncate">
@@ -208,7 +236,7 @@ export const PyqPaperDetailModal: React.FC<PyqPaperDetailModalProps> = ({ paperI
                       <img
                         src={va.url}
                         alt={va.caption}
-                        loading="lazy"
+                        referrerPolicy="no-referrer"
                         className="w-full h-44 object-contain rounded bg-white border border-border/50"
                       />
                     </button>
@@ -222,7 +250,20 @@ export const PyqPaperDetailModal: React.FC<PyqPaperDetailModalProps> = ({ paperI
                       <span className="uppercase font-bold text-forest">
                         {va.type} • Page {va.page}
                       </span>
-                      {va.question_no && <span>Q.{va.question_no}</span>}
+                      <div className="flex items-center gap-1.5">
+                        {va.question_no && <span>Q.{va.question_no}</span>}
+                        {canManage && (!paper?.is_global || isSuperAdmin) && va.asset_id && (
+                          <button
+                            type="button"
+                            disabled={deletingAssetId === va.asset_id}
+                            onClick={() => handleDeleteVisual(va.asset_id)}
+                            className="p-1 rounded text-ink/40 hover:text-ember hover:bg-ember/10 cursor-pointer disabled:opacity-40"
+                            title="Delete unwanted visual"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <p className="text-xs font-medium text-ink">{va.caption}</p>
                     {va.url && (
@@ -269,6 +310,7 @@ export const PyqPaperDetailModal: React.FC<PyqPaperDetailModalProps> = ({ paperI
             <img
               src={zoomedVisual.url}
               alt={zoomedVisual.caption}
+              referrerPolicy="no-referrer"
               className="w-full max-h-[70vh] object-contain rounded bg-white"
             />
           </div>

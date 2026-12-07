@@ -29,10 +29,10 @@ logger = logging.getLogger(__name__)
 DEFAULT_PRIMARY_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_MODEL_FALLBACK_CHAIN: Tuple[str, ...] = (
     "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
     "gemini-3.5-flash",
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-3.6-flash",
 )
 
 COOLDOWN_TRANSIENT_SECONDS = 60.0
@@ -145,14 +145,25 @@ def _repair_or_recover_json(raw_text: str, finish_reason: str) -> Optional[Any]:
     if parsed is not None:
         return parsed
 
-    if finish_reason == "MAX_TOKENS" and "[" in raw_text:
-        start_idx = raw_text.find("[")
-        last_obj_end = raw_text.rfind("}")
-        if last_obj_end > start_idx + 2:
-            candidate = raw_text[start_idx : last_obj_end + 1].rstrip(", \n\r\t") + "]"
-            recovered = LLMQuestionGenerationService._robust_latex_json_repair(candidate)
-            if recovered is not None:
-                return recovered
+    if finish_reason == "MAX_TOKENS":
+        if "[" in raw_text:
+            start_idx = raw_text.find("[")
+            last_obj_end = raw_text.rfind("}")
+            if last_obj_end > start_idx + 2:
+                candidate = raw_text[start_idx : last_obj_end + 1].rstrip(", \n\r\t") + "]"
+                recovered = LLMQuestionGenerationService._robust_latex_json_repair(candidate)
+                if recovered is not None:
+                    return recovered
+        if "{" in raw_text:
+            start_idx = raw_text.find("{")
+            last_bracket = max(raw_text.rfind("]"), raw_text.rfind("}"))
+            if last_bracket > start_idx + 2:
+                candidate = raw_text[start_idx : last_bracket + 1].rstrip(", \n\r\t")
+                if not candidate.endswith("}"):
+                    candidate += "}"
+                recovered = LLMQuestionGenerationService._robust_latex_json_repair(candidate)
+                if recovered is not None:
+                    return recovered
     return None
 
 
@@ -278,16 +289,18 @@ def call_gemini_parts_with_status(
     if not api_key:
         return None, "no_api_key", "GEMINI_API_KEY is not configured."
 
+    has_binary = any(isinstance(p, dict) and "inline_data" in p for p in parts)
+    effective_timeout = min(int(timeout or 60), 65 if has_binary else 35)
+
     chain = get_model_priority_chain(primary_model)
     last_err: Optional[str] = None
     last_status = "error"
-    rounds = max(1, min(int(max_retries or 1), 2))
+    rounds = 1
 
     for round_idx in range(rounds):
         candidate_models, all_cooled = _select_candidate_models(chain)
         if all_cooled and round_idx == 0:
-            # Brief pause only if every single model in the chain was cooled down recently
-            time.sleep(2.0)
+            time.sleep(1.5)
 
         for model_name in candidate_models:
             parsed, status_tag, err_msg, cooldown_sec = _invoke_single_model(
@@ -297,7 +310,7 @@ def call_gemini_parts_with_status(
                 system_instruction=system_instruction,
                 temperature=temperature,
                 max_tokens=max_tokens,
-                timeout=timeout,
+                timeout=effective_timeout,
                 allow_recitation_fallback=allow_recitation_fallback,
             )
             if status_tag == "ok":

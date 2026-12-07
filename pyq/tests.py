@@ -14,7 +14,7 @@ from rest_framework.test import APIClient
 from content.models import Book, Chapter, Question, Topic
 from pyq.models import PastPaperDocument, PyqAnalysisReport, PyqReportStatus, PyqSourceType
 from pyq.services.analyzer import _select_topic_visual_aids
-from schools.models import School
+from schools.models import ClassSection, School
 from users.capability_defaults import (
     grant_school_admin_defaults,
     grant_student_defaults,
@@ -36,6 +36,11 @@ class PyqSystemTests(TestCase):
         self.school_disabled = School.objects.create(
             name="Basic School",
             pyq_analysis_enabled=False,
+        )
+        self.class_10 = ClassSection.objects.create(
+            school=self.school_enabled,
+            standard=10,
+            section="A",
         )
 
         self.superadmin = User.objects.create_user(
@@ -73,6 +78,7 @@ class PyqSystemTests(TestCase):
             email="student@apex.edu",
             mobile_number="+919876543213",
             school=self.school_enabled,
+            class_section=self.class_10,
             role="Student",
         )
         grant_student_defaults(self.student)
@@ -596,10 +602,10 @@ class PyqSystemTests(TestCase):
             model = url.split("/models/")[1].split(":")[0]
             called_models.append(model)
             total_attempts[model] = total_attempts.get(model, 0) + 1
-            # First wave: 3.5-flash-lite -> 503, 3.1-flash-lite -> 429, 3.5-flash -> 200
+            # First wave: 3.5-flash-lite -> 503, 3.5-flash -> 429, 3.1-flash-lite -> 200
             if model == "gemini-3.5-flash-lite" and total_attempts[model] == 1:
                 return _MockResp(503, {"error": "overloaded"})
-            if model == "gemini-3.1-flash-lite" and total_attempts[model] == 1:
+            if model == "gemini-3.5-flash" and total_attempts[model] == 1:
                 return _MockResp(429, {"error": "rate limit"})
             return _MockResp(
                 200,
@@ -615,20 +621,20 @@ class PyqSystemTests(TestCase):
 
         mock_post.side_effect = _fake_post
 
-        # Call 1: 3.5-flash-lite (503) -> 3.1-flash-lite (429) -> 3.5-flash (200 OK)
+        # Call 1: 3.5-flash-lite (503) -> 3.5-flash (429) -> 3.1-flash-lite (200 OK)
         parsed1, tag1, _ = llm_client.call_gemini_parts_with_status([{"text": "hi"}])
         self.assertEqual(tag1, "ok")
         self.assertEqual(parsed1, [{"question_no": "1"}])
         self.assertEqual(
             called_models,
-            ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash"],
+            ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.1-flash-lite"],
         )
 
-        # Call 2 (during <60s cooldown): skips 3.5-flash-lite & 3.1-flash-lite, uses 3.5-flash directly
+        # Call 2 (during <60s cooldown): skips 3.5-flash-lite & 3.5-flash, uses 3.1-flash-lite directly
         called_models.clear()
         parsed2, tag2, _ = llm_client.call_gemini_parts_with_status([{"text": "hi2"}])
         self.assertEqual(tag2, "ok")
-        self.assertEqual(called_models, ["gemini-3.5-flash"])
+        self.assertEqual(called_models, ["gemini-3.1-flash-lite"])
 
         # Simulate cooldown expiry -> automatically switches back to top model (gemini-3.5-flash-lite)
         called_models.clear()
@@ -701,3 +707,278 @@ class PyqSystemTests(TestCase):
         self.assertEqual(resp_partial.data["skipped_remaining"], ["2024_Scan2.pdf"])
         self.assertEqual(len(resp_partial.data["errors"]), 1)
         self.assertNotIn("503", resp_partial.data["halt_reason"])
+
+    @patch("pyq.services.llm_client.call_gemini_json", return_value=None)
+    def test_institute_class_publish_gate_and_student_class_visibility(self, _mock_llm):
+        self._enable_pyq_both()
+
+        # Teacher uploads Class 11 papers even though school_enabled only has Class 10
+        PastPaperDocument.objects.create(
+            school=self.school_enabled,
+            uploaded_by=self.teacher,
+            source_type=PyqSourceType.SCHOOL_UPLOAD,
+            title="Class 11 Physics 2023",
+            board="CBSE",
+            standard=11,
+            subject="Physics",
+            medium="English",
+            exam_year=2023,
+            content_hash="cls11_phys_2023",
+            question_count=1,
+            total_marks=5,
+            questions_json=[
+                {
+                    "question_no": "1",
+                    "question_text": "State Newton's second law of motion.",
+                    "marks": 5,
+                    "question_type": "LONG_ANSWER",
+                    "topic_name": "Laws of Motion",
+                    "concept_tag": "newton_2",
+                }
+            ],
+        )
+
+        # Even if client requests status=PUBLISHED, backend keeps Class 11 as DRAFT when Class 11 is absent
+        self.client.force_authenticate(self.teacher)
+        create_resp = self.client.post(
+            "/api/pyq/reports/analyze/",
+            {
+                "board": "CBSE",
+                "standard": 11,
+                "subject": "Physics",
+                "medium": "English",
+                "include_global_stock": False,
+                "enrich_with_textbook": False,
+                "status": PyqReportStatus.PUBLISHED,
+            },
+            format="json",
+        )
+        self.assertEqual(create_resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(create_resp.data["status"], PyqReportStatus.DRAFT)
+        self.assertFalse(create_resp.data["can_publish_to_institute"])
+        self.assertIn("Class 11", create_resp.data["publish_blocked_reason"])
+        rep11_id = create_resp.data["id"]
+
+        # Teacher and School Admin are both blocked from publishing Class 11 until Class 11 exists
+        patch_teacher = self.client.patch(
+            f"/api/pyq/reports/{rep11_id}/",
+            {"status": PyqReportStatus.PUBLISHED},
+            format="json",
+        )
+        self.assertEqual(patch_teacher.status_code, status.HTTP_400_BAD_REQUEST)
+
+        self.client.force_authenticate(self.schooladmin)
+        patch_admin = self.client.patch(
+            f"/api/pyq/reports/{rep11_id}/",
+            {"status": PyqReportStatus.PUBLISHED},
+            format="json",
+        )
+        self.assertEqual(patch_admin.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Also create a Class 10 PUBLISHED report -> Class 10 student sees it and can export DOCX
+        PastPaperDocument.objects.create(
+            school=self.school_enabled,
+            uploaded_by=self.teacher,
+            source_type=PyqSourceType.SCHOOL_UPLOAD,
+            title="Class 10 Maths 2024",
+            board="CBSE",
+            standard=10,
+            subject="Mathematics",
+            medium="English",
+            exam_year=2024,
+            content_hash="cls10_math_2024",
+            question_count=1,
+            total_marks=4,
+            questions_json=[
+                {
+                    "question_no": "1",
+                    "question_text": "Solve quadratic equation x^2 - 5x + 6 = 0.",
+                    "marks": 4,
+                    "question_type": "LONG_ANSWER",
+                    "topic_name": "Quadratic Equations",
+                    "concept_tag": "roots",
+                }
+            ],
+        )
+        self.client.force_authenticate(self.teacher)
+        rep10_resp = self.client.post(
+            "/api/pyq/reports/analyze/",
+            {
+                "board": "CBSE",
+                "standard": 10,
+                "subject": "Mathematics",
+                "medium": "English",
+                "include_global_stock": False,
+                "enrich_with_textbook": False,
+                "status": PyqReportStatus.PUBLISHED,
+            },
+            format="json",
+        )
+        self.assertEqual(rep10_resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(rep10_resp.data["status"], PyqReportStatus.PUBLISHED)
+        self.assertTrue(rep10_resp.data["can_publish_to_institute"])
+        rep10_id = rep10_resp.data["id"]
+
+        # Super Admin also publishes a Global Class 11 report -> Class 10 student must NOT see it either
+        PyqAnalysisReport.objects.create(
+            school=None,
+            created_by=self.superadmin,
+            title="Global Class 11 Chemistry",
+            board="CBSE",
+            standard=11,
+            subject="Chemistry",
+            medium="English",
+            status=PyqReportStatus.PUBLISHED,
+        )
+
+        self.client.force_authenticate(self.student)
+        stu_reports = self.client.get("/api/pyq/reports/").data
+        self.assertEqual([r["id"] for r in stu_reports], [rep10_id])
+        docx_resp = self.client.get(f"/api/pyq/reports/{rep10_id}/export-docx/")
+        self.assertEqual(docx_resp.status_code, status.HTTP_200_OK)
+
+        # Now add Class 11 to the institute -> publishing succeeds and Class 11 student sees it
+        cls_11 = ClassSection.objects.create(school=self.school_enabled, standard=11, section="A")
+        student_11 = User.objects.create_user(
+            username="student11_apex",
+            password="password123",
+            email="student11@apex.edu",
+            mobile_number="+919876543219",
+            school=self.school_enabled,
+            class_section=cls_11,
+            role="Student",
+        )
+        grant_student_defaults(student_11)
+        self.client.force_authenticate(self.schooladmin)
+        self.client.post(
+            f"/api/schools/{self.school_enabled.id}/pyq-policy/",
+            {"audience": "BOTH"},
+            format="json",
+        )
+
+        self.client.force_authenticate(self.teacher)
+        pub_ok = self.client.patch(
+            f"/api/pyq/reports/{rep11_id}/",
+            {"status": PyqReportStatus.PUBLISHED},
+            format="json",
+        )
+        self.assertEqual(pub_ok.status_code, status.HTTP_200_OK)
+        self.assertEqual(pub_ok.data["status"], PyqReportStatus.PUBLISHED)
+
+        self.client.force_authenticate(student_11)
+        stu11_ids = {r["id"] for r in self.client.get("/api/pyq/reports/").data}
+        self.assertIn(rep11_id, stu11_ids)
+        self.assertNotIn(rep10_id, stu11_ids)
+
+    @patch("content_ingestion.storage.drive_client.GoogleDriveClient.delete_file", return_value=True)
+    @patch("content_ingestion.storage.drive_client.GoogleDriveClient.is_configured", return_value=True)
+    def test_delete_unwanted_paper_visual_syncs_reports_and_drive(
+        self,
+        _mock_drive_cfg,
+        mock_delete_file,
+    ):
+        self._enable_pyq_both()
+
+        trash_url = "https://drive.google.com/thumbnail?id=drv_trash&sz=w1000"
+        good_url = "https://drive.google.com/thumbnail?id=drv_good&sz=w1000"
+        doc = PastPaperDocument.objects.create(
+            school=self.school_enabled,
+            uploaded_by=self.teacher,
+            source_type=PyqSourceType.SCHOOL_UPLOAD,
+            title="Science Visual Test",
+            board="CBSE",
+            standard=10,
+            subject="Science",
+            medium="English",
+            exam_year=2024,
+            content_hash="vis_del_hash",
+            question_count=1,
+            total_marks=3,
+            extraction_metadata={
+                "visual_count": 2,
+                "visual_assets": [
+                    {
+                        "asset_id": "p1_v1",
+                        "page": 1,
+                        "type": "diagram",
+                        "caption": "Trash border",
+                        "drive_file_id": "drv_trash",
+                        "url": trash_url,
+                    },
+                    {
+                        "asset_id": "p1_v2",
+                        "page": 1,
+                        "type": "diagram",
+                        "caption": "Real ray diagram",
+                        "drive_file_id": "drv_good",
+                        "url": good_url,
+                    },
+                ],
+            },
+            questions_json=[
+                {
+                    "question_no": "1",
+                    "question_text": "Draw ray diagram.",
+                    "marks": 3,
+                    "question_type": "DIAGRAM_BASED",
+                    "topic_name": "Light",
+                    "concept_tag": "refraction",
+                    "visual_refs": ["p1_v1", "p1_v2"],
+                }
+            ],
+        )
+        rep = PyqAnalysisReport.objects.create(
+            school=self.school_enabled,
+            created_by=self.teacher,
+            title="Science Report",
+            board="CBSE",
+            standard=10,
+            subject="Science",
+            medium="English",
+            paper_ids=[doc.id],
+            summary_notes_json=[
+                {
+                    "topic_name": "Light",
+                    "priority": "HIGH",
+                    "visual_aids": [
+                        {"url": trash_url, "caption": "Trash border", "type": "diagram"},
+                        {"url": good_url, "caption": "Real ray diagram", "type": "diagram"},
+                    ],
+                }
+            ],
+            repeated_clusters_json=[
+                {
+                    "concept_title": "Ray diagram",
+                    "topic_name": "Light",
+                    "repeat_count": 2,
+                    "years_appeared": [2023, 2024],
+                    "total_marks": 6,
+                    "occurrences": [
+                        {
+                            "exam_year": 2024,
+                            "marks": 3,
+                            "question_type": "DIAGRAM_BASED",
+                            "question_text": "Draw ray diagram.",
+                            "visual_urls": [trash_url, good_url],
+                        }
+                    ],
+                }
+            ],
+        )
+
+        self.client.force_authenticate(self.teacher)
+        del_resp = self.client.delete(f"/api/pyq/papers/{doc.id}/visuals/p1_v1/")
+        self.assertEqual(del_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(del_resp.data["extraction_metadata"]["visual_count"], 1)
+        self.assertEqual(del_resp.data["questions_json"][0]["visual_refs"], ["p1_v2"])
+        mock_delete_file.assert_called_once_with("drv_trash")
+
+        rep.refresh_from_db()
+        self.assertEqual(
+            [v["url"] for v in rep.summary_notes_json[0]["visual_aids"]],
+            [good_url],
+        )
+        self.assertEqual(
+            rep.repeated_clusters_json[0]["occurrences"][0]["visual_urls"],
+            [good_url],
+        )

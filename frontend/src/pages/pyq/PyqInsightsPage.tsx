@@ -75,24 +75,35 @@ const PyqInsightsPageDesktop: React.FC = () => {
             <span>Refresh</span>
           </button>
           {ws.canManage && (
-            <>
+            ws.isSuperAdmin ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setIsUploadOpen(true)}
+                  className="px-4 py-2 rounded-pill border border-forest/30 bg-forest/10 text-forest hover:bg-forest hover:text-white text-xs font-heading font-semibold inline-flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+                >
+                  <UploadCloud className="w-3.5 h-3.5" />
+                  <span>Upload Past Papers</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsAnalyzeOpen(true)}
+                  className="px-4 py-2 rounded-pill bg-forest text-white hover:bg-forest/90 text-xs font-heading font-semibold inline-flex items-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-95"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Analyze &amp; Generate Notes</span>
+                </button>
+              </>
+            ) : (
               <button
                 type="button"
                 onClick={() => setIsUploadOpen(true)}
-                className="px-4 py-2 rounded-pill border border-forest/30 bg-forest/10 text-forest hover:bg-forest hover:text-white text-xs font-heading font-semibold inline-flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
-              >
-                <UploadCloud className="w-3.5 h-3.5" />
-                <span>Upload Past Papers</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsAnalyzeOpen(true)}
                 className="px-4 py-2 rounded-pill bg-forest text-white hover:bg-forest/90 text-xs font-heading font-semibold inline-flex items-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-95"
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Analyze & Generate Notes</span>
+                <UploadCloud className="w-3.5 h-3.5" />
+                <span>Upload Papers &amp; Get Notes</span>
               </button>
-            </>
+            )
           )}
         </div>
       </div>
@@ -146,28 +157,36 @@ const PyqInsightsPageDesktop: React.FC = () => {
           </div>
 
           {/* Sidebar Tabs */}
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-card bg-surface-muted border border-border">
-            <button
-              type="button"
-              onClick={() => setSidebarTab('reports')}
-              className={`py-1.5 rounded-pill text-xs font-heading font-semibold transition-all cursor-pointer ${
-                sidebarTab === 'reports' ? 'bg-ink text-white shadow-xs' : 'text-ink/65 hover:text-ink'
-              }`}
-            >
-              Summary Reports ({ws.filteredReports.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setSidebarTab('stock')}
-              className={`py-1.5 rounded-pill text-xs font-heading font-semibold transition-all cursor-pointer ${
-                sidebarTab === 'stock' ? 'bg-forest text-white shadow-xs' : 'text-ink/65 hover:text-ink'
-              }`}
-            >
-              Paper Stock ({ws.filteredPapers.length})
-            </button>
-          </div>
+          {ws.canManage ? (
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-card bg-surface-muted border border-border">
+              <button
+                type="button"
+                onClick={() => setSidebarTab('reports')}
+                className={`py-1.5 rounded-pill text-xs font-heading font-semibold transition-all cursor-pointer ${
+                  sidebarTab === 'reports' ? 'bg-ink text-white shadow-xs' : 'text-ink/65 hover:text-ink'
+                }`}
+              >
+                Summary Reports ({ws.filteredReports.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarTab('stock')}
+                className={`py-1.5 rounded-pill text-xs font-heading font-semibold transition-all cursor-pointer ${
+                  sidebarTab === 'stock' ? 'bg-forest text-white shadow-xs' : 'text-ink/65 hover:text-ink'
+                }`}
+              >
+                {ws.isSuperAdmin
+                  ? `Paper Stock (${ws.filteredPapers.length})`
+                  : `My Uploads (${ws.myUploadedCount})`}
+              </button>
+            </div>
+          ) : (
+            <div className="px-3 py-2 rounded-card bg-surface-muted border border-border text-xs font-heading font-semibold text-ink">
+              Published Revision Notes ({ws.filteredReports.length})
+            </div>
+          )}
 
-          {sidebarTab === 'reports' ? (
+          {(!ws.canManage || sidebarTab === 'reports') ? (
             <div className="space-y-2 max-h-[60vh] overflow-y-auto pr-1">
               {ws.filteredReports.length === 0 ? (
                 <div className="p-6 text-center text-xs text-ink/55 border border-dashed border-border rounded-card">
@@ -208,31 +227,52 @@ const PyqInsightsPageDesktop: React.FC = () => {
             </div>
           ) : (
             <div className="space-y-2.5">
-              <div className="flex items-center gap-1 text-[11px]">
-                {(['all', 'global', 'school'] as const).map((sc) => (
+              <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                {(['mine', 'all', 'school', 'global'] as const).map((sc) => (
                   <button
                     key={sc}
                     type="button"
                     onClick={() => ws.setPaperScopeFilter(sc)}
-                    className={`px-2.5 py-1 rounded-pill font-heading font-semibold capitalize cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-pill font-heading font-semibold cursor-pointer ${
                       ws.paperScopeFilter === sc
                         ? 'bg-ink text-white'
                         : 'bg-bg border border-border text-ink/65'
                     }`}
                   >
-                    {sc === 'all' ? 'All Stock' : sc === 'global' ? 'Global' : 'Institution'}
+                    {sc === 'mine'
+                      ? `My Uploads (${ws.myUploadedCount})`
+                      : sc === 'all'
+                        ? 'All Stock'
+                        : sc === 'global'
+                          ? 'Global'
+                          : 'Institution'}
                   </button>
                 ))}
               </div>
 
+              {!ws.isSuperAdmin && ws.canManage && ws.myUploadedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setIsAnalyzeOpen(true)}
+                  className="w-full py-1.5 px-3 rounded-card border border-forest/30 bg-forest/5 hover:bg-forest/10 text-forest text-[11px] font-heading font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>Generate Notes from Uploaded Papers</span>
+                </button>
+              )}
+
               <div className="space-y-2 max-h-[55vh] overflow-y-auto pr-1">
                 {ws.filteredPapers.length === 0 ? (
                   <div className="p-6 text-center text-xs text-ink/55 border border-dashed border-border rounded-card">
-                    No past papers found in stock for current filters.
+                    {ws.paperScopeFilter === 'mine'
+                      ? 'You have not uploaded any past papers yet for current filters.'
+                      : 'No past papers found in stock for current filters.'}
                   </div>
                 ) : (
                   ws.filteredPapers.map((p) => {
                     const visualCount = Number(p.extraction_metadata?.visual_count) || 0;
+                    const uploadedByMe = Boolean(ws.user?.id) && p.uploaded_by === ws.user?.id;
+                    const uploadedDate = p.created_at ? new Date(p.created_at).toLocaleDateString() : '';
                     return (
                       <div
                         key={p.id}
@@ -248,11 +288,12 @@ const PyqInsightsPageDesktop: React.FC = () => {
                         className="p-2.5 rounded-card border border-border bg-bg/60 hover:border-forest/45 flex items-start justify-between gap-2 text-xs cursor-pointer transition-colors"
                       >
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 font-mono text-[10px] text-ink/60">
-                            <Database className="w-3 h-3 text-forest" />
-                            <span>{p.is_global ? 'Global Stock' : 'School Stock'}</span>
+                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-ink/60">
+                            <Database className="w-3 h-3 text-forest shrink-0" />
+                            <span>{uploadedByMe ? 'Uploaded by You' : p.is_global ? 'Global Stock' : 'School Stock'}</span>
                             <span>•</span>
                             <span className="font-bold text-ink">{p.exam_year}</span>
+                            {uploadedDate && <span>• {uploadedDate}</span>}
                           </div>
                           <p className="font-heading font-bold text-ink truncate mt-0.5">{p.title}</p>
                           <p className="text-[10px] font-mono text-ink/55">
@@ -315,24 +356,39 @@ const PyqInsightsPageDesktop: React.FC = () => {
                 Select or Generate a PYQ Revision Report
               </h3>
               <p className="text-xs text-ink/65 max-w-md mx-auto">
-                Upload 2–10 past-year papers (zero binary storage — extracted directly to JSON) or pick from Global Board Stock to generate topic repeat frequency and summary notes.
+                {ws.isSuperAdmin
+                  ? 'Upload 2–10 past-year papers into Global Stock or analyze existing papers to generate topic repeat frequency and summary notes.'
+                  : 'Upload your past-year papers or photos to get structured topic repeat analysis, diagrams, and exam summary notes automatically.'}
               </p>
               {ws.canManage && (
                 <div className="flex items-center justify-center gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsUploadOpen(true)}
-                    className="px-4 py-2 rounded-pill border border-forest/30 bg-forest/10 text-forest text-xs font-heading font-semibold cursor-pointer"
-                  >
-                    Upload Past Papers
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsAnalyzeOpen(true)}
-                    className="px-4 py-2 rounded-pill bg-forest text-white text-xs font-heading font-semibold cursor-pointer"
-                  >
-                    Analyze & Generate Notes
-                  </button>
+                  {ws.isSuperAdmin ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setIsUploadOpen(true)}
+                        className="px-4 py-2 rounded-pill border border-forest/30 bg-forest/10 text-forest text-xs font-heading font-semibold cursor-pointer"
+                      >
+                        Upload Past Papers
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsAnalyzeOpen(true)}
+                        className="px-4 py-2 rounded-pill bg-forest text-white text-xs font-heading font-semibold cursor-pointer"
+                      >
+                        Analyze &amp; Generate Notes
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setIsUploadOpen(true)}
+                      className="px-5 py-2.5 rounded-pill bg-forest text-white text-xs font-heading font-semibold cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <UploadCloud className="w-3.5 h-3.5" />
+                      <span>Upload Papers &amp; Get Notes</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -347,8 +403,12 @@ const PyqInsightsPageDesktop: React.FC = () => {
         existingStandards={ws.distinctStandards}
         existingSubjects={ws.distinctSubjects}
         existingMediums={ws.distinctMediums}
+        instituteStandards={ws.instituteStandards}
         onClose={() => setIsUploadOpen(false)}
         onUploaded={ws.loadWorkspace}
+        onReportGenerated={(rep) => {
+          ws.selectReport(rep.id);
+        }}
       />
 
       <PyqAnalyzeModal
@@ -361,6 +421,7 @@ const PyqInsightsPageDesktop: React.FC = () => {
         existingStandards={ws.distinctStandards}
         existingSubjects={ws.distinctSubjects}
         existingMediums={ws.distinctMediums}
+        instituteStandards={ws.instituteStandards}
         onClose={() => setIsAnalyzeOpen(false)}
         onAnalyzed={(rep) => {
           ws.loadWorkspace();
@@ -370,6 +431,9 @@ const PyqInsightsPageDesktop: React.FC = () => {
 
       <PyqPaperDetailModal
         paperId={previewPaperId}
+        canManage={ws.canManage}
+        isSuperAdmin={ws.isSuperAdmin}
+        onVisualDeleted={ws.loadWorkspace}
         onClose={() => setPreviewPaperId(null)}
       />
     </div>

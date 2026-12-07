@@ -18,6 +18,7 @@ from rest_framework.views import APIView
 from content_ingestion.storage.drive_client import GoogleDriveClient
 from core.audit import log_action
 from papers.models import PaperVersion, VersionStatus
+from schools.models import ClassSection
 from users.models import CapabilityName
 from .models import PastPaperDocument, PyqAnalysisReport, PyqReportStatus, PyqSourceType
 from .serializers import (
@@ -114,17 +115,37 @@ def _accessible_papers_qs(user):
     return qs.filter(school__isnull=True)
 
 
+def _school_has_standard(school_id: int | None, standard: int) -> bool:
+    """Return True if the school has at least one ClassSection for `standard`."""
+    if not school_id:
+        return False
+    return ClassSection.objects.filter(school_id=school_id, standard=standard).exists()
+
+
 def _accessible_reports_qs(user):
     qs = PyqAnalysisReport.objects.select_related("school", "created_by")
     if _is_super_admin(user):
         return qs
     if _can_manage_pyq(user):
         return qs.filter(Q(school_id=user.school_id) | Q(school__isnull=True))
-    # View-only users (e.g. students) see published reports only
-    return qs.filter(
+    # Students (view-only users) see PUBLISHED reports strictly matching their class/institute standards
+    base = qs.filter(
         Q(school_id=user.school_id) | Q(school__isnull=True),
         status=PyqReportStatus.PUBLISHED,
     )
+    student_cls_std = (
+        getattr(user.class_section, "standard", None)
+        if getattr(user, "class_section_id", None)
+        else None
+    )
+    if student_cls_std is not None:
+        return base.filter(standard=student_cls_std)
+    if user.school_id:
+        institute_standards = list(
+            ClassSection.objects.filter(school_id=user.school_id).values_list("standard", flat=True)
+        )
+        return base.filter(standard__in=institute_standards)
+    return base.none()
 
 
 class PastPaperListView(APIView):
@@ -137,7 +158,7 @@ class PastPaperListView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        qs = _accessible_papers_qs(request.user)
+        qs = _accessible_papers_qs(request.user).defer("questions_json").order_by("-created_at", "-exam_year")
         board = request.query_params.get("board")
         standard = request.query_params.get("standard")
         subject = request.query_params.get("subject")
@@ -160,7 +181,12 @@ class PastPaperListView(APIView):
         elif scope == "school" and request.user.school_id:
             qs = qs.filter(school_id=request.user.school_id)
 
-        serializer = PastPaperDocumentListSerializer(qs[:200], many=True)
+        try:
+            limit = min(max(int(request.query_params.get("limit") or 1000), 1), 2000)
+        except (TypeError, ValueError):
+            limit = 1000
+
+        serializer = PastPaperDocumentListSerializer(qs[:limit], many=True)
         return Response(serializer.data)
 
 
@@ -202,6 +228,113 @@ class PastPaperDetailView(APIView):
         log_action(request.user, "pyq.paper_deleted", doc, metadata={"paper_id": pk, "title": title})
         doc.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class PastPaperVisualDeleteView(APIView):
+    """Remove an unwanted extracted visual from a paper, Google Drive, and linked reports."""
+
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, pk: int, asset_id: str):
+        if not _can_manage_pyq(request.user):
+            return Response({"detail": "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        doc = PastPaperDocument.objects.filter(pk=pk).first()
+        if not doc:
+            return Response({"detail": "Past paper not found."}, status=status.HTTP_404_NOT_FOUND)
+        if not _is_super_admin(request.user) and doc.school_id != request.user.school_id:
+            return Response(
+                {"detail": "You can only edit papers belonging to your own institution."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        meta = dict(doc.extraction_metadata or {})
+        raw_assets = list(meta.get("visual_assets") or [])
+        target_asset = next(
+            (a for a in raw_assets if isinstance(a, dict) and str(a.get("asset_id")) == str(asset_id)),
+            None,
+        )
+        if not target_asset:
+            return Response({"detail": "Visual asset not found on this paper."}, status=status.HTTP_404_NOT_FOUND)
+
+        remaining_assets = [
+            a for a in raw_assets if not (isinstance(a, dict) and str(a.get("asset_id")) == str(asset_id))
+        ]
+        meta["visual_assets"] = remaining_assets
+        meta["visual_count"] = len(remaining_assets)
+        doc.extraction_metadata = meta
+
+        # Unlink from paper questions
+        updated_qs = []
+        for q in (doc.questions_json or []):
+            if isinstance(q, dict) and q.get("visual_refs"):
+                q_copy = dict(q)
+                q_copy["visual_refs"] = [r for r in q_copy["visual_refs"] if str(r) != str(asset_id)]
+                updated_qs.append(q_copy)
+            else:
+                updated_qs.append(q)
+        doc.questions_json = updated_qs
+        doc.save(update_fields=["extraction_metadata", "questions_json", "updated_at"])
+
+        # Remove from Google Drive (best-effort)
+        fid = str(target_asset.get("drive_file_id") or "").strip()
+        if fid:
+            try:
+                drive_client = GoogleDriveClient()
+                if drive_client.is_configured():
+                    drive_client.delete_file(fid)
+            except Exception:
+                pass
+
+        # Clean deleted visual URL from linked reports so Print/PDF & Word stay synced
+        removed_url = str(target_asset.get("url") or "").strip()
+        if removed_url:
+            report_qs = PyqAnalysisReport.objects.filter(school_id=doc.school_id)
+            for rep in report_qs:
+                if doc.id not in (rep.paper_ids or []):
+                    continue
+                changed = False
+                notes_list = []
+                for note in (rep.summary_notes_json or []):
+                    if isinstance(note, dict) and isinstance(note.get("visual_aids"), list):
+                        filtered = [v for v in note["visual_aids"] if str((v or {}).get("url") or "") != removed_url]
+                        if len(filtered) != len(note["visual_aids"]):
+                            changed = True
+                            n_copy = dict(note)
+                            n_copy["visual_aids"] = filtered
+                            notes_list.append(n_copy)
+                            continue
+                    notes_list.append(note)
+
+                clusters_list = []
+                for cl in (rep.repeated_clusters_json or []):
+                    if isinstance(cl, dict) and isinstance(cl.get("occurrences"), list):
+                        new_occs = []
+                        cl_changed = False
+                        for occ in cl["occurrences"]:
+                            if isinstance(occ, dict) and isinstance(occ.get("visual_urls"), list):
+                                filt_urls = [u for u in occ["visual_urls"] if str(u) != removed_url]
+                                if len(filt_urls) != len(occ["visual_urls"]):
+                                    cl_changed = True
+                                    occ_copy = dict(occ)
+                                    occ_copy["visual_urls"] = filt_urls
+                                    new_occs.append(occ_copy)
+                                    continue
+                            new_occs.append(occ)
+                        if cl_changed:
+                            changed = True
+                            cl_copy = dict(cl)
+                            cl_copy["occurrences"] = new_occs
+                            clusters_list.append(cl_copy)
+                            continue
+                    clusters_list.append(cl)
+
+                if changed:
+                    rep.summary_notes_json = notes_list
+                    rep.repeated_clusters_json = clusters_list
+                    rep.save(update_fields=["summary_notes_json", "repeated_clusters_json", "updated_at"])
+
+        log_action(request.user, "pyq.visual_deleted", doc, metadata={"asset_id": asset_id})
+        return Response(PastPaperDocumentDetailSerializer(doc).data)
 
 
 class PastPaperBatchUploadView(APIView):
@@ -508,7 +641,9 @@ class PyqReportListView(APIView):
         if subject:
             qs = qs.filter(subject__icontains=subject.strip())
 
-        return Response(PyqAnalysisReportListSerializer(qs[:100], many=True).data)
+        return Response(
+            PyqAnalysisReportListSerializer(qs[:100], many=True, context={"request": request}).data
+        )
 
 
 class PyqReportAnalyzeView(APIView):
@@ -593,6 +728,9 @@ class PyqReportAnalyzeView(APIView):
         req_status = str(request.data.get("status") or PyqReportStatus.PUBLISHED).upper()
         if req_status not in {PyqReportStatus.DRAFT, PyqReportStatus.PUBLISHED}:
             req_status = PyqReportStatus.PUBLISHED
+        if req_status == PyqReportStatus.PUBLISHED and not _is_super_admin(request.user):
+            if not _school_has_standard(target_school.id if target_school else None, standard):
+                req_status = PyqReportStatus.DRAFT
 
         years_lbl = (
             f"{analysis['years_covered'][0]}–{analysis['years_covered'][-1]}"
@@ -634,7 +772,10 @@ class PyqReportAnalyzeView(APIView):
                 "textbook_enriched": report.textbook_enriched,
             },
         )
-        return Response(PyqAnalysisReportDetailSerializer(report).data, status=status.HTTP_201_CREATED)
+        return Response(
+            PyqAnalysisReportDetailSerializer(report, context={"request": request}).data,
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class PyqReportDetailView(APIView):
@@ -647,7 +788,7 @@ class PyqReportDetailView(APIView):
         report = _accessible_reports_qs(request.user).filter(pk=pk).first()
         if not report:
             return Response({"detail": "PYQ report not found."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(PyqAnalysisReportDetailSerializer(report).data)
+        return Response(PyqAnalysisReportDetailSerializer(report, context={"request": request}).data)
 
     def patch(self, request, pk: int):
         if not _can_manage_pyq(request.user):
@@ -668,6 +809,20 @@ class PyqReportDetailView(APIView):
         if "status" in request.data:
             new_st = str(request.data["status"]).upper().strip()
             if new_st in {PyqReportStatus.DRAFT, PyqReportStatus.PUBLISHED}:
+                if (
+                    new_st == PyqReportStatus.PUBLISHED
+                    and not _is_super_admin(request.user)
+                    and not _school_has_standard(report.school_id, report.standard)
+                ):
+                    return Response(
+                        {
+                            "detail": (
+                                f"Cannot publish to students: Class {report.standard} is not added to your institute yet. "
+                                f"Ask your School Admin to add Class {report.standard} before publishing."
+                            )
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
                 report.status = new_st
                 updated_fields.append("status")
         if "summary_notes_json" in request.data and isinstance(request.data["summary_notes_json"], list):
@@ -678,7 +833,7 @@ class PyqReportDetailView(APIView):
             report.save(update_fields=updated_fields + ["updated_at"])
             log_action(request.user, "pyq.report_updated", report, metadata={"fields": updated_fields})
 
-        return Response(PyqAnalysisReportDetailSerializer(report).data)
+        return Response(PyqAnalysisReportDetailSerializer(report, context={"request": request}).data)
 
     def delete(self, request, pk: int):
         if not _can_manage_pyq(request.user):

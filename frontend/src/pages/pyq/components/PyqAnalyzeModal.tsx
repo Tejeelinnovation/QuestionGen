@@ -15,6 +15,7 @@ interface PyqAnalyzeModalProps {
   existingStandards?: number[];
   existingSubjects?: string[];
   existingMediums?: string[];
+  instituteStandards?: number[];
   onClose: () => void;
   onAnalyzed: (report: PyqAnalysisReport) => void;
 }
@@ -33,6 +34,7 @@ const PyqAnalyzeModalContent: React.FC<PyqAnalyzeModalProps> = ({
   existingStandards = [],
   existingSubjects = [],
   existingMediums = [],
+  instituteStandards,
   onClose,
   onAnalyzed,
 }) => {
@@ -65,6 +67,12 @@ const PyqAnalyzeModalContent: React.FC<PyqAnalyzeModalProps> = ({
       setErrorMsg('Subject is required.');
       return;
     }
+    const currentParsedStd = parseStandardValue(standard);
+    const canPublishCurrent =
+      isSuperAdmin ||
+      instituteStandards === undefined ||
+      (currentParsedStd !== null && instituteStandards.includes(currentParsedStd));
+
     setIsRunning(true);
     try {
       const report = await pyqApi.analyzePapers({
@@ -76,9 +84,13 @@ const PyqAnalyzeModalContent: React.FC<PyqAnalyzeModalProps> = ({
         include_global_stock: includeGlobalStock,
         enrich_with_textbook: enrichWithTextbook,
         is_global: isSuperAdmin && isGlobalReport,
-        status: publishNow ? 'PUBLISHED' : 'DRAFT',
+        status: canPublishCurrent && publishNow ? 'PUBLISHED' : 'DRAFT',
       });
-      toast.success(`Analyzed ${report.papers_analyzed_count} papers (${report.total_questions_analyzed} questions)!`);
+      if (report.status === 'DRAFT' && report.publish_blocked_reason) {
+        toast.info(report.publish_blocked_reason);
+      } else {
+        toast.success(`Analyzed ${report.papers_analyzed_count} papers (${report.total_questions_analyzed} questions)!`);
+      }
       onAnalyzed(report);
       onClose();
     } catch (err: any) {
@@ -198,22 +210,34 @@ const PyqAnalyzeModalContent: React.FC<PyqAnalyzeModalProps> = ({
               />
             </label>
 
-            <label className="flex items-center justify-between gap-3 p-3 rounded-card border border-border bg-surface-muted/40 cursor-pointer">
-              <div>
-                <span className="block text-xs font-heading font-semibold text-ink">
-                  Publish Immediately to Students
-                </span>
-                <span className="block text-[10px] text-ink/60">
-                  Uncheck to save as Draft so teachers can edit summary notes before publishing.
-                </span>
-              </div>
-              <input
-                type="checkbox"
-                checked={publishNow}
-                onChange={(e) => setPublishNow(e.target.checked)}
-                className="accent-forest w-4 h-4"
-              />
-            </label>
+            {(() => {
+              const pStd = parseStandardValue(standard);
+              const classAllowed =
+                isSuperAdmin ||
+                instituteStandards === undefined ||
+                (pStd !== null && instituteStandards.includes(pStd));
+              return (
+                <label className={`flex items-center justify-between gap-3 p-3 rounded-card border border-border bg-surface-muted/40 ${classAllowed ? 'cursor-pointer' : 'opacity-75'}`}>
+                  <div>
+                    <span className="block text-xs font-heading font-semibold text-ink">
+                      Publish Immediately to Students
+                    </span>
+                    <span className="block text-[10px] text-ink/60">
+                      {classAllowed
+                        ? 'Uncheck to save as Draft so teachers can edit summary notes before publishing.'
+                        : `Class ${pStd ?? ''} is not set up in your institute yet — notes will save as Draft only.`}
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={classAllowed && publishNow}
+                    disabled={!classAllowed}
+                    onChange={(e) => setPublishNow(e.target.checked)}
+                    className="accent-forest w-4 h-4"
+                  />
+                </label>
+              );
+            })()}
 
             {isSuperAdmin && (
               <label className="flex items-center justify-between gap-3 p-3 rounded-card border border-border bg-surface-muted/40 cursor-pointer">

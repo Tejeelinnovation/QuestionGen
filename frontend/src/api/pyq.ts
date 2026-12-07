@@ -131,6 +131,8 @@ export interface PyqAnalysisReport {
   papers_analyzed_count: number;
   total_questions_analyzed: number;
   status: 'DRAFT' | 'PUBLISHED';
+  can_publish_to_institute?: boolean;
+  publish_blocked_reason?: string | null;
   created_at: string;
   updated_at: string;
   paper_ids?: number[];
@@ -232,6 +234,13 @@ export const pyqApi = {
     await apiClient.delete(`/api/pyq/papers/${id}/`);
   },
 
+  deletePaperVisual: async (paperId: number, assetId: string): Promise<PastPaperDocument> => {
+    const res = await apiClient.delete<PastPaperDocument>(
+      `/api/pyq/papers/${paperId}/visuals/${encodeURIComponent(assetId)}/`
+    );
+    return res.data;
+  },
+
   getReports: async (params?: {
     board?: string;
     standard?: number;
@@ -267,7 +276,7 @@ export const pyqApi = {
     signal?: AbortSignal
   ): Promise<PyqAnalysisReport> => {
     const res = await apiClient.post<PyqAnalysisReport>('/api/pyq/reports/analyze/', payload, {
-      timeout: 90000,
+      timeout: 150000,
       signal,
     });
     return res.data;

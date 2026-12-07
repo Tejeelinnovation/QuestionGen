@@ -10,6 +10,7 @@ import {
   Flame,
   Image as ImageIcon,
   Layers,
+  Lock,
   Printer,
   Repeat,
   Sparkles,
@@ -55,10 +56,36 @@ export const PyqReportViewer: React.FC<PyqReportViewerProps> = ({
   const [activeTab, setActiveTab] = useState<ViewerTab>('notes');
   const [editingNoteIdx, setEditingNoteIdx] = useState<number | null>(null);
   const [zoomedAid, setZoomedAid] = useState<{ url: string; caption: string } | null>(null);
+  const [removingVisualKey, setRemovingVisualKey] = useState<string | null>(null);
 
   const notes = report.summary_notes_json || [];
   const topicStats = report.topic_stats_json || [];
   const clusters = report.repeated_clusters_json || [];
+
+  const handlePrintPdf = () => {
+    if (activeTab !== 'notes') {
+      setActiveTab('notes');
+      setTimeout(() => window.print(), 150);
+      return;
+    }
+    window.print();
+  };
+
+  const handleRemoveVisualAid = async (noteIdx: number, aidIdx: number) => {
+    const targetNote = notes[noteIdx];
+    if (!targetNote) return;
+    const key = `${noteIdx}-${aidIdx}`;
+    setRemovingVisualKey(key);
+    try {
+      const nextAids = (targetNote.visual_aids || []).filter((_, i) => i !== aidIdx);
+      await onUpdateNote(report, noteIdx, {
+        ...targetNote,
+        visual_aids: nextAids,
+      });
+    } finally {
+      setRemovingVisualKey(null);
+    }
+  };
 
   return (
     <div className="space-y-5 print:space-y-4">
@@ -66,7 +93,9 @@ export const PyqReportViewer: React.FC<PyqReportViewerProps> = ({
       <style>{`
         @media print {
           @page { size: A4 portrait; margin: 14mm 12mm; }
-          body { background: #ffffff !important; }
+          body { background: #ffffff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+          .pyq-print-visual-card { break-inside: avoid; page-break-inside: avoid; }
+          .pyq-print-img { display: block !important; max-height: 185px !important; width: auto !important; max-width: 100% !important; margin: 0 auto !important; }
         }
       `}</style>
 
@@ -118,13 +147,20 @@ export const PyqReportViewer: React.FC<PyqReportViewerProps> = ({
                 Grounded with: {(report.matched_textbook_titles || []).join(' • ')}
               </p>
             )}
+
+            {canManage && report.status !== 'PUBLISHED' && report.can_publish_to_institute === false && report.publish_blocked_reason && (
+              <p className="text-[11px] text-amber-700 bg-amber-500/10 border border-amber-500/25 rounded-card px-2.5 py-1.5 inline-flex items-center gap-1.5 print:hidden">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>{report.publish_blocked_reason}</span>
+              </p>
+            )}
           </div>
 
           {/* Action Toolbar */}
           <div className="flex items-center gap-2 flex-wrap print:hidden shrink-0">
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={handlePrintPdf}
               className="px-3.5 py-2 rounded-pill border border-border bg-bg hover:bg-surface-muted text-ink font-heading font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all"
             >
               <Printer className="w-3.5 h-3.5" />
@@ -143,12 +179,23 @@ export const PyqReportViewer: React.FC<PyqReportViewerProps> = ({
                 <button
                   type="button"
                   onClick={() => onToggleStatus(report)}
-                  className="px-3.5 py-2 rounded-pill border border-border bg-surface hover:bg-surface-muted text-ink font-heading font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all"
+                  disabled={report.status !== 'PUBLISHED' && report.can_publish_to_institute === false}
+                  title={
+                    report.status !== 'PUBLISHED' && report.can_publish_to_institute === false
+                      ? (report.publish_blocked_reason || `Class ${report.standard} is not in your institute yet.`)
+                      : undefined
+                  }
+                  className="px-3.5 py-2 rounded-pill border border-border bg-surface hover:bg-surface-muted text-ink font-heading font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {report.status === 'PUBLISHED' ? (
                     <>
                       <EyeOff className="w-3.5 h-3.5 text-amber-600" />
                       <span>Unpublish</span>
+                    </>
+                  ) : report.can_publish_to_institute === false ? (
+                    <>
+                      <Lock className="w-3.5 h-3.5 text-amber-600" />
+                      <span>Publish Blocked</span>
                     </>
                   ) : (
                     <>
@@ -216,7 +263,7 @@ export const PyqReportViewer: React.FC<PyqReportViewerProps> = ({
             notes.map((note, idx) => (
               <article
                 key={`${note.topic_name}-${idx}`}
-                className="bg-surface border border-border rounded-card p-4 sm:p-5 shadow-card space-y-3.5 break-inside-avoid print:shadow-none"
+                className="bg-surface border border-border rounded-card p-4 sm:p-5 shadow-card space-y-3.5 print:shadow-none print:break-inside-auto"
               >
                 <div className="flex items-start justify-between gap-3 border-b border-border/70 pb-3">
                   <div className="space-y-1">
@@ -331,34 +378,61 @@ export const PyqReportViewer: React.FC<PyqReportViewerProps> = ({
                       <ImageIcon className="w-3.5 h-3.5 text-forest" />
                       Key Diagrams &amp; Reference Tables
                     </h4>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      {note.visual_aids.map((aid, aIdx) => (
-                        <button
-                          key={`${aid.url}-${aIdx}`}
-                          type="button"
-                          onClick={() => setZoomedAid({ url: aid.url, caption: aid.caption || note.topic_name })}
-                          className="group text-left rounded-lg border border-border bg-surface overflow-hidden hover:border-forest/50 transition-colors cursor-pointer"
-                        >
-                          <div className="aspect-[16/10] bg-surface-muted/40 flex items-center justify-center overflow-hidden p-1.5">
-                            <img
-                              src={aid.url}
-                              alt={aid.caption || note.topic_name}
-                              loading="lazy"
-                              className="max-h-full max-w-full object-contain group-hover:scale-[1.02] transition-transform"
-                            />
-                          </div>
-                          <div className="px-2.5 py-1.5 border-t border-border/60 flex items-center justify-between gap-2 text-[11px]">
-                            <span className="truncate font-medium text-ink/85">
-                              {aid.caption || `${aid.type} visual`}
-                            </span>
-                            {aid.exam_year && (
-                              <span className="shrink-0 font-mono text-[10px] text-forest font-bold">
-                                {aid.exam_year}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 print:grid-cols-2">
+                      {note.visual_aids.map((aid, aIdx) => {
+                        const rKey = `${idx}-${aIdx}`;
+                        const isRemoving = removingVisualKey === rKey;
+                        return (
+                          <div
+                            key={`${aid.url}-${aIdx}`}
+                            onClick={() => setZoomedAid({ url: aid.url, caption: aid.caption || note.topic_name })}
+                            role="button"
+                            tabIndex={0}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setZoomedAid({ url: aid.url, caption: aid.caption || note.topic_name });
+                              }
+                            }}
+                            className="pyq-print-visual-card group text-left rounded-lg border border-border bg-surface hover:border-forest/50 transition-colors cursor-pointer"
+                          >
+                            <div className="h-40 print:h-auto bg-white flex items-center justify-center p-1.5 rounded-t-lg">
+                              <img
+                                src={aid.url}
+                                alt={aid.caption || note.topic_name}
+                                referrerPolicy="no-referrer"
+                                className="pyq-print-img max-h-full max-w-full object-contain group-hover:scale-[1.02] transition-transform"
+                              />
+                            </div>
+                            <div className="px-2.5 py-1.5 border-t border-border/60 flex items-center justify-between gap-2 text-[11px]">
+                              <span className="truncate font-medium text-ink/85">
+                                {aid.caption || `${aid.type} visual`}
                               </span>
-                            )}
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {aid.exam_year && (
+                                  <span className="font-mono text-[10px] text-forest font-bold">
+                                    {aid.exam_year}
+                                  </span>
+                                )}
+                                {canManage && (
+                                  <button
+                                    type="button"
+                                    disabled={isRemoving}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleRemoveVisualAid(idx, aIdx);
+                                    }}
+                                    className="p-1 rounded text-ink/40 hover:text-ember hover:bg-ember/10 print:hidden cursor-pointer disabled:opacity-40"
+                                    title="Remove unwanted visual from notes, PDF & Word"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
                           </div>
-                        </button>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -457,7 +531,7 @@ export const PyqReportViewer: React.FC<PyqReportViewerProps> = ({
                               <img
                                 src={vUrl}
                                 alt={`${cl.concept_title} diagram`}
-                                loading="lazy"
+                                referrerPolicy="no-referrer"
                                 className="w-full h-full object-contain"
                               />
                             </button>
@@ -519,6 +593,7 @@ export const PyqReportViewer: React.FC<PyqReportViewerProps> = ({
               <img
                 src={zoomedAid.url}
                 alt={zoomedAid.caption}
+                referrerPolicy="no-referrer"
                 className="max-h-[75vh] w-auto object-contain rounded"
               />
             </div>

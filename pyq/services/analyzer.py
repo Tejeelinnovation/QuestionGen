@@ -279,7 +279,9 @@ def _semantic_canonicalize_and_cluster(
         prompt,
         system_instruction=CLUSTER_SYSTEM_PROMPT,
         temperature=0.05,
-        max_tokens=3072,
+        max_tokens=4096,
+        timeout=35,
+        max_retries=1,
     )
     if not isinstance(ai_resp, dict):
         return {}, lexical_clusters
@@ -402,7 +404,7 @@ def _synthesize_topic_notes(
     Generate structured high-yield Summary Notes for top ranked topics,
     grounded in repeated PYQ questions and matched textbook snippets.
     """
-    top_topics = ranked_topics[:12]
+    top_topics = ranked_topics[:8]
     if not top_topics:
         return []
 
@@ -438,7 +440,9 @@ def _synthesize_topic_notes(
             prompt,
             system_instruction=NOTES_SYSTEM_PROMPT,
             temperature=0.2,
-            max_tokens=4096,
+            max_tokens=8192,
+            timeout=35,
+            max_retries=1,
         )
         if isinstance(ai_notes, list):
             for entry in ai_notes:

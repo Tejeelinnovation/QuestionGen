@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
-import { UploadCloud, X, FileText, Trash2, AlertCircle, CheckCircle2, Loader2, Database, Layers, Square } from 'lucide-react';
-import { formatFriendlyApiError, pyqApi, type BatchUploadResult, type PastPaperDocument } from '../../../api/pyq';
+import { UploadCloud, X, FileText, Trash2, AlertCircle, CheckCircle2, Loader2, Database, Layers, Square, Sparkles } from 'lucide-react';
+import { formatFriendlyApiError, pyqApi, type BatchUploadResult, type PastPaperDocument, type PyqAnalysisReport } from '../../../api/pyq';
 import { useToast } from '../../../context/ToastContext';
 import { PyqMetadataFields } from './PyqMetadataFields';
 import { parseStandardValue } from '../../../constants/educationData';
@@ -12,8 +12,10 @@ interface PyqBatchUploadModalProps {
   existingStandards?: number[];
   existingSubjects?: string[];
   existingMediums?: string[];
+  instituteStandards?: number[];
   onClose: () => void;
   onUploaded: () => void;
+  onReportGenerated?: (report: PyqAnalysisReport) => void;
 }
 
 interface QueuedFileItem {
@@ -33,15 +35,21 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
   existingStandards = [],
   existingSubjects = [],
   existingMediums = [],
+  instituteStandards,
   onClose,
   onUploaded,
+  onReportGenerated,
 }) => {
   const toast = useToast();
+  const isAutoNotesFlow = !isSuperAdmin;
   const [board, setBoard] = useState('CBSE');
   const [standard, setStandard] = useState<string>('10');
   const [subject, setSubject] = useState('');
   const [medium, setMedium] = useState('English');
   const [isGlobal, setIsGlobal] = useState<boolean>(isSuperAdmin);
+  const [includeGlobalStock, setIncludeGlobalStock] = useState<boolean>(true);
+  const [enrichWithTextbook, setEnrichWithTextbook] = useState<boolean>(true);
+  const [publishNow, setPublishNow] = useState<boolean>(true);
   const [combineImages, setCombineImages] = useState<boolean>(true);
   const [items, setItems] = useState<QueuedFileItem[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -100,6 +108,11 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
       return;
     }
 
+    const canPublishThisClass =
+      isSuperAdmin ||
+      instituteStandards === undefined ||
+      instituteStandards.includes(parsedStandard);
+
     const imageCount = items.filter((it) => /\.(jpe?g|png|webp)$/i.test(it.file.name)).length;
     const shouldCombinePhotos = imageCount >= 2 && combineImages;
 
@@ -130,12 +143,16 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
       ? [{ indices: items.map((_, i) => i), batchItems: items, combineFlag: true }]
       : items.map((it, idx) => ({ indices: [idx], batchItems: [it], combineFlag: false }));
 
+    let generatedReport: PyqAnalysisReport | null = null;
+    let uploadFailed = false;
+
     try {
       for (let bIdx = 0; bIdx < batches.length; bIdx++) {
         const batch = batches[bIdx];
+        const stepPrefix = isAutoNotesFlow ? 'Step 1/2 — ' : '';
         const currentLabel = batch.combineFlag
-          ? `Combining ${batch.batchItems.length} photos into 1 paper...`
-          : `Processing file ${bIdx + 1} of ${batches.length}: ${batch.batchItems[0].file.name}`;
+          ? `${stepPrefix}Combining ${batch.batchItems.length} photos into 1 paper...`
+          : `${stepPrefix}Processing file ${bIdx + 1} of ${batches.length}: ${batch.batchItems[0].file.name}`;
         setProgressLabel(currentLabel);
 
         const res = await pyqApi.uploadBatch(
@@ -148,6 +165,7 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
         allPapers.push(...(res.papers || []));
 
         if (res.errors && res.errors.length > 0) {
+          uploadFailed = true;
           allErrors.push(...res.errors);
           setErrorMsg(
             res.halt_reason ||
@@ -158,14 +176,40 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
 
         batch.indices.forEach((i) => finishedIndices.add(i));
         if (res.aborted_early) {
+          uploadFailed = true;
           setErrorMsg(res.halt_reason || 'Processing stopped early due to a service error.');
           break;
         }
       }
+
+      if (
+        isAutoNotesFlow &&
+        !uploadFailed &&
+        allErrors.length === 0 &&
+        (totalCreated > 0 || allSkippedDupes.length > 0)
+      ) {
+        setProgressLabel('Step 2/2 — Generating Summary Notes & Topic Analysis...');
+        generatedReport = await pyqApi.analyzePapers(
+          {
+            board: board.trim() || 'CBSE',
+            standard: parsedStandard,
+            subject: subject.trim(),
+            medium: medium.trim() || 'English',
+            include_global_stock: includeGlobalStock,
+            enrich_with_textbook: enrichWithTextbook,
+            is_global: false,
+            status: canPublishThisClass && publishNow ? 'PUBLISHED' : 'DRAFT',
+          },
+          controller.signal
+        );
+      }
     } catch (err: any) {
+      uploadFailed = true;
       const friendly = formatFriendlyApiError(
         err,
-        'We could not process the remaining paper(s). Please try again in a moment.'
+        isAutoNotesFlow && totalCreated > 0
+          ? 'Your papers were saved to My Uploads, but summary notes generation could not finish right now. Please try again in a moment.'
+          : 'We could not process the remaining paper(s). Please try again in a moment.'
       );
       const serverErrors = err?.response?.data?.errors;
       if (Array.isArray(serverErrors) && serverErrors.length > 0) {
@@ -191,7 +235,18 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
       if (finishedIndices.size > 0) {
         setItems((prev) => prev.filter((_, idx) => !finishedIndices.has(idx)));
       }
-      if (totalCreated > 0) {
+      if (generatedReport) {
+        if (generatedReport.status === 'DRAFT' && generatedReport.publish_blocked_reason) {
+          toast.info(generatedReport.publish_blocked_reason);
+        } else {
+          toast.success(
+            `Saved papers & generated Summary Notes (${generatedReport.total_questions_analyzed} questions analyzed)!`
+          );
+        }
+        onUploaded();
+        onReportGenerated?.(generatedReport);
+        onClose();
+      } else if (totalCreated > 0) {
         toast.success(`Saved ${totalCreated} past paper(s) into stock.`);
         onUploaded();
       } else if (allSkippedDupes.length > 0 && allErrors.length === 0) {
@@ -210,10 +265,12 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
             </div>
             <div>
               <h3 className="font-heading font-bold text-sm text-ink">
-                Batch Upload Past Year Papers
+                {isAutoNotesFlow ? 'Upload Past Papers & Get Summary Notes' : 'Batch Upload Past Year Papers'}
               </h3>
               <p className="text-[11px] text-ink/60">
-                Question JSON saved to DB; diagrams &amp; tables streamed to Google Drive.
+                {isAutoNotesFlow
+                  ? 'Upload 1–10 papers or photos — we extract questions, diagrams, and generate your revision notes automatically.'
+                  : 'Question JSON saved to DB; diagrams & tables streamed to Google Drive.'}
               </p>
             </div>
           </div>
@@ -359,7 +416,7 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
           )}
 
           {items.length > 0 && (
-            <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+              <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
               {items.map((it, idx) => (
                 <div
                   key={`${it.file.name}-${idx}`}
@@ -397,6 +454,76 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
             </div>
           )}
 
+          {isAutoNotesFlow && (
+            <div className="space-y-2 pt-1 border-t border-border/70">
+              <p className="text-[11px] font-heading font-semibold text-ink/75 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-forest" />
+                Summary Notes Output Options
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                <label className="flex items-center gap-2 p-2 rounded-card border border-border bg-bg/60 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeGlobalStock}
+                    onChange={(e) => setIncludeGlobalStock(e.target.checked)}
+                    className="accent-forest w-3.5 h-3.5 shrink-0"
+                  />
+                  <span className="font-medium text-ink">Include Global Stock</span>
+                </label>
+                <label className="flex items-center gap-2 p-2 rounded-card border border-border bg-bg/60 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={enrichWithTextbook}
+                    onChange={(e) => setEnrichWithTextbook(e.target.checked)}
+                    className="accent-forest w-3.5 h-3.5 shrink-0"
+                  />
+                  <span className="font-medium text-ink">Textbook Enrich</span>
+                </label>
+                <label
+                  className={`flex items-center gap-2 p-2 rounded-card border border-border bg-bg/60 ${
+                    instituteStandards === undefined ||
+                    (() => {
+                      const s = parseStandardValue(standard);
+                      return s !== null && instituteStandards.includes(s);
+                    })()
+                      ? 'cursor-pointer'
+                      : 'opacity-70'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={
+                      publishNow &&
+                      (instituteStandards === undefined ||
+                        (() => {
+                          const s = parseStandardValue(standard);
+                          return s !== null && instituteStandards.includes(s);
+                        })())
+                    }
+                    disabled={
+                      instituteStandards !== undefined &&
+                      (() => {
+                        const s = parseStandardValue(standard);
+                        return s === null || !instituteStandards.includes(s);
+                      })()
+                    }
+                    onChange={(e) => setPublishNow(e.target.checked)}
+                    className="accent-forest w-3.5 h-3.5 shrink-0"
+                  />
+                  <span className="font-medium text-ink">
+                    {instituteStandards !== undefined &&
+                    (() => {
+                      const s = parseStandardValue(standard);
+                      return s !== null && !instituteStandards.includes(s);
+                    })()
+                      ? 'Draft Only (Class not in institute)'
+                      : 'Publish Notes Now'}
+                  </span>
+                </label>
+              </div>
+            </div>
+          )}
+
           <div className="pt-3 border-t border-border flex items-center justify-end gap-2">
             {isSubmitting ? (
               <button
@@ -424,10 +551,14 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
               {isSubmitting ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Processing...</span>
+                  <span>{isAutoNotesFlow ? 'Working...' : 'Processing...'}</span>
                 </>
               ) : (
-                <span>Extract & Save ({items.length})</span>
+                <span>
+                  {isAutoNotesFlow
+                    ? `Upload & Generate Notes (${items.length})`
+                    : `Extract & Save (${items.length})`}
+                </span>
               )}
             </button>
           </div>
