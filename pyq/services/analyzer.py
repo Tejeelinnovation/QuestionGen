@@ -21,7 +21,7 @@ from django.db.models import Q
 from content.models import Book, Question as BankQuestion, Topic
 from content_ingestion.models import ExtractedItem, IngestionJob, ItemType, JobStatus
 from generation.duplicate_detector import DuplicateQuestionDetector
-from pyq.services.llm_client import call_gemini_json
+from pyq.services import llm_client
 
 logger = logging.getLogger(__name__)
 
@@ -95,11 +95,12 @@ def _lookup_textbook_context(
     """
     matched_titles: List[str] = []
     topic_snippets: Dict[str, List[str]] = defaultdict(list)
+    topic_diagrams: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     general_snippets: List[str] = []
 
     subj_clean = (subject or "").strip()
     if not subj_clean:
-        return {"matched_titles": [], "topic_snippets": {}, "general_snippets": []}
+        return {"matched_titles": [], "topic_snippets": {}, "topic_diagrams": {}, "general_snippets": []}
 
     # 1. Check structured Question Bank (`content.Book` -> `Chapter` -> `Topic` -> `Question`)
     grade_variants = {str(standard), f"Class {standard}", f"Grade {standard}"}
@@ -149,20 +150,33 @@ def _lookup_textbook_context(
                     ItemType.SUMMARY,
                     ItemType.SOLVED_EXAMPLE,
                     ItemType.PARAGRAPH,
+                    ItemType.DIAGRAM,
                 ],
             )
             .select_related("chapter")
-            .order_by("page__page_number", "id")[:80]
+            .order_by("page__page_number", "id")[:100]
         )
         for item in items:
             chap_title = item.chapter.title if item.chapter else ""
             head = _safe_str(item.heading)
+            key = (chap_title or head or "general").lower()
+            if item.item_type == ItemType.DIAGRAM:
+                img_u = _safe_str(item.image_path)
+                if img_u.startswith("http") and len(topic_diagrams[key]) < 3:
+                    topic_diagrams[key].append(
+                        {
+                            "url": img_u,
+                            "caption": _safe_str(item.image_caption or item.image_description or head or "Textbook diagram")[:160],
+                            "type": "diagram",
+                            "source": "Textbook",
+                        }
+                    )
+                continue
             eqs = ", ".join(str(e) for e in (item.latex_equations or [])[:4])
             body = _safe_str(item.content)[:260]
             line = f"[{item.item_type}] {chap_title} {head}: {body}"
             if eqs:
                 line += f" | Formulas: {eqs}"
-            key = (chap_title or head or "general").lower()
             if len(topic_snippets[key]) < 6:
                 topic_snippets[key].append(line)
             if len(general_snippets) < 40:
@@ -171,6 +185,7 @@ def _lookup_textbook_context(
     return {
         "matched_titles": matched_titles,
         "topic_snippets": dict(topic_snippets),
+        "topic_diagrams": dict(topic_diagrams),
         "general_snippets": general_snippets,
     }
 
@@ -260,7 +275,7 @@ def _semantic_canonicalize_and_cluster(
         + "\n".join(lines)
     )
 
-    ai_resp = call_gemini_json(
+    ai_resp = llm_client.call_gemini_json(
         prompt,
         system_instruction=CLUSTER_SYSTEM_PROMPT,
         temperature=0.05,
@@ -311,6 +326,67 @@ def _semantic_canonicalize_and_cluster(
     return aliases, ai_clusters
 
 
+def _select_topic_visual_aids(
+    topic_dict: Dict[str, Any],
+    *,
+    topic_visual_candidates: List[Dict[str, Any]],
+    textbook_ctx: Dict[str, Any],
+    enrich_with_textbook: bool,
+) -> List[Dict[str, Any]]:
+    """
+    Selectively attach up to 2 high-yield, non-duplicate diagrams/tables ONLY for
+    important (HIGH or MEDIUM priority) topics so summary notes stay concise.
+    """
+    if topic_dict.get("priority") not in {"HIGH", "MEDIUM"}:
+        return []
+
+    selected: List[Dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    seen_captions: set[str] = set()
+
+    def _add_candidate(item: Dict[str, Any]) -> bool:
+        url = _safe_str(item.get("url"))
+        if not url or url in seen_urls:
+            return False
+        cap = _safe_str(item.get("caption") or "Reference diagram")
+        cap_key = cap.lower()
+        if cap_key in seen_captions and len(selected) >= 1:
+            return False
+        seen_urls.add(url)
+        seen_captions.add(cap_key)
+        selected.append(
+            {
+                "url": url,
+                "caption": cap[:160],
+                "type": _safe_str(item.get("type") or "diagram"),
+                "exam_year": item.get("exam_year"),
+                "source": _safe_str(item.get("source") or "Past Paper"),
+            }
+        )
+        return len(selected) >= 2
+
+    # Prefer visuals from higher-mark past questions first
+    sorted_pyq = sorted(
+        topic_visual_candidates,
+        key=lambda v: (float(v.get("marks") or 0.0), int(v.get("exam_year") or 0)),
+        reverse=True,
+    )
+    for vis in sorted_pyq:
+        if _add_candidate(vis):
+            return selected
+
+    if enrich_with_textbook:
+        t_name = _safe_str(topic_dict.get("topic_name")).lower()
+        t_words = {w for w in t_name.split() if len(w) > 3}
+        for key, tb_list in (textbook_ctx.get("topic_diagrams") or {}).items():
+            if t_name in key or key in t_name or any(w in key for w in t_words):
+                for tb_vis in tb_list:
+                    if _add_candidate(tb_vis):
+                        return selected
+
+    return selected
+
+
 def _synthesize_topic_notes(
     ranked_topics: List[Dict[str, Any]],
     *,
@@ -320,6 +396,7 @@ def _synthesize_topic_notes(
     medium: str,
     textbook_ctx: Dict[str, Any],
     enrich_with_textbook: bool,
+    visuals_by_topic: Optional[Dict[str, List[Dict[str, Any]]]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Generate structured high-yield Summary Notes for top ranked topics,
@@ -357,7 +434,7 @@ def _synthesize_topic_notes(
             f"Curriculum: {board} Class {standard} {subject} ({medium} Medium)\n"
             f"Topics & Evidence JSON:\n{chunk}"
         )
-        ai_notes = call_gemini_json(
+        ai_notes = llm_client.call_gemini_json(
             prompt,
             system_instruction=NOTES_SYSTEM_PROMPT,
             temperature=0.2,
@@ -374,6 +451,12 @@ def _synthesize_topic_notes(
         ai_entry = notes_by_topic.get(t_name.lower())
         tb_hits = grounding_map.get(t_name, [])
         tb_grounded = bool(tb_hits)
+        visual_aids = _select_topic_visual_aids(
+            t,
+            topic_visual_candidates=(visuals_by_topic or {}).get(t_name, []),
+            textbook_ctx=textbook_ctx,
+            enrich_with_textbook=enrich_with_textbook,
+        )
 
         if ai_entry:
             final_notes.append(
@@ -401,6 +484,7 @@ def _synthesize_topic_notes(
                         _safe_str(x) for x in (ai_entry.get("exam_tips") or []) if _safe_str(x)
                     ][:4],
                     "sample_pyqs": t["sample_questions"][:5],
+                    "visual_aids": visual_aids,
                 }
             )
         else:
@@ -437,6 +521,7 @@ def _synthesize_topic_notes(
                         "Practice past questions from this topic within the observed mark range."
                     ],
                     "sample_pyqs": t["sample_questions"][:5],
+                    "visual_aids": visual_aids,
                 }
             )
 
@@ -465,9 +550,26 @@ def analyze_past_papers(
     for doc in paper_list:
         paper_ids.append(doc.id)
         years_set.add(int(doc.exam_year))
+        doc_assets = {
+            str(a.get("asset_id")): a
+            for a in ((doc.extraction_metadata or {}).get("visual_assets") or [])
+            if isinstance(a, dict) and a.get("asset_id") and a.get("url")
+        }
         for q in doc.questions_json or []:
             if not isinstance(q, dict) or not _safe_str(q.get("question_text")):
                 continue
+            q_vis = [
+                {
+                    "url": doc_assets[r]["url"],
+                    "caption": doc_assets[r].get("caption") or "",
+                    "type": doc_assets[r].get("type") or "diagram",
+                    "exam_year": int(doc.exam_year),
+                    "marks": float(q.get("marks") or 1.0),
+                    "source": "Past Paper",
+                }
+                for r in (q.get("visual_refs") or [])
+                if str(r) in doc_assets
+            ]
             flat_questions.append(
                 {
                     "paper_id": doc.id,
@@ -480,6 +582,8 @@ def analyze_past_papers(
                     "question_type": _safe_str(q.get("question_type")) or "SHORT_ANSWER",
                     "topic_name": _safe_str(q.get("topic_name")) or f"{subject} General",
                     "concept_tag": _safe_str(q.get("concept_tag")),
+                    "visual_items": q_vis,
+                    "visual_urls": [v["url"] for v in q_vis],
                 }
             )
 
@@ -501,8 +605,11 @@ def analyze_past_papers(
     total_marks_all = sum(q["marks"] for q in flat_questions) or 1.0
     topic_buckets: Dict[str, Dict[str, Any]] = {}
 
+    visuals_by_topic: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for q in flat_questions:
         t_name = q["topic_name"]
+        if q.get("visual_items"):
+            visuals_by_topic[t_name].extend(q["visual_items"])
         bucket = topic_buckets.setdefault(
             t_name,
             {
@@ -528,6 +635,7 @@ def analyze_past_papers(
                     "question_type": q["question_type"],
                     "question_text": q["question_text"],
                     "concept_tag": q["concept_tag"],
+                    "visual_urls": q.get("visual_urls") or [],
                 }
             )
 
@@ -590,6 +698,7 @@ def analyze_past_papers(
                         "marks": m["marks"],
                         "question_type": m["question_type"],
                         "question_text": m["question_text"],
+                        "visual_urls": m.get("visual_urls") or [],
                     }
                     for m in sorted(members, key=lambda x: x["exam_year"], reverse=True)
                 ],
@@ -616,6 +725,7 @@ def analyze_past_papers(
         medium=medium,
         textbook_ctx=textbook_ctx,
         enrich_with_textbook=enrich_with_textbook,
+        visuals_by_topic=visuals_by_topic,
     )
 
     return {

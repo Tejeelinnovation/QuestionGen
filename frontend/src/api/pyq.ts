@@ -1,5 +1,26 @@
 import { apiClient } from './client';
 
+export interface PyqVisualAsset {
+  asset_id: string;
+  page: number;
+  type: string;
+  caption: string;
+  question_no?: string;
+  topic_name?: string;
+  drive_file_id?: string;
+  url: string;
+  width?: number;
+  height?: number;
+}
+
+export interface PyqVisualAid {
+  url: string;
+  caption: string;
+  type: string;
+  exam_year?: number;
+  source?: string;
+}
+
 export interface PyqQuestionItem {
   question_no: string;
   question_text: string;
@@ -7,6 +28,7 @@ export interface PyqQuestionItem {
   question_type: string;
   topic_name: string;
   concept_tag: string;
+  visual_refs?: string[];
 }
 
 export interface PastPaperDocument {
@@ -62,6 +84,7 @@ export interface PyqRepeatedCluster {
     marks: number;
     question_type: string;
     question_text: string;
+    visual_urls?: string[];
   }[];
 }
 
@@ -84,7 +107,9 @@ export interface PyqSummaryNote {
     marks: number;
     question_type: string;
     question_text: string;
+    visual_urls?: string[];
   }[];
+  visual_aids?: PyqVisualAid[];
 }
 
 export interface PyqAnalysisReport {

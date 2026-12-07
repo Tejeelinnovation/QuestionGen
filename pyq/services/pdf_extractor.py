@@ -1,12 +1,14 @@
 """
-Zero-storage Past Paper extraction service.
+Zero-storage Past Paper extraction service (Text + Visual Diagrams/Tables -> Google Drive).
 
 Design Guarantees:
-- Never persists uploaded PDF/DOCX binaries to MEDIA_ROOT or cloud storage.
+- Never persists uploaded PDF/DOCX/Image binaries to MEDIA_ROOT or permanent disk.
 - Writes uploaded bytes only to an ephemeral temp file for PyMuPDF / python-docx
-  parsing, then immediately deletes the temp file in a `finally:` block.
-- Reuses `PdfInspectionService._inspection_semaphore`, legacy Indic font
-  remapping, Caesar-shift cleaning, and Gemini Vision OCR fallback for scans.
+  parsing + visual bounding-box cropping, then immediately deletes it in `finally:`.
+- Digital PDFs: PyMuPDF text + legacy Indic font remapping + Caesar unshift +
+  digital diagram/vector/table cropping.
+- Scanned PDFs & Mobile Photos: 1-call Gemini multimodal JSON + visual bounding boxes
+  cropped via PyMuPDF / Pillow and uploaded directly to Google Drive.
 """
 
 from __future__ import annotations
@@ -14,11 +16,12 @@ from __future__ import annotations
 import base64
 import gc
 import hashlib
+import io
 import logging
 import os
 import re
 import tempfile
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import pymupdf
 
@@ -31,10 +34,13 @@ from document_ai_worker.engine.text_cleaner import (
     unshift_ncert_text,
 )
 from papers.services.pdf_harvester import PdfInspectionService
-from pyq.services.llm_client import call_gemini_json
+from pyq.services import llm_client
+from pyq.services.visual_extractor import extract_and_upload_visuals, link_visuals_to_questions
 
 logger = logging.getLogger(__name__)
 
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt"} | IMAGE_EXTENSIONS
 
 PYQ_EXTRACTION_SYSTEM_PROMPT = """
 You are an expert academic exam paper parser for Indian and international school/college board papers.
@@ -63,16 +69,52 @@ SCHEMA:
 ]
 """
 
+PYQ_MULTIMODAL_EXTRACTION_PROMPT = """
+You are an expert academic exam paper parser for scanned Indian/international board papers and mobile photos.
+Extract BOTH:
+1. `questions`: EVERY individual question on these pages.
+2. `visuals`: ANY diagrams, circuits, ray figures, biological sketches, geometry figures, maps, graphs, or data/match tables appearing on the pages.
 
-def _extract_text_from_pdf_path(tmp_path: str) -> tuple[str, Dict[str, Any]]:
+RULES:
+1. Preserve mathematical/chemical formulas in valid LaTeX ($...$).
+2. Preserve Gujarati, Hindi, Sanskrit, Urdu, or English text faithfully in Unicode.
+3. Assign each question a standardized `topic_name`, `concept_tag`, float `marks`, and `question_type` ("MCQ" | "SHORT_ANSWER" | "LONG_ANSWER" | "FILL_IN_THE_BLANKS" | "ONE_WORD" | "MATCH_THE_FOLLOWING" | "COMPREHENSION_BASED" | "DIAGRAM_BASED").
+4. For each visual diagram/graph/circuit/table, give `page` (1-indexed within this attachment), `type` ("diagram" | "table" | "graph" | "circuit" | "map"), `question_no` (matching the question), concise `caption`, and normalized `bbox_1000`: `[ymin, xmin, ymax, xmax]` in `0..1000` page coordinates. Do NOT include page headers/footers/logos.
+5. Output ONLY valid JSON matching the schema below.
+
+SCHEMA:
+{
+  "questions": [
+    {
+      "question_no": "1",
+      "question_text": "Clean question text",
+      "marks": 2.0,
+      "question_type": "DIAGRAM_BASED",
+      "topic_name": "Standardized Topic Name",
+      "concept_tag": "Core concept tested"
+    }
+  ],
+  "visuals": [
+    {
+      "page": 1,
+      "type": "diagram",
+      "question_no": "1",
+      "caption": "Ray diagram of compound microscope",
+      "bbox_1000": [120, 180, 390, 620]
+    }
+  ]
+}
+"""
+
+
+def _extract_pdf_text_and_scan_flag(tmp_path: str) -> tuple[str, Dict[str, Any]]:
     """
-    Extract text from a temporary PDF path under the 512MB RAM semaphore,
-    supporting legacy Indic fonts, Caesar-shifted NCERT PDFs, and scanned OCR.
+    Extract digital text from a temporary PDF path under the 512MB RAM semaphore,
+    handling legacy Indic fonts and Caesar-shifted NCERT PDFs.
     """
     full_text_parts: List[str] = []
     total_words = 0
     page_count = 0
-    ocr_used = False
 
     with PdfInspectionService._inspection_semaphore:
         doc = pymupdf.open(tmp_path)
@@ -82,61 +124,38 @@ def _extract_text_from_pdf_path(tmp_path: str) -> tuple[str, Dict[str, Any]]:
             for p_idx in range(max_pages):
                 page = doc[p_idx]
                 raw_dict = page.get_text("dict")
-                has_legacy = False
-                for block in raw_dict.get("blocks", []):
-                    for line in block.get("lines", []):
-                        for span in line.get("spans", []):
-                            if is_legacy_font(span.get("font", "")):
-                                has_legacy = True
-                                break
-                        if has_legacy:
-                            break
-                    if has_legacy:
-                        break
+                has_legacy = any(
+                    is_legacy_font(span.get("font", ""))
+                    for block in raw_dict.get("blocks", [])
+                    for line in block.get("lines", [])
+                    for span in line.get("spans", [])
+                )
 
                 if has_legacy:
-                    page_text = convert_page_spans_to_unicode(raw_dict)
+                    remapped, _ = convert_page_spans_to_unicode(page)
+                    page_text = remapped or (page.get_text("text") or "")
                 else:
                     page_text = page.get_text("text") or ""
 
                 if page_text and detect_caesar_shift(page_text):
                     page_text = unshift_ncert_text(page_text)
 
-                cleaned = (page_text or "").strip()
+                cleaned = str(page_text or "").strip()
                 if cleaned:
                     full_text_parts.append(f"--- [Page {p_idx + 1}] ---\n{cleaned}")
                     total_words += len(cleaned.split())
-
-            avg_wpp = total_words / max(max_pages, 1)
-            if max_pages > 0 and (total_words < 40 or (max_pages > 1 and avg_wpp < 20)):
-                try:
-                    from document_ai_worker.engine.handwriting_pipeline import HandwritingPipeline
-
-                    pipeline = HandwritingPipeline()
-                    ocr_pages = min(max_pages, 8)
-                    for p_idx in range(ocr_pages):
-                        pix = doc[p_idx].get_pixmap(dpi=115)
-                        img_bytes = pix.tobytes("png")
-                        pix = None
-                        b64_img = base64.b64encode(img_bytes).decode("utf-8")
-                        del img_bytes
-                        t_text = pipeline._transcribe_with_gemini(b64_img, p_idx + 1)
-                        if t_text and t_text.strip():
-                            ocr_used = True
-                            full_text_parts.append(
-                                f"--- [Page {p_idx + 1} OCR] ---\n{t_text.strip()}"
-                            )
-                            total_words += len(t_text.split())
-                except Exception as ocr_exc:
-                    logger.warning("PYQ Vision OCR fallback failed: %s", ocr_exc)
         finally:
             doc.close()
             gc.collect()
 
+    max_checked = min(page_count, 40)
+    avg_wpp = total_words / max(max_checked, 1)
+    is_scanned = max_checked > 0 and (total_words < 40 or (max_checked > 1 and avg_wpp < 20))
     return "\n\n".join(full_text_parts), {
         "page_count": page_count,
         "total_words": total_words,
-        "ocr_used": ocr_used,
+        "is_scanned": is_scanned,
+        "ocr_used": is_scanned,
         "file_type": "pdf",
     }
 
@@ -160,6 +179,7 @@ def _extract_text_from_docx_path(tmp_path: str) -> tuple[str, Dict[str, Any]]:
     return joined, {
         "page_count": max(1, len(parts) // 25),
         "total_words": len(joined.split()),
+        "is_scanned": False,
         "ocr_used": False,
         "file_type": "docx",
     }
@@ -173,7 +193,6 @@ def _regex_parse_questions(raw_text: str, subject: str = "") -> List[Dict[str, A
     if not raw_text or not raw_text.strip():
         return []
 
-    # Strip page markers
     cleaned = re.sub(r"---\s*\[Page\s*\d+(?:\s*OCR)?\]\s*---", "\n", raw_text)
     pattern = re.compile(
         r"(?:^|\n)\s*(?:Q\.?\s*|Question\s+)?(\d{1,3})\s*[\.\)\:]\s+",
@@ -183,7 +202,6 @@ def _regex_parse_questions(raw_text: str, subject: str = "") -> List[Dict[str, A
     questions: List[Dict[str, Any]] = []
 
     if not matches:
-        # Split by double newlines into non-trivial chunks
         blocks = [b.strip() for b in re.split(r"\n{2,}", cleaned) if len(b.strip()) > 20]
         for idx, blk in enumerate(blocks[:60], start=1):
             questions.append(
@@ -209,15 +227,13 @@ def _regex_parse_questions(raw_text: str, subject: str = "") -> List[Dict[str, A
         body = cleaned[start:end].strip()
         if len(body) < 8:
             continue
-        marks = _infer_marks_from_text(body)
-        q_type = _infer_type_from_text(body)
         questions.append(
             _normalize_question_dict(
                 {
                     "question_no": q_no,
                     "question_text": body,
-                    "marks": marks,
-                    "question_type": q_type,
+                    "marks": _infer_marks_from_text(body),
+                    "question_type": _infer_type_from_text(body),
                     "topic_name": _infer_topic_heuristic(body, subject),
                     "concept_tag": _infer_concept_heuristic(body),
                 },
@@ -255,7 +271,6 @@ def _infer_type_from_text(text: str) -> str:
 
 
 def _infer_topic_heuristic(text: str, subject: str) -> str:
-    # Use capitalized multi-word noun phrase or fallback to subject
     words = [w.strip(".,:;?!()[]") for w in text.split() if len(w.strip(".,:;?!()[]")) > 4]
     stop = {"define", "explain", "describe", "state", "write", "calculate", "following", "which", "between", "about", "what"}
     meaningful = [w for w in words if w.lower() not in stop][:3]
@@ -295,7 +310,7 @@ def _normalize_question_dict(item: Dict[str, Any], idx: int, subject: str) -> Di
     topic = str(item.get("topic_name") or "").strip() or f"{subject or 'General'} Core"
     concept = str(item.get("concept_tag") or "").strip() or topic
 
-    return {
+    out = {
         "question_no": str(item.get("question_no") or idx),
         "question_text": q_text,
         "marks": round(marks, 2),
@@ -303,6 +318,9 @@ def _normalize_question_dict(item: Dict[str, Any], idx: int, subject: str) -> Di
         "topic_name": topic[:140],
         "concept_tag": concept[:140],
     }
+    if isinstance(item.get("visual_refs"), list) and item["visual_refs"]:
+        out["visual_refs"] = [str(r) for r in item["visual_refs"]]
+    return out
 
 
 def _structure_text_with_llm(
@@ -315,15 +333,14 @@ def _structure_text_with_llm(
     exam_year: int,
 ) -> tuple[List[Dict[str, Any]], str]:
     """
-    Chunk extracted paper text into Gemini Flash JSON calls and normalize output.
+    Chunk extracted digital paper text into Gemini Flash JSON calls and normalize output.
     Falls back to deterministic regex parsing when LLM is unavailable.
     """
     if not raw_text.strip():
         return [], "empty"
 
-    # Chunk long papers safely (~11,000 chars per call)
-    chunk_size = 11000
-    chunks = [raw_text[i : i + chunk_size] for i in range(0, min(len(raw_text), 44000), chunk_size)]
+    chunk_size = 18000
+    chunks = [raw_text[i : i + chunk_size] for i in range(0, min(len(raw_text), 54000), chunk_size)]
     collected: List[Dict[str, Any]] = []
     used_llm = False
 
@@ -338,24 +355,187 @@ def _structure_text_with_llm(
             f"- Chunk: {chunk_idx + 1}/{len(chunks)}\n\n"
             f"RAW QUESTION PAPER TEXT:\n\"\"\"\n{chunk_text}\n\"\"\""
         )
-        parsed = call_gemini_json(
+        parsed = llm_client.call_gemini_json(
             prompt,
             system_instruction=PYQ_EXTRACTION_SYSTEM_PROMPT,
             temperature=0.05,
-            max_tokens=4096,
+            max_tokens=8192,
         )
         if isinstance(parsed, list) and parsed:
             used_llm = True
             for raw_item in parsed:
                 if isinstance(raw_item, dict) and str(raw_item.get("question_text") or "").strip():
-                    collected.append(
-                        _normalize_question_dict(raw_item, len(collected) + 1, subject)
-                    )
+                    collected.append(_normalize_question_dict(raw_item, len(collected) + 1, subject))
 
     if collected:
         return collected, ("gemini_flash" if used_llm else "regex_fallback")
 
     return _regex_parse_questions(raw_text, subject=subject), "regex_fallback"
+
+
+def _unpack_multimodal_payload(parsed: Any) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Support both `{questions: [...], visuals: [...]}` and bare `[...]` question list."""
+    if isinstance(parsed, dict):
+        qs = parsed.get("questions") or []
+        vis = parsed.get("visuals") or []
+        return (qs if isinstance(qs, list) else []), (vis if isinstance(vis, list) else [])
+    if isinstance(parsed, list):
+        return parsed, []
+    return [], []
+
+
+def _extract_scanned_pdf_multimodal(
+    tmp_path: str,
+    file_bytes: bytes,
+    *,
+    board: str,
+    standard: int,
+    subject: str,
+    medium: str,
+    exam_year: int,
+    page_count: int,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], str]:
+    """
+    Use 1-call Gemini multimodal `application/pdf` extraction (chunking cleanly by page range
+    only when > 16 pages or > 11 MB) to extract questions AND visual bounding boxes together.
+    """
+    chunks_spec: List[Tuple[int, bytes]] = []
+    doc = pymupdf.open(tmp_path)
+    try:
+        max_pages = min(page_count, 32)
+        if page_count <= 16 and len(file_bytes) <= 11 * 1024 * 1024:
+            chunks_spec.append((0, file_bytes))
+        else:
+            step = 12
+            for start_p in range(0, max_pages, step):
+                end_p = min(start_p + step - 1, max_pages - 1)
+                sub = pymupdf.open()
+                sub.insert_pdf(doc, from_page=start_p, to_page=end_p)
+                sub_bytes = sub.tobytes()
+                sub.close()
+                chunks_spec.append((start_p, sub_bytes))
+    finally:
+        doc.close()
+
+    questions: List[Dict[str, Any]] = []
+    visuals: List[Dict[str, Any]] = []
+    last_status = "error"
+    last_err: Optional[str] = None
+
+    for page_offset, chunk_bytes in chunks_spec:
+        pdf_b64 = base64.b64encode(chunk_bytes).decode("utf-8")
+        prompt = (
+            f"METADATA:\n- Board: {board}\n- Class/Standard: {standard}\n- Subject: {subject}\n"
+            f"- Medium/Language: {medium}\n- Exam Year: {exam_year}\n\n"
+            "Extract ALL exam questions and visual diagrams/graphs/circuits/tables with bbox_1000 coordinates."
+        )
+        parsed, status_tag, err = llm_client.call_gemini_parts_with_status(
+            [
+                {"text": prompt},
+                {"inline_data": {"mime_type": "application/pdf", "data": pdf_b64}},
+            ],
+            system_instruction=PYQ_MULTIMODAL_EXTRACTION_PROMPT,
+            temperature=0.05,
+            max_tokens=8192,
+            timeout=120,
+        )
+        last_status = status_tag
+        last_err = err
+        if status_tag == "ok":
+            raw_qs, raw_vis = _unpack_multimodal_payload(parsed)
+            for item in raw_qs:
+                if isinstance(item, dict) and str(item.get("question_text") or "").strip():
+                    questions.append(_normalize_question_dict(item, len(questions) + 1, subject))
+            for v in raw_vis:
+                if isinstance(v, dict):
+                    v_copy = dict(v)
+                    v_copy["page"] = int(v.get("page") or 1) + page_offset
+                    visuals.append(v_copy)
+
+    if last_status == "rate_limited" and not questions:
+        raise RuntimeError(
+            "Gemini API rate limit reached (HTTP 429) while reading this scanned PDF. Please retry in a minute."
+        )
+
+    if not questions and last_status == "no_api_key":
+        return [], [], "no_api_key"
+    if not questions and last_err:
+        logger.warning("Scanned PDF multimodal extraction returned empty: %s", last_err)
+
+    return questions, visuals, "gemini_pdf_multimodal"
+
+
+def _extract_image_multimodal(
+    file_bytes: bytes,
+    ext: str,
+    *,
+    board: str,
+    standard: int,
+    subject: str,
+    medium: str,
+    exam_year: int,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], str]:
+    """Extract questions & diagram/table bounding boxes from a mobile camera image."""
+    mime_map = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+    }
+    mime_type = mime_map.get(ext, "image/jpeg")
+    img_b64 = base64.b64encode(file_bytes).decode("utf-8")
+    prompt = (
+        f"METADATA:\n- Board: {board}\n- Class/Standard: {standard}\n- Subject: {subject}\n"
+        f"- Medium/Language: {medium}\n- Exam Year: {exam_year}\n\n"
+        "Transcribe ALL questions (even from skewed/mobile-captured exam photos) and locate any diagram/table bbox_1000 regions."
+    )
+    parsed, status_tag, err = llm_client.call_gemini_parts_with_status(
+        [
+            {"text": prompt},
+            {"inline_data": {"mime_type": mime_type, "data": img_b64}},
+        ],
+        system_instruction=PYQ_MULTIMODAL_EXTRACTION_PROMPT,
+        temperature=0.05,
+        max_tokens=8192,
+        timeout=120,
+    )
+    if status_tag == "rate_limited":
+        raise RuntimeError(
+            "Gemini API rate limit reached (HTTP 429) while reading this photo. Please retry in a minute."
+        )
+    if status_tag != "ok":
+        if status_tag == "no_api_key":
+            raise RuntimeError("GEMINI_API_KEY is required to extract text from mobile-photo uploads.")
+        raise RuntimeError(f"Could not extract questions from image: {err or status_tag}")
+
+    raw_qs, raw_vis = _unpack_multimodal_payload(parsed)
+    questions = [
+        _normalize_question_dict(item, idx + 1, subject)
+        for idx, item in enumerate(raw_qs)
+        if isinstance(item, dict) and str(item.get("question_text") or "").strip()
+    ]
+    return questions, raw_vis, "gemini_image_multimodal"
+
+
+def merge_image_bytes_to_pdf(image_items: List[Tuple[str, bytes]]) -> bytes:
+    """Merge multiple uploaded mobile photo bytes into a single multi-page PDF in memory."""
+    out_doc = pymupdf.open()
+    try:
+        for _fname, raw_bytes in image_items:
+            img_doc = pymupdf.open(stream=raw_bytes, filetype="png" if raw_bytes[:8] == b"\x89PNG\r\n\x1a\n" else None)
+            try:
+                pdf_bytes = img_doc.convert_to_pdf()
+            finally:
+                img_doc.close()
+            single_pdf = pymupdf.open("pdf", pdf_bytes)
+            try:
+                out_doc.insert_pdf(single_pdf)
+            finally:
+                single_pdf.close()
+        return out_doc.tobytes()
+    finally:
+        out_doc.close()
+        gc.collect()
 
 
 def extract_past_paper_from_bytes(
@@ -369,34 +549,126 @@ def extract_past_paper_from_bytes(
     exam_year: int,
 ) -> Dict[str, Any]:
     """
-    Extract structured question JSON from uploaded PDF/DOCX/TXT bytes
-    without saving the original file permanently anywhere.
+    Extract structured question JSON + visual diagrams/tables (uploaded to Google Drive)
+    from uploaded PDF/DOCX/TXT/Image bytes without saving originals permanently anywhere.
     """
     ext = os.path.splitext(filename or "")[1].lower() or ".pdf"
-    if ext not in {".pdf", ".docx", ".txt"}:
-        raise ValueError(f"Unsupported file type '{ext}'. Upload PDF, DOCX, or TXT files.")
+    if ext not in SUPPORTED_EXTENSIONS:
+        raise ValueError(
+            f"Unsupported file type '{ext}'. Upload PDF, DOCX, TXT, or JPG/PNG/WEBP image files."
+        )
 
     tmp_path = None
     raw_text = ""
     meta: Dict[str, Any] = {}
+    questions: List[Dict[str, Any]] = []
+    visual_assets: List[Dict[str, Any]] = []
+    mode = "unknown"
+    drive_configured = False
 
     try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
-            tmp.write(file_bytes)
-            tmp_path = tmp.name
-
-        if ext == ".pdf":
-            raw_text, meta = _extract_text_from_pdf_path(tmp_path)
-        elif ext == ".docx":
-            raw_text, meta = _extract_text_from_docx_path(tmp_path)
-        else:
-            raw_text = file_bytes.decode("utf-8", errors="replace")
+        if ext in IMAGE_EXTENSIONS:
+            questions, gemini_visuals, mode = _extract_image_multimodal(
+                file_bytes,
+                ext,
+                board=board,
+                standard=standard,
+                subject=subject,
+                medium=medium,
+                exam_year=exam_year,
+            )
             meta = {
                 "page_count": 1,
-                "total_words": len(raw_text.split()),
-                "ocr_used": False,
-                "file_type": "txt",
+                "total_words": sum(len(q["question_text"].split()) for q in questions),
+                "is_scanned": True,
+                "ocr_used": True,
+                "file_type": ext.lstrip("."),
             }
+            if gemini_visuals:
+                visual_assets, drive_configured = extract_and_upload_visuals(
+                    image_bytes=file_bytes,
+                    board=board,
+                    standard=standard,
+                    subject=subject,
+                    exam_year=exam_year,
+                    gemini_visuals=gemini_visuals,
+                    is_scanned=True,
+                )
+        else:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
+                tmp.write(file_bytes)
+                tmp_path = tmp.name
+
+            if ext == ".pdf":
+                raw_text, meta = _extract_pdf_text_and_scan_flag(tmp_path)
+                if meta.get("is_scanned"):
+                    questions, gemini_visuals, mode = _extract_scanned_pdf_multimodal(
+                        tmp_path,
+                        file_bytes,
+                        board=board,
+                        standard=standard,
+                        subject=subject,
+                        medium=medium,
+                        exam_year=exam_year,
+                        page_count=int(meta.get("page_count") or 1),
+                    )
+                    if mode == "no_api_key":
+                        questions, mode = _regex_parse_questions(raw_text, subject=subject), "regex_fallback"
+                    elif gemini_visuals:
+                        visual_assets, drive_configured = extract_and_upload_visuals(
+                            pdf_path=tmp_path,
+                            board=board,
+                            standard=standard,
+                            subject=subject,
+                            exam_year=exam_year,
+                            gemini_visuals=gemini_visuals,
+                            is_scanned=True,
+                        )
+                else:
+                    questions, mode = _structure_text_with_llm(
+                        raw_text,
+                        board=board,
+                        standard=standard,
+                        subject=subject,
+                        medium=medium,
+                        exam_year=exam_year,
+                    )
+                    visual_assets, drive_configured = extract_and_upload_visuals(
+                        pdf_path=tmp_path,
+                        board=board,
+                        standard=standard,
+                        subject=subject,
+                        exam_year=exam_year,
+                        gemini_visuals=None,
+                        is_scanned=False,
+                    )
+            elif ext == ".docx":
+                raw_text, meta = _extract_text_from_docx_path(tmp_path)
+                questions, mode = _structure_text_with_llm(
+                    raw_text,
+                    board=board,
+                    standard=standard,
+                    subject=subject,
+                    medium=medium,
+                    exam_year=exam_year,
+                )
+            else:
+                raw_text = file_bytes.decode("utf-8", errors="replace")
+                meta = {
+                    "page_count": 1,
+                    "total_words": len(raw_text.split()),
+                    "is_scanned": False,
+                    "ocr_used": False,
+                    "file_type": "txt",
+                }
+                questions, mode = _structure_text_with_llm(
+                    raw_text,
+                    board=board,
+                    standard=standard,
+                    subject=subject,
+                    medium=medium,
+                    exam_year=exam_year,
+                )
     finally:
         # Guarantee zero persistent binary storage on disk
         if tmp_path and os.path.exists(tmp_path):
@@ -404,22 +676,23 @@ def extract_past_paper_from_bytes(
                 os.remove(tmp_path)
             except OSError:
                 pass
+        gc.collect()
 
-    normalized_for_hash = re.sub(r"\s+", " ", raw_text or "").strip().lower()
-    content_hash = hashlib.sha256(normalized_for_hash.encode("utf-8")).hexdigest() if normalized_for_hash else ""
+    link_visuals_to_questions(questions, visual_assets)
 
-    questions, mode = _structure_text_with_llm(
-        raw_text,
-        board=board,
-        standard=standard,
-        subject=subject,
-        medium=medium,
-        exam_year=exam_year,
-    )
+    if not meta.get("is_scanned") and raw_text.strip():
+        normalized_for_hash = re.sub(r"\s+", " ", raw_text).strip().lower()
+        content_hash = hashlib.sha256(normalized_for_hash.encode("utf-8")).hexdigest()
+    else:
+        content_hash = hashlib.sha256(file_bytes).hexdigest() if file_bytes else ""
 
     total_marks = round(sum(float(q.get("marks") or 0.0) for q in questions), 2)
     meta["extractor_mode"] = mode
     meta["original_filename"] = os.path.basename(filename or "paper")
+    meta["visual_count"] = len(visual_assets)
+    meta["visual_drive_configured"] = drive_configured
+    if visual_assets:
+        meta["visual_assets"] = visual_assets
 
     return {
         "questions": questions,

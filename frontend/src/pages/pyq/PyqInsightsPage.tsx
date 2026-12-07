@@ -9,6 +9,7 @@ import {
   RefreshCw,
   AlertCircle,
   Lock,
+  Eye,
 } from 'lucide-react';
 import { useBreakpoint } from '../../hooks/useBreakpoint';
 import { PyqInsightsPageTablet } from '../tablet/pyq/PyqInsightsPageTablet';
@@ -17,6 +18,7 @@ import { usePyqWorkspace } from './usePyqWorkspace';
 import { PyqReportViewer } from './components/PyqReportViewer';
 import { PyqBatchUploadModal } from './components/PyqBatchUploadModal';
 import { PyqAnalyzeModal } from './components/PyqAnalyzeModal';
+import { PyqPaperDetailModal } from './components/PyqPaperDetailModal';
 import { SkeletonPage } from '../../components/ui/skeleton';
 
 const PyqInsightsPageDesktop: React.FC = () => {
@@ -24,6 +26,7 @@ const PyqInsightsPageDesktop: React.FC = () => {
   const [sidebarTab, setSidebarTab] = useState<'reports' | 'stock'>('reports');
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [isAnalyzeOpen, setIsAnalyzeOpen] = useState(false);
+  const [previewPaperId, setPreviewPaperId] = useState<number | null>(null);
 
   if (ws.isLoading) {
     return <SkeletonPage />;
@@ -228,35 +231,64 @@ const PyqInsightsPageDesktop: React.FC = () => {
                     No past papers found in stock for current filters.
                   </div>
                 ) : (
-                  ws.filteredPapers.map((p) => (
-                    <div
-                      key={p.id}
-                      className="p-2.5 rounded-card border border-border bg-bg/60 flex items-start justify-between gap-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 font-mono text-[10px] text-ink/60">
-                          <Database className="w-3 h-3 text-forest" />
-                          <span>{p.is_global ? 'Global Stock' : 'School Stock'}</span>
-                          <span>•</span>
-                          <span className="font-bold text-ink">{p.exam_year}</span>
+                  ws.filteredPapers.map((p) => {
+                    const visualCount = Number(p.extraction_metadata?.visual_count) || 0;
+                    return (
+                      <div
+                        key={p.id}
+                        onClick={() => setPreviewPaperId(p.id)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setPreviewPaperId(p.id);
+                          }
+                        }}
+                        className="p-2.5 rounded-card border border-border bg-bg/60 hover:border-forest/45 flex items-start justify-between gap-2 text-xs cursor-pointer transition-colors"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 font-mono text-[10px] text-ink/60">
+                            <Database className="w-3 h-3 text-forest" />
+                            <span>{p.is_global ? 'Global Stock' : 'School Stock'}</span>
+                            <span>•</span>
+                            <span className="font-bold text-ink">{p.exam_year}</span>
+                          </div>
+                          <p className="font-heading font-bold text-ink truncate mt-0.5">{p.title}</p>
+                          <p className="text-[10px] font-mono text-ink/55">
+                            {p.question_count} Qs • {p.total_marks}M • {p.medium}
+                            {visualCount > 0 ? ` • ${visualCount} Visuals` : ''}
+                          </p>
                         </div>
-                        <p className="font-heading font-bold text-ink truncate mt-0.5">{p.title}</p>
-                        <p className="text-[10px] font-mono text-ink/55">
-                          {p.question_count} Qs • {p.total_marks}M • {p.medium}
-                        </p>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPreviewPaperId(p.id);
+                            }}
+                            className="p-1 text-ink/40 hover:text-forest cursor-pointer"
+                            title="Inspect extracted questions & visuals"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                          {ws.canManage && (!p.is_global || ws.isSuperAdmin) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                ws.deletePaper(p.id);
+                              }}
+                              className="p-1 text-ink/40 hover:text-ember cursor-pointer"
+                              title="Delete paper JSON"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      {ws.canManage && (!p.is_global || ws.isSuperAdmin) && (
-                        <button
-                          type="button"
-                          onClick={() => ws.deletePaper(p.id)}
-                          className="p-1 text-ink/40 hover:text-ember cursor-pointer shrink-0"
-                          title="Delete paper JSON"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -334,6 +366,11 @@ const PyqInsightsPageDesktop: React.FC = () => {
           ws.loadWorkspace();
           ws.selectReport(rep.id);
         }}
+      />
+
+      <PyqPaperDetailModal
+        paperId={previewPaperId}
+        onClose={() => setPreviewPaperId(null)}
       />
     </div>
   );

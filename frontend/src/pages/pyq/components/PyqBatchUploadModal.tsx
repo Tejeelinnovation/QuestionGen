@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { UploadCloud, X, FileText, Trash2, AlertCircle, CheckCircle2, Loader2, Database } from 'lucide-react';
+import { UploadCloud, X, FileText, Trash2, AlertCircle, CheckCircle2, Loader2, Database, Layers } from 'lucide-react';
 import { pyqApi, type BatchUploadResult } from '../../../api/pyq';
 import { useToast } from '../../../context/ToastContext';
 import { PyqMetadataFields } from './PyqMetadataFields';
@@ -42,6 +42,7 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
   const [subject, setSubject] = useState('');
   const [medium, setMedium] = useState('English');
   const [isGlobal, setIsGlobal] = useState<boolean>(isSuperAdmin);
+  const [combineImages, setCombineImages] = useState<boolean>(true);
   const [items, setItems] = useState<QueuedFileItem[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -79,9 +80,11 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
       return;
     }
     if (items.length === 0) {
-      setErrorMsg('Please select 1 to 10 past-year PDF, DOCX, or TXT papers.');
+      setErrorMsg('Please select 1 to 10 past-year PDF, DOCX, TXT, or photo files.');
       return;
     }
+
+    const imageCount = items.filter((it) => /\.(jpe?g|png|webp)$/i.test(it.file.name)).length;
 
     setIsSubmitting(true);
     try {
@@ -91,6 +94,7 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
       fd.append('subject', subject.trim());
       fd.append('medium', medium.trim() || 'English');
       fd.append('is_global', String(isGlobal && isSuperAdmin));
+      fd.append('combine_images', String(imageCount >= 2 && combineImages));
       fd.append('years', JSON.stringify(items.map((it) => it.year)));
       items.forEach((it) => fd.append('files', it.file));
 
@@ -127,7 +131,7 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
                 Batch Upload Past Year Papers
               </h3>
               <p className="text-[11px] text-ink/60">
-                Zero Binary Storage: only extracted question JSON is saved to DB.
+                Question JSON saved to DB; diagrams &amp; tables streamed to Google Drive.
               </p>
             </div>
           </div>
@@ -153,7 +157,12 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
               <div className="flex items-center gap-1.5 font-heading font-bold text-forest">
                 <CheckCircle2 className="w-4 h-4" />
                 <span>
-                  Extracted: {result.created_count} • Duplicates Skipped: {result.skipped_duplicates.length} • Errors: {result.errors.length}
+                  Extracted: {result.created_count} • Visuals Saved:{' '}
+                  {(result.papers || []).reduce(
+                    (acc, p) => acc + (Number(p.extraction_metadata?.visual_count) || 0),
+                    0
+                  )}{' '}
+                  • Duplicates Skipped: {result.skipped_duplicates.length} • Errors: {result.errors.length}
                 </span>
               </div>
               {result.errors.map((er, i) => (
@@ -206,19 +215,41 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
           <label className="block border-2 border-dashed border-border hover:border-forest/60 rounded-card p-5 text-center cursor-pointer bg-bg/60 transition-colors">
             <UploadCloud className="w-6 h-6 text-forest mx-auto mb-1.5" />
             <span className="block font-heading font-bold text-xs text-ink">
-              Select up to 10 Past Paper PDFs / DOCX / TXT
+              Select up to 10 Past Papers (PDF / DOCX / TXT / Photos)
             </span>
             <span className="block text-[11px] text-ink/55 mt-0.5">
-              Years are auto-detected from filenames (e.g. 2019_Science.pdf) and editable below.
+              Supports digital PDFs, scanned PDFs, &amp; mobile photos (.jpg, .png, .webp). Years auto-detect from filenames.
             </span>
             <input
               type="file"
               multiple
-              accept=".pdf,.docx,.txt"
+              accept=".pdf,.docx,.txt,.jpg,.jpeg,.png,.webp"
               onChange={handleFileChange}
               className="hidden"
             />
           </label>
+
+          {items.filter((it) => /\.(jpe?g|png|webp)$/i.test(it.file.name)).length >= 2 && (
+            <label className="flex items-center justify-between gap-3 p-3 rounded-card border border-forest/30 bg-forest/5 cursor-pointer">
+              <div className="flex items-center gap-2">
+                <Layers className="w-4 h-4 text-forest shrink-0" />
+                <div>
+                  <span className="block text-xs font-heading font-bold text-ink">
+                    Combine photos into 1 multi-page paper
+                  </span>
+                  <span className="block text-[10px] text-ink/60">
+                    Recommended when uploading multiple page photos of the same exam paper.
+                  </span>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={combineImages}
+                onChange={(e) => setCombineImages(e.target.checked)}
+                className="accent-forest w-4 h-4 shrink-0"
+              />
+            </label>
+          )}
 
           {items.length > 0 && (
             <div className="space-y-2 max-h-48 overflow-y-auto pr-1">

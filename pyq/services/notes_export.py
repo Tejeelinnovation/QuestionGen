@@ -11,6 +11,7 @@ import io
 from typing import Any, Dict, List
 
 import docx
+import requests
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import parse_xml
@@ -157,6 +158,40 @@ def build_pyq_notes_docx(report: PyqAnalysisReport) -> bytes:
         _add_bullet_group("Must-Know Formulas & Equations:", list(note.get("must_know_formulas") or []))
         _add_bullet_group("Repeated Question Patterns:", list(note.get("common_question_patterns") or []))
         _add_bullet_group("Exam Tips:", list(note.get("exam_tips") or []))
+
+        visual_aids = list(note.get("visual_aids") or [])
+        if visual_aids:
+            vh = doc.add_paragraph()
+            vh.paragraph_format.space_before = Pt(3)
+            vh.paragraph_format.space_after = Pt(2)
+            vh.paragraph_format.keep_with_next = True
+            vr = vh.add_run("Key Diagrams & Reference Visuals:")
+            vr.bold = True
+            vr.font.size = Pt(9.5)
+            vr.font.color.rgb = RGBColor(0x1F, 0x4D, 0x3A)
+            for va in visual_aids[:2]:
+                v_url = str(va.get("url") or "").strip()
+                v_cap = str(va.get("caption") or "Reference diagram").strip()
+                if not v_url:
+                    continue
+                embedded = False
+                try:
+                    resp = requests.get(v_url, timeout=8)
+                    if resp.status_code == 200 and len(resp.content) > 500:
+                        img_p = doc.add_paragraph()
+                        img_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                        img_p.paragraph_format.space_after = Pt(2)
+                        img_p.add_run().add_picture(io.BytesIO(resp.content), width=Inches(3.6))
+                        embedded = True
+                except Exception:
+                    pass
+                cap_p = doc.add_paragraph()
+                cap_p.alignment = WD_ALIGN_PARAGRAPH.CENTER if embedded else WD_ALIGN_PARAGRAPH.LEFT
+                cap_p.paragraph_format.space_after = Pt(4)
+                cap_run = cap_p.add_run(f"Figure: {v_cap}" if embedded else f"Figure: {v_cap} ({v_url})")
+                cap_run.italic = True
+                cap_run.font.size = Pt(8.5)
+                cap_run.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
 
     buf = io.BytesIO()
     doc.save(buf)

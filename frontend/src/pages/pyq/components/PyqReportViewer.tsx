@@ -4,14 +4,17 @@ import {
   CheckCircle2,
   Download,
   Edit2,
+  ExternalLink,
   Eye,
   EyeOff,
   Flame,
+  Image as ImageIcon,
   Layers,
   Printer,
   Repeat,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { PyqAnalysisReport, PyqSummaryNote } from '../../../api/pyq';
 import { MathText } from '../../../components/ui/MathText';
@@ -51,6 +54,7 @@ export const PyqReportViewer: React.FC<PyqReportViewerProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<ViewerTab>('notes');
   const [editingNoteIdx, setEditingNoteIdx] = useState<number | null>(null);
+  const [zoomedAid, setZoomedAid] = useState<{ url: string; caption: string } | null>(null);
 
   const notes = report.summary_notes_json || [];
   const topicStats = report.topic_stats_json || [];
@@ -320,6 +324,44 @@ export const PyqReportViewer: React.FC<PyqReportViewerProps> = ({
                     </div>
                   )}
                 </div>
+
+                {note.visual_aids && note.visual_aids.length > 0 && (
+                  <div className="p-3 rounded-card bg-bg border border-border/80 space-y-2">
+                    <h4 className="font-heading font-bold text-[11px] uppercase tracking-wider text-ink/75 flex items-center gap-1.5">
+                      <ImageIcon className="w-3.5 h-3.5 text-forest" />
+                      Key Diagrams &amp; Reference Tables
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {note.visual_aids.map((aid, aIdx) => (
+                        <button
+                          key={`${aid.url}-${aIdx}`}
+                          type="button"
+                          onClick={() => setZoomedAid({ url: aid.url, caption: aid.caption || note.topic_name })}
+                          className="group text-left rounded-lg border border-border bg-surface overflow-hidden hover:border-forest/50 transition-colors cursor-pointer"
+                        >
+                          <div className="aspect-[16/10] bg-surface-muted/40 flex items-center justify-center overflow-hidden p-1.5">
+                            <img
+                              src={aid.url}
+                              alt={aid.caption || note.topic_name}
+                              loading="lazy"
+                              className="max-h-full max-w-full object-contain group-hover:scale-[1.02] transition-transform"
+                            />
+                          </div>
+                          <div className="px-2.5 py-1.5 border-t border-border/60 flex items-center justify-between gap-2 text-[11px]">
+                            <span className="truncate font-medium text-ink/85">
+                              {aid.caption || `${aid.type} visual`}
+                            </span>
+                            {aid.exam_year && (
+                              <span className="shrink-0 font-mono text-[10px] text-forest font-bold">
+                                {aid.exam_year}
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </article>
             ))
           )}
@@ -397,6 +439,31 @@ export const PyqReportViewer: React.FC<PyqReportViewerProps> = ({
                       <div className="text-ink/90">
                         <MathText text={occ.question_text} />
                       </div>
+                      {occ.visual_urls && occ.visual_urls.length > 0 && (
+                        <div className="flex flex-wrap gap-2 pt-1.5">
+                          {occ.visual_urls.map((vUrl, vIdx) => (
+                            <button
+                              key={`${vUrl}-${vIdx}`}
+                              type="button"
+                              onClick={() =>
+                                setZoomedAid({
+                                  url: vUrl,
+                                  caption: `${cl.concept_title} (${occ.exam_year})`,
+                                })
+                              }
+                              className="w-24 h-16 rounded border border-border bg-surface p-0.5 overflow-hidden hover:border-forest cursor-pointer"
+                              title="Click to zoom diagram"
+                            >
+                              <img
+                                src={vUrl}
+                                alt={`${cl.concept_title} diagram`}
+                                loading="lazy"
+                                className="w-full h-full object-contain"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -416,6 +483,48 @@ export const PyqReportViewer: React.FC<PyqReportViewerProps> = ({
           }
         }}
       />
+
+      {zoomedAid && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/75 backdrop-blur-xs"
+          onClick={() => setZoomedAid(null)}
+        >
+          <div
+            className="bg-surface border border-border rounded-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-float"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-3">
+              <p className="text-xs font-heading font-bold text-ink truncate">
+                {zoomedAid.caption}
+              </p>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={zoomedAid.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-pill border border-border text-[11px] font-semibold text-ink hover:bg-surface-muted"
+                >
+                  <ExternalLink className="w-3 h-3" /> Open Drive Image
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setZoomedAid(null)}
+                  className="p-1 rounded-lg text-ink/50 hover:text-ink hover:bg-surface-muted cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 overflow-auto flex items-center justify-center bg-bg">
+              <img
+                src={zoomedAid.url}
+                alt={zoomedAid.caption}
+                className="max-h-[75vh] w-auto object-contain rounded"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

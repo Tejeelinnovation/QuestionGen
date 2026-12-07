@@ -15,6 +15,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from content_ingestion.storage.drive_client import GoogleDriveClient
 from core.audit import log_action
 from papers.models import PaperVersion, VersionStatus
 from users.models import CapabilityName
@@ -31,6 +32,7 @@ from .services import (
     extract_past_paper_from_bytes,
     extract_past_paper_from_paper_version,
 )
+from .services.pdf_extractor import IMAGE_EXTENSIONS, merge_image_bytes_to_pdf
 
 
 def _is_super_admin(user) -> bool:
@@ -145,6 +147,18 @@ class PastPaperDetailView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
         title = doc.title
+        # Best-effort cleanup of cropped diagrams/tables on Google Drive
+        visual_assets = (doc.extraction_metadata or {}).get("visual_assets") or []
+        if isinstance(visual_assets, list) and visual_assets:
+            try:
+                drive_client = GoogleDriveClient()
+                if drive_client.is_configured():
+                    for asset in visual_assets:
+                        fid = (asset or {}).get("drive_file_id")
+                        if fid:
+                            drive_client.delete_file(str(fid))
+            except Exception:
+                pass
         log_action(request.user, "pyq.paper_deleted", doc, metadata={"paper_id": pk, "title": title})
         doc.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
@@ -171,7 +185,7 @@ class PastPaperBatchUploadView(APIView):
             uploaded_files = [request.FILES["file"]]
         if not uploaded_files:
             return Response(
-                {"detail": "Please attach at least one PDF, DOCX, or TXT question paper."},
+                {"detail": "Please attach at least one PDF, DOCX, TXT, or JPG/PNG/WEBP image question paper."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if len(uploaded_files) > 10:
@@ -218,6 +232,44 @@ class PastPaperBatchUploadView(APIView):
         created_docs: List[PastPaperDocument] = []
         skipped_duplicates: List[str] = []
         errors: List[dict] = []
+
+        # Optionally merge multiple uploaded mobile camera photos into 1 multi-page PDF paper
+        combine_images = str(request.data.get("combine_images") or "").lower() in {"1", "true", "yes"}
+        if combine_images and len(uploaded_files) > 1:
+            all_imgs = all(
+                os.path.splitext(f.name or "")[1].lower() in IMAGE_EXTENSIONS
+                for f in uploaded_files
+            )
+            if all_imgs:
+                total_sz = sum(f.size or 0 for f in uploaded_files)
+                if total_sz > 25 * 1024 * 1024:
+                    return Response(
+                        {"detail": "Combined photo batch exceeds 25 MB limit."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                try:
+                    img_items = [(f.name or f"page_{i+1}.jpg", f.read()) for i, f in enumerate(uploaded_files)]
+                    merged_bytes = merge_image_bytes_to_pdf(img_items)
+                    from django.core.files.uploadedfile import SimpleUploadedFile
+
+                    first_yr = (
+                        parsed_years[0]
+                        if parsed_years
+                        else _infer_year_from_filename(uploaded_files[0].name or "", fallback_year=default_year)
+                    )
+                    parsed_years = [first_yr]
+                    uploaded_files = [
+                        SimpleUploadedFile(
+                            f"{subject.replace(' ', '_')}_{first_yr}_photos.pdf",
+                            merged_bytes,
+                            content_type="application/pdf",
+                        )
+                    ]
+                except Exception as merge_exc:
+                    return Response(
+                        {"detail": f"Could not combine uploaded photos: {merge_exc}"},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
 
         for idx, f_obj in enumerate(uploaded_files):
             fname = f_obj.name or f"paper_{idx + 1}.pdf"
