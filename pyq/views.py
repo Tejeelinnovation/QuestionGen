@@ -32,7 +32,47 @@ from .services import (
     extract_past_paper_from_bytes,
     extract_past_paper_from_paper_version,
 )
-from .services.pdf_extractor import IMAGE_EXTENSIONS, merge_image_bytes_to_pdf
+from .services.pdf_extractor import IMAGE_EXTENSIONS, PyqExtractionError, merge_image_bytes_to_pdf
+
+
+def _friendly_upload_error(exc: Exception) -> tuple[str, bool]:
+    """Translate backend exceptions into calm, plain-English UI messages + fail-fast flag."""
+    if isinstance(exc, PyqExtractionError):
+        return exc.user_message, exc.fatal_batch
+
+    raw = str(exc or "").strip()
+    low = raw.lower()
+    if any(tok in low for tok in ("429", "rate limit", "quota", "too many requests")):
+        return (
+            "Our AI reader reached its request limit for the moment. Please wait 1–2 minutes and try again.",
+            True,
+        )
+    if any(tok in low for tok in ("503", "502", "504", "500", "unavailable", "overload", "timeout", "timed out")):
+        return (
+            "Our AI document reader is temporarily busy right now. Processing stopped to avoid long waiting—please try again in a minute.",
+            True,
+        )
+    if "gemini_api_key" in low or "api key" in low:
+        return (
+            "Automatic document reading is not active right now. Please ask your administrator to check the AI setup.",
+            True,
+        )
+    if any(tok in low for tok in ("password", "encrypted")):
+        return (
+            "This file is password-protected. Please unlock it first and upload it again.",
+            False,
+        )
+    if any(tok in low for tok in ("cannot open", "damaged", "corrupt", "badzipfile", "eof")):
+        return (
+            "This file appears damaged or unreadable. Please check the file and try uploading again.",
+            False,
+        )
+    if isinstance(exc, ValueError):
+        return raw, False
+    return (
+        "This file could not be processed cleanly. Please check that it is a clear PDF, Word document, or photo.",
+        False,
+    )
 
 
 def _is_super_admin(user) -> bool:
@@ -232,6 +272,9 @@ class PastPaperBatchUploadView(APIView):
         created_docs: List[PastPaperDocument] = []
         skipped_duplicates: List[str] = []
         errors: List[dict] = []
+        skipped_remaining: List[str] = []
+        halt_reason: str = ""
+        aborted_early = False
 
         # Optionally merge multiple uploaded mobile camera photos into 1 multi-page PDF paper
         combine_images = str(request.data.get("combine_images") or "").lower() in {"1", "true", "yes"}
@@ -244,7 +287,7 @@ class PastPaperBatchUploadView(APIView):
                 total_sz = sum(f.size or 0 for f in uploaded_files)
                 if total_sz > 25 * 1024 * 1024:
                     return Response(
-                        {"detail": "Combined photo batch exceeds 25 MB limit."},
+                        {"detail": "The selected photos together exceed the 25 MB upload limit. Please upload fewer photos at once."},
                         status=status.HTTP_400_BAD_REQUEST,
                     )
                 try:
@@ -265,16 +308,16 @@ class PastPaperBatchUploadView(APIView):
                             content_type="application/pdf",
                         )
                     ]
-                except Exception as merge_exc:
+                except Exception:
                     return Response(
-                        {"detail": f"Could not combine uploaded photos: {merge_exc}"},
+                        {"detail": "We could not combine those photos into one paper. Please check that all files are valid JPG, PNG, or WEBP images."},
                         status=status.HTTP_400_BAD_REQUEST,
                     )
 
         for idx, f_obj in enumerate(uploaded_files):
             fname = f_obj.name or f"paper_{idx + 1}.pdf"
             if f_obj.size and f_obj.size > 25 * 1024 * 1024:
-                errors.append({"filename": fname, "error": "File exceeds 25 MB limit."})
+                errors.append({"filename": fname, "error": "This file is larger than 25 MB. Please compress or split it into smaller files."})
                 continue
 
             exam_year = (
@@ -295,7 +338,16 @@ class PastPaperBatchUploadView(APIView):
                     exam_year=exam_year,
                 )
             except Exception as exc:
-                errors.append({"filename": fname, "error": str(exc)})
+                friendly_msg, is_fatal = _friendly_upload_error(exc)
+                errors.append({"filename": fname, "error": friendly_msg})
+                if is_fatal:
+                    aborted_early = True
+                    halt_reason = friendly_msg
+                    skipped_remaining = [
+                        (rem.name or f"paper_{r_idx + 1}.pdf")
+                        for r_idx, rem in enumerate(uploaded_files[idx + 1 :], start=idx + 1)
+                    ]
+                    break
                 continue
 
             c_hash = extracted.get("content_hash") or ""
@@ -346,11 +398,29 @@ class PastPaperBatchUploadView(APIView):
                 },
             )
 
+        if aborted_early and not created_docs:
+            return Response(
+                {
+                    "detail": halt_reason,
+                    "created_count": 0,
+                    "skipped_duplicates": skipped_duplicates,
+                    "errors": errors,
+                    "aborted_early": True,
+                    "halt_reason": halt_reason,
+                    "skipped_remaining": skipped_remaining,
+                    "papers": [],
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
         return Response(
             {
                 "created_count": len(created_docs),
                 "skipped_duplicates": skipped_duplicates,
                 "errors": errors,
+                "aborted_early": aborted_early,
+                "halt_reason": halt_reason,
+                "skipped_remaining": skipped_remaining,
                 "papers": PastPaperDocumentListSerializer(created_docs, many=True).data,
             },
             status=status.HTTP_201_CREATED if created_docs else status.HTTP_200_OK,
@@ -503,15 +573,22 @@ class PyqReportAnalyzeView(APIView):
         )
         target_school = None if is_global_report else request.user.school
 
-        analysis = analyze_past_papers(
-            papers,
-            board=board,
-            standard=standard,
-            subject=subject,
-            medium=medium,
-            school_id=target_school.id if target_school else None,
-            enrich_with_textbook=enrich_textbook,
-        )
+        try:
+            analysis = analyze_past_papers(
+                papers,
+                board=board,
+                standard=standard,
+                subject=subject,
+                medium=medium,
+                school_id=target_school.id if target_school else None,
+                enrich_with_textbook=enrich_textbook,
+            )
+        except Exception as exc:
+            friendly_msg, _ = _friendly_upload_error(exc)
+            return Response(
+                {"detail": friendly_msg},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
 
         req_status = str(request.data.get("status") or PyqReportStatus.PUBLISHED).upper()
         if req_status not in {PyqReportStatus.DRAFT, PyqReportStatus.PUBLISHED}:

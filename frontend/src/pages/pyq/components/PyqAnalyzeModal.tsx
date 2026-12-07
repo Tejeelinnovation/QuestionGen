@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Sparkles, X, Loader2, AlertCircle, BookOpen, Database } from 'lucide-react';
-import { pyqApi, type PyqAnalysisReport } from '../../../api/pyq';
+import { formatFriendlyApiError, pyqApi, type PyqAnalysisReport } from '../../../api/pyq';
 import { useToast } from '../../../context/ToastContext';
 import { PyqMetadataFields } from './PyqMetadataFields';
 import { parseStandardValue } from '../../../constants/educationData';
@@ -82,7 +82,10 @@ const PyqAnalyzeModalContent: React.FC<PyqAnalyzeModalProps> = ({
       onAnalyzed(report);
       onClose();
     } catch (err: any) {
-      const msg = err.response?.data?.detail || 'Failed to analyze past papers.';
+      const msg = formatFriendlyApiError(
+        err,
+        'We could not complete the analysis right now. Please try again in a moment.'
+      );
       setErrorMsg(msg);
       toast.error(msg);
     } finally {

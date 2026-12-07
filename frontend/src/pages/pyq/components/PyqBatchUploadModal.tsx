@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
-import { UploadCloud, X, FileText, Trash2, AlertCircle, CheckCircle2, Loader2, Database, Layers } from 'lucide-react';
-import { pyqApi, type BatchUploadResult } from '../../../api/pyq';
+import React, { useRef, useState } from 'react';
+import { UploadCloud, X, FileText, Trash2, AlertCircle, CheckCircle2, Loader2, Database, Layers, Square } from 'lucide-react';
+import { formatFriendlyApiError, pyqApi, type BatchUploadResult, type PastPaperDocument } from '../../../api/pyq';
 import { useToast } from '../../../context/ToastContext';
 import { PyqMetadataFields } from './PyqMetadataFields';
 import { parseStandardValue } from '../../../constants/educationData';
@@ -45,27 +45,43 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
   const [combineImages, setCombineImages] = useState<boolean>(true);
   const [items, setItems] = useState<QueuedFileItem[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [progressLabel, setProgressLabel] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [result, setResult] = useState<BatchUploadResult | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   if (!isOpen) return null;
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selected = Array.from(e.target.files || []);
     if (!selected.length) return;
-    const next = selected.slice(0, 10).map((f) => ({
-      file: f,
-      year: inferYearFromName(f.name),
-    }));
-    setItems((prev) => [...prev, ...next].slice(0, 10));
+    const oversized = selected.filter((f) => f.size > 25 * 1024 * 1024);
+    const valid = selected.filter((f) => f.size <= 25 * 1024 * 1024);
+
+    if (valid.length > 0) {
+      const next = valid.slice(0, 10).map((f) => ({
+        file: f,
+        year: inferYearFromName(f.name),
+      }));
+      setItems((prev) => [...prev, ...next].slice(0, 10));
+    }
     setResult(null);
-    setErrorMsg(null);
+    setErrorMsg(
+      oversized.length > 0
+        ? `${oversized.map((f) => f.name).join(', ')} exceeds the 25 MB size limit. Please compress or split before uploading.`
+        : null
+    );
     e.target.value = '';
+  };
+
+  const handleStopUpload = () => {
+    abortControllerRef.current?.abort();
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setResult(null);
     if (!board.trim()) {
       setErrorMsg('Please select or enter the education board.');
       return;
@@ -85,36 +101,102 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
     }
 
     const imageCount = items.filter((it) => /\.(jpe?g|png|webp)$/i.test(it.file.name)).length;
+    const shouldCombinePhotos = imageCount >= 2 && combineImages;
 
-    setIsSubmitting(true);
-    try {
+    const buildFormData = (batchItems: QueuedFileItem[], combineFlag: boolean) => {
       const fd = new FormData();
       fd.append('board', board.trim() || 'CBSE');
       fd.append('standard', String(parsedStandard));
       fd.append('subject', subject.trim());
       fd.append('medium', medium.trim() || 'English');
       fd.append('is_global', String(isGlobal && isSuperAdmin));
-      fd.append('combine_images', String(imageCount >= 2 && combineImages));
-      fd.append('years', JSON.stringify(items.map((it) => it.year)));
-      items.forEach((it) => fd.append('files', it.file));
+      fd.append('combine_images', String(combineFlag));
+      fd.append('years', JSON.stringify(batchItems.map((it) => it.year)));
+      batchItems.forEach((it) => fd.append('files', it.file));
+      return fd;
+    };
 
-      const res = await pyqApi.uploadBatch(fd);
-      setResult(res);
-      if (res.created_count > 0) {
-        toast.success(`Extracted ${res.created_count} past paper(s) into JSON stock.`);
-        onUploaded();
-      } else if (res.skipped_duplicates.length > 0) {
-        toast.info('Uploaded papers were already present in stock (duplicates skipped).');
-      }
-      if (res.errors.length === 0 && res.created_count > 0) {
-        setItems([]);
+    setIsSubmitting(true);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    let totalCreated = 0;
+    const allSkippedDupes: string[] = [];
+    const allErrors: { filename: string; error: string }[] = [];
+    const allPapers: PastPaperDocument[] = [];
+    const finishedIndices = new Set<number>();
+
+    const batches: { indices: number[]; batchItems: QueuedFileItem[]; combineFlag: boolean }[] = shouldCombinePhotos
+      ? [{ indices: items.map((_, i) => i), batchItems: items, combineFlag: true }]
+      : items.map((it, idx) => ({ indices: [idx], batchItems: [it], combineFlag: false }));
+
+    try {
+      for (let bIdx = 0; bIdx < batches.length; bIdx++) {
+        const batch = batches[bIdx];
+        const currentLabel = batch.combineFlag
+          ? `Combining ${batch.batchItems.length} photos into 1 paper...`
+          : `Processing file ${bIdx + 1} of ${batches.length}: ${batch.batchItems[0].file.name}`;
+        setProgressLabel(currentLabel);
+
+        const res = await pyqApi.uploadBatch(
+          buildFormData(batch.batchItems, batch.combineFlag),
+          controller.signal
+        );
+
+        totalCreated += res.created_count || 0;
+        allSkippedDupes.push(...(res.skipped_duplicates || []));
+        allPapers.push(...(res.papers || []));
+
+        if (res.errors && res.errors.length > 0) {
+          allErrors.push(...res.errors);
+          setErrorMsg(
+            res.halt_reason ||
+              `${res.errors[0].filename}: ${res.errors[0].error}`
+          );
+          break;
+        }
+
+        batch.indices.forEach((i) => finishedIndices.add(i));
+        if (res.aborted_early) {
+          setErrorMsg(res.halt_reason || 'Processing stopped early due to a service error.');
+          break;
+        }
       }
     } catch (err: any) {
-      const msg = err.response?.data?.detail || 'Failed to extract past papers.';
-      setErrorMsg(msg);
-      toast.error(msg);
+      const friendly = formatFriendlyApiError(
+        err,
+        'We could not process the remaining paper(s). Please try again in a moment.'
+      );
+      const serverErrors = err?.response?.data?.errors;
+      if (Array.isArray(serverErrors) && serverErrors.length > 0) {
+        allErrors.push(...serverErrors);
+      }
+      setErrorMsg(friendly);
+      toast.error(friendly);
     } finally {
+      abortControllerRef.current = null;
+      setProgressLabel(null);
       setIsSubmitting(false);
+
+      const summary: BatchUploadResult = {
+        created_count: totalCreated,
+        skipped_duplicates: allSkippedDupes,
+        errors: allErrors,
+        papers: allPapers,
+      };
+      if (totalCreated > 0 || allSkippedDupes.length > 0 || allErrors.length > 0) {
+        setResult(summary);
+      }
+
+      if (finishedIndices.size > 0) {
+        setItems((prev) => prev.filter((_, idx) => !finishedIndices.has(idx)));
+      }
+      if (totalCreated > 0) {
+        toast.success(`Saved ${totalCreated} past paper(s) into stock.`);
+        onUploaded();
+      } else if (allSkippedDupes.length > 0 && allErrors.length === 0) {
+        toast.info('Uploaded papers were already present in stock (duplicates skipped).');
+      }
     }
   };
 
@@ -145,10 +227,35 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+          {progressLabel && (
+            <div className="p-3 rounded-card bg-forest/10 border border-forest/25 text-forest text-xs flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+                <span className="font-medium truncate">{progressLabel}</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleStopUpload}
+                className="px-2.5 py-1 rounded-pill border border-ember/40 bg-surface text-ember text-[11px] font-heading font-semibold hover:bg-ember/10 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                <Square className="w-2.5 h-2.5 fill-current" />
+                <span>Stop</span>
+              </button>
+            </div>
+          )}
+
           {errorMsg && (
-            <div className="p-3 rounded-card bg-ember/10 border border-ember/25 text-ember text-xs flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
+            <div className="p-3.5 rounded-card bg-ember/10 border border-ember/30 text-ember text-xs space-y-1">
+              <div className="flex items-center gap-1.5 font-heading font-bold">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>Upload Stopped — Attention Needed</span>
+              </div>
+              <p className="text-ink/85 leading-relaxed">{errorMsg}</p>
+              {items.length > 0 && !isSubmitting && (
+                <p className="text-[11px] text-ink/65">
+                  {items.length} remaining file(s) were kept in the queue so you can retry without re-selecting them.
+                </p>
+              )}
             </div>
           )}
 
@@ -291,14 +398,24 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
           )}
 
           <div className="pt-3 border-t border-border flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={isSubmitting}
-              className="px-4 py-2 text-xs font-heading font-semibold rounded-pill border border-border hover:bg-surface-muted cursor-pointer"
-            >
-              Close
-            </button>
+            {isSubmitting ? (
+              <button
+                type="button"
+                onClick={handleStopUpload}
+                className="px-4 py-2 text-xs font-heading font-semibold rounded-pill border border-ember/40 text-ember hover:bg-ember/10 cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span>Stop Upload</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 text-xs font-heading font-semibold rounded-pill border border-border hover:bg-surface-muted cursor-pointer"
+              >
+                Close
+              </button>
+            )}
             <button
               type="submit"
               disabled={isSubmitting || items.length === 0}
@@ -307,7 +424,7 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
               {isSubmitting ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Extracting JSON...</span>
+                  <span>Processing...</span>
                 </>
               ) : (
                 <span>Extract & Save ({items.length})</span>

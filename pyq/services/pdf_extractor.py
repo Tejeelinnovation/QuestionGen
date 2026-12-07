@@ -42,6 +42,48 @@ logger = logging.getLogger(__name__)
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt"} | IMAGE_EXTENSIONS
 
+
+class PyqExtractionError(RuntimeError):
+    """User-facing extraction error with optional batch halt flag for service outages."""
+
+    def __init__(self, user_message: str, *, fatal_batch: bool = False):
+        super().__init__(user_message)
+        self.user_message = user_message
+        self.fatal_batch = fatal_batch
+
+
+def _map_ai_failure_to_error(
+    status_tag: str,
+    raw_err: Optional[str] = None,
+    source_label: str = "document",
+) -> PyqExtractionError:
+    """Convert raw Gemini error codes into calm, plain-English messages."""
+    err_low = str(raw_err or "").lower()
+    if status_tag == "no_api_key":
+        return PyqExtractionError(
+            "Automatic document reading is not active right now. Please contact your administrator to check the AI setup.",
+            fatal_batch=True,
+        )
+    if status_tag == "rate_limited" or "429" in err_low:
+        return PyqExtractionError(
+            "Our AI reader reached its request limit for the moment. Processing was paused—please wait 1–2 minutes and try again.",
+            fatal_batch=True,
+        )
+    if status_tag == "recitation":
+        return PyqExtractionError(
+            f"Some content in this {source_label} could not be extracted automatically. Please try uploading clearer or fewer pages.",
+            fatal_batch=False,
+        )
+    if "timeout" in err_low or "timed out" in err_low:
+        return PyqExtractionError(
+            f"Reading this {source_label} took too long and timed out. Please try uploading 1–2 smaller files at a time.",
+            fatal_batch=True,
+        )
+    return PyqExtractionError(
+        "Our AI document reader is temporarily busy right now. Processing stopped to avoid long waiting—please try again in a minute.",
+        fatal_batch=True,
+    )
+
 PYQ_EXTRACTION_SYSTEM_PROMPT = """
 You are an expert academic exam paper parser for Indian and international school/college board papers.
 Extract EVERY individual question from the provided question paper text into a clean JSON array.
@@ -117,8 +159,17 @@ def _extract_pdf_text_and_scan_flag(tmp_path: str) -> tuple[str, Dict[str, Any]]
     page_count = 0
 
     with PdfInspectionService._inspection_semaphore:
-        doc = pymupdf.open(tmp_path)
         try:
+            doc = pymupdf.open(tmp_path)
+        except Exception:
+            raise PyqExtractionError(
+                "This file could not be opened. Please check that it is a valid, undamaged PDF."
+            )
+        try:
+            if getattr(doc, "needs_pass", False):
+                raise PyqExtractionError(
+                    "This PDF is password-protected. Please remove the password lock and upload it again."
+                )
             page_count = len(doc)
             max_pages = min(page_count, 40)
             for p_idx in range(max_pages):
@@ -452,15 +503,11 @@ def _extract_scanned_pdf_multimodal(
                     v_copy["page"] = int(v.get("page") or 1) + page_offset
                     visuals.append(v_copy)
 
-    if last_status == "rate_limited" and not questions:
-        raise RuntimeError(
-            "Gemini API rate limit reached (HTTP 429) while reading this scanned PDF. Please retry in a minute."
-        )
-
     if not questions and last_status == "no_api_key":
         return [], [], "no_api_key"
-    if not questions and last_err:
-        logger.warning("Scanned PDF multimodal extraction returned empty: %s", last_err)
+    if not questions and last_status in ("rate_limited", "error", "recitation"):
+        logger.warning("Scanned PDF multimodal extraction failed (%s): %s", last_status, last_err)
+        raise _map_ai_failure_to_error(last_status, last_err, "scanned PDF")
 
     return questions, visuals, "gemini_pdf_multimodal"
 
@@ -499,14 +546,8 @@ def _extract_image_multimodal(
         max_tokens=8192,
         timeout=120,
     )
-    if status_tag == "rate_limited":
-        raise RuntimeError(
-            "Gemini API rate limit reached (HTTP 429) while reading this photo. Please retry in a minute."
-        )
     if status_tag != "ok":
-        if status_tag == "no_api_key":
-            raise RuntimeError("GEMINI_API_KEY is required to extract text from mobile-photo uploads.")
-        raise RuntimeError(f"Could not extract questions from image: {err or status_tag}")
+        raise _map_ai_failure_to_error(status_tag, err, "uploaded photo")
 
     raw_qs, raw_vis = _unpack_multimodal_payload(parsed)
     questions = [
@@ -613,7 +654,10 @@ def extract_past_paper_from_bytes(
                         page_count=int(meta.get("page_count") or 1),
                     )
                     if mode == "no_api_key":
-                        questions, mode = _regex_parse_questions(raw_text, subject=subject), "regex_fallback"
+                        regex_qs = _regex_parse_questions(raw_text, subject=subject)
+                        if not regex_qs:
+                            raise _map_ai_failure_to_error("no_api_key", None, "scanned PDF")
+                        questions, mode = regex_qs, "regex_fallback"
                     elif gemini_visuals:
                         visual_assets, drive_configured = extract_and_upload_visuals(
                             pdf_path=tmp_path,
@@ -677,6 +721,15 @@ def extract_past_paper_from_bytes(
             except OSError:
                 pass
         gc.collect()
+
+    if not questions:
+        if meta.get("is_scanned"):
+            raise PyqExtractionError(
+                "No readable questions were found in this scanned PDF. Please check scan clarity and try again."
+            )
+        raise PyqExtractionError(
+            "No readable exam questions were found in this file. Please ensure it is a valid question paper."
+        )
 
     link_visuals_to_questions(questions, visual_assets)
 

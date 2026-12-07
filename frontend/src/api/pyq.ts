@@ -143,8 +143,45 @@ export interface BatchUploadResult {
   created_count: number;
   skipped_duplicates: string[];
   errors: { filename: string; error: string }[];
+  aborted_early?: boolean;
+  halt_reason?: string;
+  skipped_remaining?: string[];
   papers: PastPaperDocument[];
 }
+
+export const formatFriendlyApiError = (err: any, fallback: string): string => {
+  if (err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError') {
+    return 'Upload was stopped by you. Any papers finished before stopping were saved.';
+  }
+  if (err?.code === 'ECONNABORTED' || /timeout/i.test(String(err?.message || ''))) {
+    return 'The server took too long to respond. Try uploading 1–2 smaller papers at a time or check again in a minute.';
+  }
+  const status = err?.response?.status;
+  const rawDetail = err?.response?.data?.detail;
+  const firstErr = err?.response?.data?.errors?.[0]?.error;
+  const candidate = typeof rawDetail === 'string' && rawDetail.trim()
+    ? rawDetail.trim()
+    : typeof firstErr === 'string' && firstErr.trim()
+      ? firstErr.trim()
+      : '';
+
+  if (candidate && !/<html|traceback|exception|http\s*\d{3}/i.test(candidate)) {
+    return candidate;
+  }
+  if (status === 401 || status === 403) {
+    return 'Your session or permission could not be verified. Please refresh the page or ask your school admin.';
+  }
+  if (status === 429) {
+    return 'Our AI reading service reached its temporary usage limit. Please wait 1–2 minutes and try again.';
+  }
+  if (status === 502 || status === 503 || status === 504) {
+    return 'Our document reading service is temporarily busy right now. Please wait 1–2 minutes and try again.';
+  }
+  if (!err?.response) {
+    return 'Could not reach the server. Please check your internet connection and try again.';
+  }
+  return fallback;
+};
 
 export const pyqApi = {
   getPapers: async (params?: {
@@ -170,9 +207,11 @@ export const pyqApi = {
     return res.data;
   },
 
-  uploadBatch: async (formData: FormData): Promise<BatchUploadResult> => {
+  uploadBatch: async (formData: FormData, signal?: AbortSignal): Promise<BatchUploadResult> => {
     const res = await apiClient.post<BatchUploadResult>('/api/pyq/papers/upload-batch/', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 90000,
+      signal,
     });
     return res.data;
   },
@@ -212,19 +251,25 @@ export const pyqApi = {
     return res.data;
   },
 
-  analyzePapers: async (payload: {
-    board: string;
-    standard: number;
-    subject: string;
-    medium: string;
-    title?: string;
-    paper_ids?: number[];
-    include_global_stock?: boolean;
-    enrich_with_textbook?: boolean;
-    is_global?: boolean;
-    status?: 'DRAFT' | 'PUBLISHED';
-  }): Promise<PyqAnalysisReport> => {
-    const res = await apiClient.post<PyqAnalysisReport>('/api/pyq/reports/analyze/', payload);
+  analyzePapers: async (
+    payload: {
+      board: string;
+      standard: number;
+      subject: string;
+      medium: string;
+      title?: string;
+      paper_ids?: number[];
+      include_global_stock?: boolean;
+      enrich_with_textbook?: boolean;
+      is_global?: boolean;
+      status?: 'DRAFT' | 'PUBLISHED';
+    },
+    signal?: AbortSignal
+  ): Promise<PyqAnalysisReport> => {
+    const res = await apiClient.post<PyqAnalysisReport>('/api/pyq/reports/analyze/', payload, {
+      timeout: 90000,
+      signal,
+    });
     return res.data;
   },
 

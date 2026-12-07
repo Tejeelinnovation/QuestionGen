@@ -276,7 +276,8 @@ class PyqSystemTests(TestCase):
 
         doc = pymupdf.open()
         page = doc.new_page(width=595, height=842)
-        page.insert_text((50, 70), "1. Draw the circuit diagram for Ohm's Law. [3 marks]", fontsize=12)
+        page.insert_text((50, 70), "1. Draw the circuit diagram for Ohm's Law and verify V = IR cleanly. [3 marks]", fontsize=12)
+        page.insert_text((50, 92), "2. Define electric resistance and write its SI unit with clear calculation steps. [2 marks]", fontsize=12)
         shape = page.new_shape()
         shape.draw_rect(pymupdf.Rect(80, 120, 280, 260))
         shape.draw_line(pymupdf.Point(80, 190), pymupdf.Point(280, 190))
@@ -564,3 +565,139 @@ class PyqSystemTests(TestCase):
         paper_data = resp.data["papers"][0]
         self.assertGreaterEqual(paper_data["extraction_metadata"]["visual_count"], 1)
         self.assertGreaterEqual(mock_upload_bytes.call_count, 1)
+
+    @patch("pyq.services.llm_client.get_gemini_config", return_value=("fake_key", "gemini-3.5-flash-lite"))
+    @patch("pyq.services.llm_client.requests.post")
+    def test_llm_client_cascades_across_models_and_switches_back_after_cooldown(
+        self,
+        mock_post,
+        _mock_cfg,
+    ):
+        from pyq.services import llm_client
+
+        llm_client.reset_model_cooldowns()
+        called_models: list[str] = []
+        total_attempts: dict[str, int] = {}
+
+        class _MockResp:
+            def __init__(self, status_code: int, payload: dict):
+                self.status_code = status_code
+                self._payload = payload
+                self.text = str(payload)
+
+            def raise_for_status(self):
+                if self.status_code >= 400:
+                    raise RuntimeError(f"HTTP {self.status_code}")
+
+            def json(self):
+                return self._payload
+
+        def _fake_post(url, json=None, timeout=None):
+            model = url.split("/models/")[1].split(":")[0]
+            called_models.append(model)
+            total_attempts[model] = total_attempts.get(model, 0) + 1
+            # First wave: 3.5-flash-lite -> 503, 3.1-flash-lite -> 429, 3.5-flash -> 200
+            if model == "gemini-3.5-flash-lite" and total_attempts[model] == 1:
+                return _MockResp(503, {"error": "overloaded"})
+            if model == "gemini-3.1-flash-lite" and total_attempts[model] == 1:
+                return _MockResp(429, {"error": "rate limit"})
+            return _MockResp(
+                200,
+                {
+                    "candidates": [
+                        {
+                            "finishReason": "STOP",
+                            "content": {"parts": [{"text": '[{"question_no":"1"}]'}]},
+                        }
+                    ]
+                },
+            )
+
+        mock_post.side_effect = _fake_post
+
+        # Call 1: 3.5-flash-lite (503) -> 3.1-flash-lite (429) -> 3.5-flash (200 OK)
+        parsed1, tag1, _ = llm_client.call_gemini_parts_with_status([{"text": "hi"}])
+        self.assertEqual(tag1, "ok")
+        self.assertEqual(parsed1, [{"question_no": "1"}])
+        self.assertEqual(
+            called_models,
+            ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash"],
+        )
+
+        # Call 2 (during <60s cooldown): skips 3.5-flash-lite & 3.1-flash-lite, uses 3.5-flash directly
+        called_models.clear()
+        parsed2, tag2, _ = llm_client.call_gemini_parts_with_status([{"text": "hi2"}])
+        self.assertEqual(tag2, "ok")
+        self.assertEqual(called_models, ["gemini-3.5-flash"])
+
+        # Simulate cooldown expiry -> automatically switches back to top model (gemini-3.5-flash-lite)
+        called_models.clear()
+        llm_client.reset_model_cooldowns()
+        parsed3, tag3, _ = llm_client.call_gemini_parts_with_status([{"text": "hi3"}])
+        self.assertEqual(tag3, "ok")
+        self.assertEqual(called_models, ["gemini-3.5-flash-lite"])
+
+    @patch("pyq.services.llm_client.call_gemini_parts_with_status", return_value=(None, "error", "HTTP 503 on gemini-3.5-flash-lite"))
+    @patch("pyq.services.llm_client.call_gemini_json", return_value=None)
+    def test_batch_upload_stops_immediately_with_friendly_error_on_ai_outage(
+        self,
+        _mock_json,
+        mock_parts,
+    ):
+        import pymupdf
+
+        self._enable_pyq_both()
+
+        # Blank page triggers scanned PDF multimodal extraction path
+        doc = pymupdf.open()
+        doc.new_page(width=400, height=500)
+        scanned_bytes = doc.tobytes()
+        doc.close()
+
+        good_txt = SimpleUploadedFile(
+            "2022_Science.txt",
+            b"1. Define Ohm's law clearly. [2 marks]",
+            content_type="text/plain",
+        )
+        scan1 = SimpleUploadedFile("2023_Scan1.pdf", scanned_bytes, content_type="application/pdf")
+        scan2 = SimpleUploadedFile("2024_Scan2.pdf", scanned_bytes, content_type="application/pdf")
+
+        # Case 1: First scanned PDF fails with AI outage -> second scanned PDF skipped immediately
+        self.client.force_authenticate(self.teacher)
+        resp_all_fail = self.client.post(
+            "/api/pyq/papers/upload-batch/",
+            {
+                "board": "CBSE",
+                "standard": 10,
+                "subject": "Science",
+                "medium": "English",
+                "files": [scan1, scan2],
+            },
+            format="multipart",
+        )
+        self.assertEqual(resp_all_fail.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertTrue(resp_all_fail.data["aborted_early"])
+        self.assertEqual(resp_all_fail.data["skipped_remaining"], ["2024_Scan2.pdf"])
+        self.assertNotIn("503", resp_all_fail.data["detail"])
+        self.assertEqual(mock_parts.call_count, 1)
+
+        # Case 2: First TXT succeeds, second scanned fails -> returns 201 with partial save + early halt notice
+        scan1_again = SimpleUploadedFile("2023_Scan1.pdf", scanned_bytes, content_type="application/pdf")
+        scan2_again = SimpleUploadedFile("2024_Scan2.pdf", scanned_bytes, content_type="application/pdf")
+        resp_partial = self.client.post(
+            "/api/pyq/papers/upload-batch/",
+            {
+                "board": "CBSE",
+                "standard": 10,
+                "subject": "Science",
+                "medium": "English",
+                "files": [good_txt, scan1_again, scan2_again],
+            },
+            format="multipart",
+        )
+        self.assertEqual(resp_partial.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp_partial.data["created_count"], 1)
+        self.assertTrue(resp_partial.data["aborted_early"])
+        self.assertEqual(resp_partial.data["skipped_remaining"], ["2024_Scan2.pdf"])
+        self.assertEqual(len(resp_partial.data["errors"]), 1)
+        self.assertNotIn("503", resp_partial.data["halt_reason"])
