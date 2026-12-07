@@ -982,3 +982,56 @@ class PyqSystemTests(TestCase):
             rep.repeated_clusters_json[0]["occurrences"][0]["visual_urls"],
             [good_url],
         )
+
+    @patch("content_ingestion.storage.drive_client.GoogleDriveClient.is_configured", return_value=True)
+    @patch("content_ingestion.storage.drive_client.GoogleDriveClient.upload_bytes")
+    @patch("pyq.services.llm_client.call_gemini_json", return_value=None)
+    def test_duplicate_pdf_skips_before_llm_and_drive_upload(
+        self,
+        mock_gemini_json,
+        mock_upload_bytes,
+        _mock_drive_cfg,
+    ):
+        import pymupdf
+
+        self._enable_pyq_both()
+        mock_upload_bytes.return_value = {
+            "file_id": "drv_dup_1",
+            "web_view_link": "https://drive.google.com/file/d/drv_dup_1/view",
+            "direct_url": "https://drive.google.com/thumbnail?id=drv_dup_1&sz=w1000",
+        }
+
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((50, 70), "1. Draw the circuit diagram for Ohm's Law and verify V = IR cleanly. [3 marks]", fontsize=12)
+        page.insert_text((50, 92), "2. Define electric resistance and write its SI unit with full derivation steps. [2 marks]", fontsize=12)
+        shape = page.new_shape()
+        shape.draw_rect(pymupdf.Rect(80, 120, 280, 260))
+        shape.finish(color=(0, 0, 0), width=1.5)
+        shape.commit()
+        pdf_bytes = doc.tobytes()
+        doc.close()
+
+        self.client.force_authenticate(self.teacher)
+        f1 = SimpleUploadedFile("CBSE_2024_Science.pdf", pdf_bytes, content_type="application/pdf")
+        r1 = self.client.post(
+            "/api/pyq/papers/upload-batch/",
+            {"board": "CBSE", "standard": 10, "subject": "Science", "medium": "English", "files": [f1]},
+            format="multipart",
+        )
+        self.assertEqual(r1.status_code, status.HTTP_201_CREATED)
+        gemini_calls_after_first = mock_gemini_json.call_count
+        drive_calls_after_first = mock_upload_bytes.call_count
+
+        # Second identical upload must skip BEFORE touching Gemini or Google Drive
+        f2 = SimpleUploadedFile("CBSE_2024_Science_Copy.pdf", pdf_bytes, content_type="application/pdf")
+        r2 = self.client.post(
+            "/api/pyq/papers/upload-batch/",
+            {"board": "CBSE", "standard": 10, "subject": "Science", "medium": "English", "files": [f2]},
+            format="multipart",
+        )
+        self.assertEqual(r2.status_code, status.HTTP_200_OK)
+        self.assertEqual(r2.data["created_count"], 0)
+        self.assertEqual(r2.data["skipped_duplicates"], ["CBSE_2024_Science_Copy.pdf"])
+        self.assertEqual(mock_gemini_json.call_count, gemini_calls_after_first)
+        self.assertEqual(mock_upload_bytes.call_count, drive_calls_after_first)

@@ -14,7 +14,8 @@ from __future__ import annotations
 import json
 import logging
 import os
-from typing import Any, Dict, Optional
+import threading
+from typing import Any, Dict, List, Optional, Union
 from django.conf import settings
 
 logger = logging.getLogger(__name__)
@@ -40,12 +41,15 @@ class GoogleDriveClient:
             getattr(settings, "GOOGLE_DRIVE_USER_TOKEN_JSON", "")
             or os.getenv("GOOGLE_DRIVE_USER_TOKEN_JSON", "")
         ).strip()
+        self._cached_creds: Optional[Any] = None
 
     def get_credentials(self) -> Optional[Any]:
         """
         Loads Google OAuth 2.0 user credentials from JSON string or file.
         Automatically refreshes expired access tokens.
         """
+        if self._cached_creds is not None and not getattr(self._cached_creds, "expired", False):
+            return self._cached_creds
         try:
             from google.oauth2.credentials import Credentials
             from google.auth.transport.requests import Request
@@ -88,6 +92,7 @@ class GoogleDriveClient:
                                 f.write(user_creds.to_json())
                     except Exception as ref_err:
                         logger.warning(f"Could not refresh Google Drive user token: {ref_err}")
+                self._cached_creds = user_creds
                 return user_creds
 
         except ImportError:
@@ -113,7 +118,7 @@ class GoogleDriveClient:
                 from googleapiclient.discovery import build
                 from googleapiclient.http import MediaFileUpload
 
-                service = build("drive", "v3", credentials=creds)
+                service = build("drive", "v3", credentials=creds, cache_discovery=False)
 
                 file_metadata: Dict[str, Any] = {"name": destination_name}
                 if self.folder_id:
@@ -158,64 +163,66 @@ class GoogleDriveClient:
         }
 
     _folder_cache: Dict[str, str] = {}
+    _folder_lock = threading.Lock()
 
     def get_or_create_subfolder(self, service: Any, subfolder_name: str, parent_id: Optional[str] = None) -> Optional[str]:
         """
         Finds or creates a subfolder inside parent_id (or self.folder_id).
-        Uses memory cache to avoid repeated Drive API lookups.
+        Uses thread-safe memory cache to avoid repeated Drive API lookups.
         """
         parent = parent_id or self.folder_id
         cache_key = f"{parent}_{subfolder_name}"
-        if cache_key in self._folder_cache:
-            return self._folder_cache[cache_key]
+        with self._folder_lock:
+            if cache_key in self._folder_cache:
+                return self._folder_cache[cache_key]
 
-        try:
-            query = f"mimeType = 'application/vnd.google-apps.folder' and name = '{subfolder_name}' and trashed = false"
-            if parent:
-                query += f" and '{parent}' in parents"
-
-            response = service.files().list(
-                q=query,
-                spaces="drive",
-                fields="files(id, name)",
-                supportsAllDrives=True,
-                includeItemsFromAllDrives=True,
-            ).execute()
-
-            files = response.get("files", [])
-            if files:
-                folder_id = files[0]["id"]
-            else:
-                folder_metadata: Dict[str, Any] = {
-                    "name": subfolder_name,
-                    "mimeType": "application/vnd.google-apps.folder",
-                }
+            try:
+                query = f"mimeType = 'application/vnd.google-apps.folder' and name = '{subfolder_name}' and trashed = false"
                 if parent:
-                    folder_metadata["parents"] = [parent]
+                    query += f" and '{parent}' in parents"
 
-                folder = service.files().create(
-                    body=folder_metadata,
-                    fields="id",
+                response = service.files().list(
+                    q=query,
+                    spaces="drive",
+                    fields="files(id, name)",
                     supportsAllDrives=True,
+                    includeItemsFromAllDrives=True,
                 ).execute()
-                folder_id = folder.get("id")
 
-                try:
-                    service.permissions().create(
-                        fileId=folder_id,
-                        body={"role": "reader", "type": "anyone"},
+                files = response.get("files", [])
+                if files:
+                    folder_id = files[0]["id"]
+                else:
+                    folder_metadata: Dict[str, Any] = {
+                        "name": subfolder_name,
+                        "mimeType": "application/vnd.google-apps.folder",
+                    }
+                    if parent:
+                        folder_metadata["parents"] = [parent]
+
+                    folder = service.files().create(
+                        body=folder_metadata,
+                        fields="id",
                         supportsAllDrives=True,
                     ).execute()
-                except Exception:
-                    pass
+                    folder_id = folder.get("id")
 
-            if folder_id:
-                self._folder_cache[cache_key] = folder_id
-                return folder_id
-        except Exception as e:
-            logger.warning(f"Could not get or create subfolder '{subfolder_name}': {e}")
+                    try:
+                        service.permissions().create(
+                            fileId=folder_id,
+                            body={"role": "reader", "type": "anyone"},
+                            supportsAllDrives=True,
+                        ).execute()
+                    except Exception:
+                        pass
 
-        return parent
+                if folder_id:
+                    self._folder_cache[cache_key] = folder_id
+                    return folder_id
+            except Exception as e:
+                logger.warning(f"Could not get or create subfolder '{subfolder_name}': {e}")
+
+            return parent
 
     def get_or_create_folder_path(
         self,
@@ -257,7 +264,7 @@ class GoogleDriveClient:
                 from googleapiclient.http import MediaIoBaseUpload
                 import io
 
-                service = build("drive", "v3", credentials=creds)
+                service = build("drive", "v3", credentials=creds, cache_discovery=False)
 
                 # Determine target folder ID (supports nested folder paths)
                 target_folder_id = self.folder_id

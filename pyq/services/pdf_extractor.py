@@ -588,6 +588,7 @@ def extract_past_paper_from_bytes(
     subject: str,
     medium: str,
     exam_year: int,
+    existing_hashes: Optional[set[str]] = None,
 ) -> Dict[str, Any]:
     """
     Extract structured question JSON + visual diagrams/tables (uploaded to Google Drive)
@@ -599,6 +600,9 @@ def extract_past_paper_from_bytes(
             f"Unsupported file type '{ext}'. Upload PDF, DOCX, TXT, or JPG/PNG/WEBP image files."
         )
 
+    known_hashes = existing_hashes or set()
+    bytes_hash = hashlib.sha256(file_bytes).hexdigest() if file_bytes else ""
+
     tmp_path = None
     raw_text = ""
     meta: Dict[str, Any] = {}
@@ -609,6 +613,8 @@ def extract_past_paper_from_bytes(
 
     try:
         if ext in IMAGE_EXTENSIONS:
+            if bytes_hash and bytes_hash in known_hashes:
+                return {"duplicate": True, "content_hash": bytes_hash}
             questions, gemini_visuals, mode = _extract_image_multimodal(
                 file_bytes,
                 ext,
@@ -643,6 +649,8 @@ def extract_past_paper_from_bytes(
             if ext == ".pdf":
                 raw_text, meta = _extract_pdf_text_and_scan_flag(tmp_path)
                 if meta.get("is_scanned"):
+                    if bytes_hash and bytes_hash in known_hashes:
+                        return {"duplicate": True, "content_hash": bytes_hash}
                     questions, gemini_visuals, mode = _extract_scanned_pdf_multimodal(
                         tmp_path,
                         file_bytes,
@@ -669,6 +677,12 @@ def extract_past_paper_from_bytes(
                             is_scanned=True,
                         )
                 else:
+                    if raw_text.strip() and known_hashes:
+                        pre_text_hash = hashlib.sha256(
+                            re.sub(r"\s+", " ", raw_text).strip().lower().encode("utf-8")
+                        ).hexdigest()
+                        if pre_text_hash in known_hashes:
+                            return {"duplicate": True, "content_hash": pre_text_hash}
                     questions, mode = _structure_text_with_llm(
                         raw_text,
                         board=board,
@@ -688,6 +702,12 @@ def extract_past_paper_from_bytes(
                     )
             elif ext == ".docx":
                 raw_text, meta = _extract_text_from_docx_path(tmp_path)
+                if raw_text.strip() and known_hashes:
+                    pre_text_hash = hashlib.sha256(
+                        re.sub(r"\s+", " ", raw_text).strip().lower().encode("utf-8")
+                    ).hexdigest()
+                    if pre_text_hash in known_hashes:
+                        return {"duplicate": True, "content_hash": pre_text_hash}
                 questions, mode = _structure_text_with_llm(
                     raw_text,
                     board=board,
@@ -698,6 +718,12 @@ def extract_past_paper_from_bytes(
                 )
             else:
                 raw_text = file_bytes.decode("utf-8", errors="replace")
+                if raw_text.strip() and known_hashes:
+                    pre_text_hash = hashlib.sha256(
+                        re.sub(r"\s+", " ", raw_text).strip().lower().encode("utf-8")
+                    ).hexdigest()
+                    if pre_text_hash in known_hashes:
+                        return {"duplicate": True, "content_hash": pre_text_hash}
                 meta = {
                     "page_count": 1,
                     "total_words": len(raw_text.split()),

@@ -212,7 +212,7 @@ export const pyqApi = {
   uploadBatch: async (formData: FormData, signal?: AbortSignal): Promise<BatchUploadResult> => {
     const res = await apiClient.post<BatchUploadResult>('/api/pyq/papers/upload-batch/', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
-      timeout: 90000,
+      timeout: 180000,
       signal,
     });
     return res.data;

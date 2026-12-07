@@ -17,6 +17,7 @@ import gc
 import io
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 
 import pymupdf
@@ -32,7 +33,7 @@ from document_ai_worker.engine.layout_analyzer import (
 
 logger = logging.getLogger(__name__)
 
-MAX_VISUALS_PER_PAPER = 18
+MAX_VISUALS_PER_PAPER = 10
 
 
 def _rect_iou_or_overlap(b1: List[float], b2: List[float]) -> float:
@@ -252,7 +253,7 @@ def extract_and_upload_visuals(
     folder_segments = ["PYQ-Visuals", f"{safe_board}_Class{standard}_{safe_subj}"]
 
     seen_dhashes: List[str] = []
-    assets: List[Dict[str, Any]] = []
+    pending_crops: List[Dict[str, Any]] = []
 
     def _process_pil_crop(
         pil_img: Image.Image,
@@ -263,7 +264,7 @@ def extract_and_upload_visuals(
         caption: str,
         question_no: str,
     ):
-        if len(assets) >= MAX_VISUALS_PER_PAPER:
+        if len(pending_crops) >= MAX_VISUALS_PER_PAPER:
             return
         if pil_img.width < 55 or pil_img.height < 45:
             return
@@ -280,25 +281,15 @@ def extract_and_upload_visuals(
 
         asset_id = f"p{page_num}_v{vis_idx}"
         fname = f"{safe_board}_{standard}_{safe_subj}_{exam_year}_{asset_id}_{vis_type}.png"
-        file_id, url = _upload_crop_bytes(
-            drive_client if drive_ok else None,
-            png_bytes,
-            filename=fname,
-            folder_segments=folder_segments,
-        )
-        # Only register Drive-backed assets (plus metadata when Drive is configured)
-        if not url and drive_ok:
-            return
-        assets.append(
+        pending_crops.append(
             {
                 "asset_id": asset_id,
+                "fname": fname,
+                "png_bytes": png_bytes,
                 "page": page_num,
                 "type": vis_type or "diagram",
                 "caption": (caption or "Diagram / Reference Visual")[:180],
                 "question_no": str(question_no or "").strip(),
-                "topic_name": "",
-                "drive_file_id": file_id,
-                "url": url,
                 "width": pil_img.width,
                 "height": pil_img.height,
             }
@@ -349,7 +340,7 @@ def extract_and_upload_visuals(
                         by_page.setdefault(pno, []).append(gv)
 
             for page_idx in range(total_pages):
-                if len(assets) >= MAX_VISUALS_PER_PAPER:
+                if len(pending_crops) >= MAX_VISUALS_PER_PAPER:
                     break
                 page_num = page_idx + 1
                 page = doc[page_idx]
@@ -385,7 +376,7 @@ def extract_and_upload_visuals(
                     page_candidates = _detect_digital_page_candidates(page)
 
                 for vis_idx, cand in enumerate(page_candidates, 1):
-                    if len(assets) >= MAX_VISUALS_PER_PAPER:
+                    if len(pending_crops) >= MAX_VISUALS_PER_PAPER:
                         break
                     pix = None
                     try:
@@ -406,6 +397,45 @@ def extract_and_upload_visuals(
         finally:
             doc.close()
             gc.collect()
+
+    def _upload_one(crop: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        file_id, url = _upload_crop_bytes(
+            drive_client if drive_ok else None,
+            crop["png_bytes"],
+            filename=crop["fname"],
+            folder_segments=folder_segments,
+        )
+        if not url and drive_ok:
+            return None
+        return {
+            "asset_id": crop["asset_id"],
+            "page": crop["page"],
+            "type": crop["type"],
+            "caption": crop["caption"],
+            "question_no": crop["question_no"],
+            "topic_name": "",
+            "drive_file_id": file_id,
+            "url": url,
+            "width": crop["width"],
+            "height": crop["height"],
+        }
+
+    assets: List[Dict[str, Any]] = []
+    if pending_crops:
+        if drive_ok and len(pending_crops) > 1:
+            # Resolve/create target folder once on first upload before parallelizing remaining crops
+            first_res = _upload_one(pending_crops[0])
+            if first_res:
+                assets.append(first_res)
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                for res_item in pool.map(_upload_one, pending_crops[1:]):
+                    if res_item:
+                        assets.append(res_item)
+        else:
+            for crop in pending_crops:
+                res_item = _upload_one(crop)
+                if res_item:
+                    assets.append(res_item)
 
     return assets, drive_ok
 

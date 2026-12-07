@@ -408,6 +408,11 @@ class PastPaperBatchUploadView(APIView):
         skipped_remaining: List[str] = []
         halt_reason: str = ""
         aborted_early = False
+        existing_hashes = set(
+            PastPaperDocument.objects.filter(school=target_school)
+            .exclude(content_hash="")
+            .values_list("content_hash", flat=True)
+        )
 
         # Optionally merge multiple uploaded mobile camera photos into 1 multi-page PDF paper
         combine_images = str(request.data.get("combine_images") or "").lower() in {"1", "true", "yes"}
@@ -469,6 +474,7 @@ class PastPaperBatchUploadView(APIView):
                     subject=subject,
                     medium=medium,
                     exam_year=exam_year,
+                    existing_hashes=existing_hashes,
                 )
             except Exception as exc:
                 friendly_msg, is_fatal = _friendly_upload_error(exc)
@@ -483,15 +489,19 @@ class PastPaperBatchUploadView(APIView):
                     break
                 continue
 
+            if extracted.get("duplicate"):
+                skipped_duplicates.append(fname)
+                continue
+
             c_hash = extracted.get("content_hash") or ""
             if c_hash:
-                dup_qs = PastPaperDocument.objects.filter(
+                if c_hash in existing_hashes or PastPaperDocument.objects.filter(
                     school=target_school,
                     content_hash=c_hash,
-                )
-                if dup_qs.exists():
+                ).exists():
                     skipped_duplicates.append(fname)
                     continue
+                existing_hashes.add(c_hash)
 
             clean_base = os.path.splitext(os.path.basename(fname))[0].replace("_", " ").strip()
             title = f"{board} Class {standard} {subject} ({exam_year})"
