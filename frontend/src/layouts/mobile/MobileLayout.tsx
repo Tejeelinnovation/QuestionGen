@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthContext';
+import { SHOW_SLM_BENCHMARKS_UI } from '../../constants/features';
 import {
   LayoutDashboard,
   FilePlus,
@@ -45,13 +46,17 @@ export const MobileLayout: React.FC<{ children?: React.ReactNode }> = ({ childre
             path: '/dashboard/qbm',
             isActive: location.pathname.startsWith('/dashboard/qbm'),
           },
-          {
-            id: 'slm-benchmarks',
-            label: 'AI Bench',
-            icon: Cpu,
-            path: '/superadmin/benchmark-results',
-            isActive: location.pathname.includes('benchmark'),
-          },
+          ...(SHOW_SLM_BENCHMARKS_UI
+            ? [
+                {
+                  id: 'slm-benchmarks',
+                  label: 'AI Bench',
+                  icon: Cpu,
+                  path: '/superadmin/benchmark-results',
+                  isActive: location.pathname.includes('benchmark'),
+                },
+              ]
+            : []),
         ]
       : []),
     ...(canUploadMaterial

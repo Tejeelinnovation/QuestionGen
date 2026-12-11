@@ -122,3 +122,5 @@ SLM_Fleet_Evaluation_Report.html
 SLM_Fleet_Evaluation_Report.pdf
 scripts/test_from_json.py
 
+# Local Conclave demo seeding & credential exports
+users/management/commands/seed_conclave_gujarat_demo.py

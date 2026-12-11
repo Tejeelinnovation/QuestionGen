@@ -14,6 +14,7 @@ import { Pagination } from '../../../components/ui/pagination';
 import { SkeletonRoleDeck, SkeletonRoster } from '../../../components/ui/skeleton';
 import { SuperAdminAuditLogViewer } from '../../../components/audit/SuperAdminAuditLogViewer';
 import { DemoAccountsCard } from '../../../components/dashboards/DemoAccountsCard';
+import { SHOW_SLM_BENCHMARKS_UI } from '../../../constants/features';
 
 export const SuperAdminDashboardMobile: React.FC = () => {
   const { user: currentUser } = useAuth();
@@ -128,14 +129,16 @@ export const SuperAdminDashboardMobile: React.FC = () => {
 
       {/* ── Action Triggers Bar ── */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
-        <Link
-          to="/superadmin/benchmark-results"
-          id="superadmin-mobile-slm-benchmarks-btn"
-          className="px-3.5 py-2 rounded-pill bg-forest text-white text-xs font-heading font-semibold hover:bg-forest/90 transition-all flex items-center gap-1.5 shrink-0 active:scale-95 shadow-xs cursor-pointer"
-        >
-          <Cpu className="w-3.5 h-3.5 text-lime" />
-          <span>SLM Benchmarks</span>
-        </Link>
+        {SHOW_SLM_BENCHMARKS_UI && (
+          <Link
+            to="/superadmin/benchmark-results"
+            id="superadmin-mobile-slm-benchmarks-btn"
+            className="px-3.5 py-2 rounded-pill bg-forest text-white text-xs font-heading font-semibold hover:bg-forest/90 transition-all flex items-center gap-1.5 shrink-0 active:scale-95 shadow-xs cursor-pointer"
+          >
+            <Cpu className="w-3.5 h-3.5 text-lime" />
+            <span>SLM Benchmarks</span>
+          </Link>
+        )}
 
         <Link
           to="/dataset-ingestion"

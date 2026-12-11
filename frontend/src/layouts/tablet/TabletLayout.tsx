@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthContext';
+import { SHOW_SLM_BENCHMARKS_UI } from '../../constants/features';
 
 export const TabletLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   const { user, hasCapability } = useAuth();
@@ -43,7 +44,7 @@ export const TabletLayout: React.FC<{ children?: React.ReactNode }> = ({ childre
     ...(canAccessPyq
       ? [{ label: 'PYQ Insights', path: '/pyq-insights' }]
       : []),
-    ...(isSuperAdmin
+    ...(isSuperAdmin && SHOW_SLM_BENCHMARKS_UI
       ? [{ label: 'SLM Benchmarks', path: '/superadmin/benchmark-results' }]
       : []),
   ];

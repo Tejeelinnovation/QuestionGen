@@ -34,86 +34,102 @@ TICKET_SALT = "qgs-demo-launch-ticket"
 
 DEMO_PERSONAS: dict[str, dict[str, Any]] = {
     "teacher": {
-        "username": "teacher1",
-        "email": "teacher1@greenwood.edu",
-        "first_name": "Thomas",
-        "last_name": "Teacher",
+        "username": "neha.desai",
+        "email": "neha.desai@navchetan.edu.in",
+        "first_name": "Neha",
+        "last_name": "Desai",
         "role": "Teacher",
-        "mobile_number": "+919876543212",
+        "mobile_number": "+919825011301",
         "primary_subject": "Mathematics",
         "redirect_url": "/dashboard/teacher",
     },
     "student": {
-        "username": "student1",
-        "email": "student1@greenwood.edu",
-        "first_name": "Sam",
-        "last_name": "Student",
+        "username": "aarav.patel",
+        "email": "aarav.patel@navchetan.edu.in",
+        "first_name": "Aarav",
+        "last_name": "Patel",
         "role": "Student",
-        "mobile_number": "+919876543213",
+        "mobile_number": "+919825033101",
         "redirect_url": "/dashboard/student",
     },
     "school_admin": {
-        "username": "schooladmin1",
-        "email": "admin@greenwood.edu",
-        "first_name": "Sarah",
-        "last_name": "Admin",
+        "username": "prashant.mehta",
+        "email": "prashant.mehta@navchetan.edu.in",
+        "first_name": "Prashantbhai",
+        "last_name": "Mehta",
         "role": "School Admin",
-        "mobile_number": "+919876543211",
+        "mobile_number": "+919825011201",
         "redirect_url": "/dashboard/school-admin",
     },
     "qbm": {
-        "username": "qbm1",
-        "email": "qbm1@system.local",
-        "first_name": "Quinn",
-        "last_name": "BankManager",
-        "role": "QBM",
-        "mobile_number": "+919876543219",
+        "username": "siddharth.dave",
+        "email": "siddharth.dave@gsebqbm.edu.in",
+        "first_name": "Siddharth",
+        "last_name": "Dave",
+        "role": "Question Bank Manager",
+        "mobile_number": "+919825022104",
         "redirect_url": "/dashboard/qbm",
     },
     "deo": {
-        "username": "deo1",
-        "email": "deo1@greenwood.edu",
-        "first_name": "Deepa",
-        "last_name": "Patel",
-        "role": "DEO",
-        "mobile_number": "+919876543220",
+        "username": "jignesh.parmar",
+        "email": "jignesh.parmar@navchetan.edu.in",
+        "first_name": "Jignesh",
+        "last_name": "Parmar",
+        "role": "Data Entry Operator",
+        "mobile_number": "+919825022101",
         "redirect_url": "/dashboard/qbm",
     },
     "validator": {
-        "username": "validator1",
-        "email": "validator1@greenwood.edu",
-        "first_name": "Vikram",
-        "last_name": "Sengupta",
+        "username": "meenakshi.bhatt",
+        "email": "meenakshi.bhatt@navchetan.edu.in",
+        "first_name": "Meenakshi",
+        "last_name": "Bhatt",
         "role": "Validator",
-        "mobile_number": "+919876543221",
+        "mobile_number": "+919825022102",
         "redirect_url": "/dashboard/qbm",
     },
     "dual": {
-        "username": "dualuser1",
-        "email": "dualuser1@greenwood.edu",
-        "first_name": "Devika",
-        "last_name": "Rao",
+        "username": "komal.vyas",
+        "email": "komal.vyas@navchetan.edu.in",
+        "first_name": "Komal",
+        "last_name": "Vyas",
         "role": "DEO & Validator",
-        "mobile_number": "+919876543222",
+        "mobile_number": "+919825022103",
         "redirect_url": "/dashboard/qbm",
     },
 }
 
 
 def ensure_demo_school() -> School:
-    """Ensure the standard demo school exists with Question Bank capability enabled."""
-    school, created = School.objects.get_or_create(
-        name="Greenwood High School",
+    """Ensure the GSEB Conclave demo school exists with all workflow capabilities enabled."""
+    school, _ = School.objects.get_or_create(
+        name="Navchetan Vidya Sankul, Ahmedabad",
         defaults={
-            "config": {"curriculum": "CBSE", "board": "NCERT"},
+            "config": {
+                "board": "GSEB",
+                "curriculum": "GSEB (Gujarat State Board)",
+                "city": "Ahmedabad, Gujarat",
+                "pyq_access_policy": {"teachers": True, "students": True},
+            },
             "question_bank_enabled": True,
+            "validation_workflow_enabled": True,
+            "pyq_analysis_enabled": True,
             "max_students": 500,
             "max_teachers": 50,
         },
     )
+    updated_fields = []
     if not school.question_bank_enabled:
         school.question_bank_enabled = True
-        school.save(update_fields=["question_bank_enabled"])
+        updated_fields.append("question_bank_enabled")
+    if not school.validation_workflow_enabled:
+        school.validation_workflow_enabled = True
+        updated_fields.append("validation_workflow_enabled")
+    if not school.pyq_analysis_enabled:
+        school.pyq_analysis_enabled = True
+        updated_fields.append("pyq_analysis_enabled")
+    if updated_fields:
+        school.save(update_fields=updated_fields)
     return school
 
 
@@ -178,21 +194,17 @@ def get_or_create_demo_user(role_key: str) -> User:
                 subject="Mathematics",
                 defaults={"teacher": user},
             )
-            ClassSubjectTeacher.objects.get_or_create(
-                class_section=class_10a,
-                subject="Science",
-                defaults={"teacher": user},
-            )
 
         elif role_key == "student":
             class_10a, _ = ClassSection.objects.get_or_create(
                 school=school,
                 standard=10,
                 section="A",
-                defaults={"max_students": 40},
+                defaults={"max_students": 45},
             )
-            user.class_section = class_10a
-            user.save(update_fields=["class_section"])
+            if user.class_section_id != class_10a.id:
+                user.class_section = class_10a
+                user.save(update_fields=["class_section"])
             grant_student_defaults(user)
 
         elif role_key == "school_admin":

@@ -17,6 +17,7 @@ import { Pagination } from '../../components/ui/pagination';
 import { SkeletonRoleDeck, SkeletonTable, Skeleton } from '../../components/ui/skeleton';
 import { SuperAdminAuditLogViewer } from '../../components/audit/SuperAdminAuditLogViewer';
 import { DemoAccountsCard } from '../../components/dashboards/DemoAccountsCard';
+import { SHOW_SLM_BENCHMARKS_UI } from '../../constants/features';
 
 const SuperAdminDashboardDesktop: React.FC = () => {
   const { user: currentUser } = useAuth();
@@ -118,14 +119,16 @@ const SuperAdminDashboardDesktop: React.FC = () => {
 
           {/* Primary Action Buttons - Left aligned in a neat row */}
           <div className="flex flex-wrap items-center gap-2.5 pt-1">
-            <Link
-              to="/superadmin/benchmark-results"
-              id="superadmin-slm-benchmarks-btn"
-              className="px-3.5 py-2 text-xs font-heading font-semibold rounded-pill bg-forest text-white hover:bg-forest/90 transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
-            >
-              <Cpu className="w-3.5 h-3.5 text-lime" />
-              <span>Offline SLM Benchmarks</span>
-            </Link>
+            {SHOW_SLM_BENCHMARKS_UI && (
+              <Link
+                to="/superadmin/benchmark-results"
+                id="superadmin-slm-benchmarks-btn"
+                className="px-3.5 py-2 text-xs font-heading font-semibold rounded-pill bg-forest text-white hover:bg-forest/90 transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                <Cpu className="w-3.5 h-3.5 text-lime" />
+                <span>Offline SLM Benchmarks</span>
+              </Link>
+            )}
             <Link
               to="/dashboard/qbm"
               id="superadmin-qbm-engine-btn"

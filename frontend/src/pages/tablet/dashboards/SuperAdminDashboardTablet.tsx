@@ -14,6 +14,7 @@ import { Pagination } from '../../../components/ui/pagination';
 import { SkeletonRoleDeck, SkeletonRoster, Skeleton } from '../../../components/ui/skeleton';
 import { SuperAdminAuditLogViewer } from '../../../components/audit/SuperAdminAuditLogViewer';
 import { DemoAccountsCard } from '../../../components/dashboards/DemoAccountsCard';
+import { SHOW_SLM_BENCHMARKS_UI } from '../../../constants/features';
 
 export const SuperAdminDashboardTablet: React.FC = () => {
   const { user: currentUser } = useAuth();
@@ -139,13 +140,15 @@ export const SuperAdminDashboardTablet: React.FC = () => {
 
         {/* Primary Actions */}
         <div className="flex flex-wrap items-center gap-2">
-          <Link
-            to="/superadmin/benchmark-results"
-            className="px-3 py-2 text-xs font-heading font-semibold rounded-pill bg-forest text-white hover:bg-forest/90 transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
-          >
-            <Cpu className="w-3.5 h-3.5 text-lime" />
-            <span>SLM Benchmarks</span>
-          </Link>
+          {SHOW_SLM_BENCHMARKS_UI && (
+            <Link
+              to="/superadmin/benchmark-results"
+              className="px-3 py-2 text-xs font-heading font-semibold rounded-pill bg-forest text-white hover:bg-forest/90 transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
+            >
+              <Cpu className="w-3.5 h-3.5 text-lime" />
+              <span>SLM Benchmarks</span>
+            </Link>
+          )}
           <button
             type="button"
             id="superadmin-tablet-create-qbm-btn"
