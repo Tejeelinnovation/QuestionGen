@@ -11,6 +11,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { StructuredSection } from '../../api/ingestion';
+import { API_BASE_URL } from '../../api/client';
 
 interface VisualDiagramCardProps {
   section: StructuredSection;
@@ -41,11 +42,10 @@ export const VisualDiagramCard: React.FC<VisualDiagramCardProps> = ({
       }
       return path;
     }
-    const apiBase = import.meta.env.VITE_API_URL || '';
     if (attempt > 0 && !path.includes('media/')) {
-      return `/media/${path.replace(/^\/+/, '')}`;
+      return `${API_BASE_URL}/media/${path.replace(/^\/+/, '')}`;
     }
-    return `${apiBase}${path.startsWith('/') ? '' : '/'}${path}`;
+    return `${API_BASE_URL}${path.startsWith('/') ? '' : '/'}${path}`;
   };
 
   const imageSrc = getSourceUrl(rawPath, retryCount);
