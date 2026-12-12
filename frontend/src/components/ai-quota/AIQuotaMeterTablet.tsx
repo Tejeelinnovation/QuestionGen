@@ -5,6 +5,7 @@ import { AIQuotaRing } from './AIQuotaRing';
 import {
   formatCompactTokens,
   formatFeatureLabel,
+  formatPercentLeft,
   formatRelativeTime,
   formatResetCountdown,
   getModelStatusBadgeClass,
@@ -45,6 +46,10 @@ export const AIQuotaMeterTablet: React.FC<AIQuotaMeterTabletProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border pb-4">
         <div>
           <div className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-forest font-semibold">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-pill bg-forest/10 border border-forest/25 text-forest text-[10px] font-bold">
+              <span className="w-1.5 h-1.5 rounded-full bg-forest animate-pulse" />
+              LIVE
+            </span>
             <Activity className="w-3.5 h-3.5" />
             <span>AI Quota Meter • Tablet ({snapshot.quota_date_pt})</span>
           </div>
@@ -102,16 +107,18 @@ export const AIQuotaMeterTablet: React.FC<AIQuotaMeterTabletProps> = ({
               <div>
                 <div className="text-[10px] text-white/75">Daily Left</div>
                 <div className="font-heading font-bold text-base text-white">
-                  {Math.round(summary.active_rpd_remaining_pct)}%
+                  {formatPercentLeft(summary.active_rpd_remaining_pct)}
                 </div>
               </div>
               <AIQuotaRing remainingPct={summary.active_rpd_remaining_pct} size={34} strokeWidth={3.5} onDark />
             </div>
             <div className="bg-ink/20 rounded-card p-2.5 flex items-center justify-between gap-1.5">
               <div>
-                <div className="text-[10px] text-white/75">1m Burst</div>
+                <div className="text-[10px] text-white/75">
+                  1m Burst{summary.active_rpm_reset_in_seconds > 0 ? ` (${summary.active_rpm_reset_in_seconds}s)` : ''}
+                </div>
                 <div className="font-heading font-bold text-base text-lime">
-                  {Math.round(summary.active_rpm_remaining_pct)}%
+                  {formatPercentLeft(summary.active_rpm_remaining_pct)}
                 </div>
               </div>
               <AIQuotaRing remainingPct={summary.active_rpm_remaining_pct} size={34} strokeWidth={3.5} onDark />
@@ -211,7 +218,7 @@ export const AIQuotaMeterTablet: React.FC<AIQuotaMeterTabletProps> = ({
                   <AIQuotaRing remainingPct={m.rpd_remaining_pct} size={34} strokeWidth={3.5} />
                   <div>
                     <div className="font-heading font-bold text-xs text-ink">
-                      {Math.round(m.rpd_remaining_pct)}% left
+                      {formatPercentLeft(m.rpd_remaining_pct)} left
                     </div>
                     <div className="font-mono text-[10px] text-ink/60">
                       {m.rpd_used}/{m.rpd_limit} RPD
@@ -223,10 +230,13 @@ export const AIQuotaMeterTablet: React.FC<AIQuotaMeterTabletProps> = ({
                   <AIQuotaRing remainingPct={m.rpm_remaining_pct} size={34} strokeWidth={3.5} />
                   <div>
                     <div className="font-heading font-bold text-xs text-ink">
-                      {Math.round(m.rpm_remaining_pct)}% left
+                      {formatPercentLeft(m.rpm_remaining_pct)} left
                     </div>
                     <div className="font-mono text-[10px] text-ink/60">
                       {m.rpm_used}/{m.rpm_limit} RPM
+                      {m.rpm_used > 0 && m.rpm_reset_in_seconds > 0
+                        ? ` (${m.rpm_reset_in_seconds}s)`
+                        : ''}
                     </div>
                   </div>
                 </div>

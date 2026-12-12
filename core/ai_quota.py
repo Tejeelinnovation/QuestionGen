@@ -90,7 +90,7 @@ _DEFAULTS_MAP: Dict[str, Dict[str, Any]] = {m["model_name"]: m for m in KNOWN_MO
 
 FEATURE_LABELS: Dict[str, str] = {
     "paper_generation": "AI Paper Creation",
-    "pdf_diagram_vision": "PDF Diagram Vision",
+    "pdf_diagram_vision": "PDF Vision & OCR",
     "pyq_extraction": "PYQ Analysis",
     "content_ingestion": "Dataset Ingestion",
 }

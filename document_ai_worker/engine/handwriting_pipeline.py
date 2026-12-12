@@ -70,26 +70,69 @@ class HandwritingPipeline:
             },
         }
         import time
+        try:
+            from core.ai_quota import record_gemini_call, record_model_switch
+        except Exception:
+            record_gemini_call = None  # type: ignore[assignment]
+            record_model_switch = None  # type: ignore[assignment]
+
         models = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-1.5-flash"]
-        for model in models:
+        for model_idx, model in enumerate(models):
+            if model_idx > 0 and record_model_switch is not None:
+                record_model_switch(
+                    models[model_idx - 1],
+                    model,
+                    reason="Scanned PDF OCR fallback",
+                    feature="pdf_diagram_vision",
+                )
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={self.gemini_api_key}"
             for attempt in range(2):
                 try:
                     res = requests.post(url, json=payload, timeout=90)
                     if res.status_code == 200:
                         data = res.json()
+                        if record_gemini_call is not None:
+                            record_gemini_call(
+                                model,
+                                status="OK",
+                                feature="pdf_diagram_vision",
+                                usage_metadata=data.get("usageMetadata") if isinstance(data, dict) else None,
+                            )
                         candidates = data.get("candidates", [])
                         if candidates:
                             parts = candidates[0].get("content", {}).get("parts", [])
                             if parts:
                                 return parts[0].get("text", "").strip()
                     elif res.status_code in (429, 503):
+                        if record_gemini_call is not None:
+                            record_gemini_call(
+                                model,
+                                status="RATE_LIMITED",
+                                feature="pdf_diagram_vision",
+                                error_message=f"HTTP {res.status_code}",
+                                cooldown_seconds=60.0,
+                            )
                         logger.warning(f"Model {model} rate/spike (HTTP {res.status_code}) on page {page_num}. Retrying ({attempt + 1}/2)...")
                         time.sleep(2 * (attempt + 1))
                         continue
                     else:
+                        if record_gemini_call is not None:
+                            record_gemini_call(
+                                model,
+                                status="NOT_FOUND" if res.status_code == 404 else "ERROR",
+                                feature="pdf_diagram_vision",
+                                error_message=f"HTTP {res.status_code}",
+                                cooldown_seconds=300.0 if res.status_code == 404 else None,
+                            )
                         break
                 except Exception as gemini_err:
+                    if record_gemini_call is not None:
+                        record_gemini_call(
+                            model,
+                            status="ERROR",
+                            feature="pdf_diagram_vision",
+                            error_message=str(gemini_err)[:200],
+                        )
                     logger.debug(f"Model {model} request error on page {page_num}: {gemini_err}")
                     time.sleep(1)
         return None

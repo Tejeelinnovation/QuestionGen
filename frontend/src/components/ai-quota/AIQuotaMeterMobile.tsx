@@ -5,6 +5,7 @@ import { AIQuotaRing } from './AIQuotaRing';
 import {
   formatCompactTokens,
   formatFeatureLabel,
+  formatPercentLeft,
   formatResetCountdown,
   getModelStatusBadgeClass,
   getModelStatusLabel,
@@ -46,8 +47,10 @@ export const AIQuotaMeterMobile: React.FC<AIQuotaMeterMobileProps> = ({
       >
         <div className="flex items-center justify-between gap-2 border-b border-white/15 pb-2.5">
           <div className="flex items-center gap-1.5 min-w-0">
+            <span className="w-2 h-2 rounded-full bg-lime animate-pulse shrink-0" />
             <Activity className="w-4 h-4 text-lime shrink-0" />
             <span className="font-heading font-bold text-sm truncate">Gemini Models</span>
+            <span className="font-mono text-[9px] text-lime/90 uppercase">Live</span>
           </div>
           <span className="pill pill-lime text-[10px] font-bold shrink-0">
             {snapshot.active_model_display}
@@ -65,7 +68,7 @@ export const AIQuotaMeterMobile: React.FC<AIQuotaMeterMobileProps> = ({
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <span className="font-heading font-bold text-sm text-white">
-              {Math.round(summary.active_rpd_remaining_pct)}% left
+              {formatPercentLeft(summary.active_rpd_remaining_pct)} left
             </span>
             <AIQuotaRing remainingPct={summary.active_rpd_remaining_pct} size={28} strokeWidth={3} onDark />
           </div>
@@ -84,7 +87,7 @@ export const AIQuotaMeterMobile: React.FC<AIQuotaMeterMobileProps> = ({
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <span className="font-heading font-bold text-sm text-lime">
-              {Math.round(summary.active_rpm_remaining_pct)}% left
+              {formatPercentLeft(summary.active_rpm_remaining_pct)} left
             </span>
             <AIQuotaRing remainingPct={summary.active_rpm_remaining_pct} size={28} strokeWidth={3} onDark />
           </div>
@@ -189,10 +192,13 @@ export const AIQuotaMeterMobile: React.FC<AIQuotaMeterMobileProps> = ({
                 <AIQuotaRing remainingPct={m.rpd_remaining_pct} size={32} strokeWidth={3} />
                 <div>
                   <div className="font-heading font-bold text-xs text-ink">
-                    {Math.round(m.rpd_remaining_pct)}% left ({m.rpd_remaining})
+                    {formatPercentLeft(m.rpd_remaining_pct)} left ({m.rpd_remaining})
                   </div>
                   <div className="font-mono text-[10px] text-ink/60">
                     {m.rpd_used}/{m.rpd_limit} RPD • {m.rpm_used}/{m.rpm_limit} RPM
+                    {m.rpm_used > 0 && m.rpm_reset_in_seconds > 0
+                      ? ` (${m.rpm_reset_in_seconds}s)`
+                      : ''}
                   </div>
                 </div>
               </div>

@@ -14,7 +14,6 @@ import { Pagination } from '../../../components/ui/pagination';
 import { SkeletonRoleDeck, SkeletonRoster, Skeleton } from '../../../components/ui/skeleton';
 import { SuperAdminAuditLogViewer } from '../../../components/audit/SuperAdminAuditLogViewer';
 import { SuperAdminAIQuotaMeter } from '../../../components/ai-quota/SuperAdminAIQuotaMeter';
-import { AIQuotaSummaryStrip } from '../../../components/ai-quota/AIQuotaSummaryStrip';
 import { DemoAccountsCard } from '../../../components/dashboards/DemoAccountsCard';
 import { SHOW_SLM_BENCHMARKS_UI } from '../../../constants/features';
 
@@ -224,10 +223,6 @@ export const SuperAdminDashboardTablet: React.FC = () => {
 
       {activeTab === 'directory' && (
         <>
-          <AIQuotaSummaryStrip
-            variant="tablet"
-            onOpenMeter={() => setActiveTab('ai-quota')}
-          />
           {isInitialLoading && (
             <div className="space-y-6" aria-label="Loading tablet dashboard skeleton">
               <SkeletonRoleDeck />

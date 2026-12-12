@@ -14,7 +14,6 @@ import { Pagination } from '../../../components/ui/pagination';
 import { SkeletonRoleDeck, SkeletonRoster } from '../../../components/ui/skeleton';
 import { SuperAdminAuditLogViewer } from '../../../components/audit/SuperAdminAuditLogViewer';
 import { SuperAdminAIQuotaMeter } from '../../../components/ai-quota/SuperAdminAIQuotaMeter';
-import { AIQuotaSummaryStrip } from '../../../components/ai-quota/AIQuotaSummaryStrip';
 import { DemoAccountsCard } from '../../../components/dashboards/DemoAccountsCard';
 import { SHOW_SLM_BENCHMARKS_UI } from '../../../constants/features';
 
@@ -183,27 +182,20 @@ export const SuperAdminDashboardMobile: React.FC = () => {
 
       {/* ── Role Count Summary Chips ── */}
       {activeTab !== 'logs' && activeTab !== 'ai-quota' && (
-        <div className="space-y-2">
-          <div className="grid grid-cols-2 gap-2">
-            <div className="p-3 rounded-card bg-forest text-white shadow-xs flex justify-between items-center">
-              <span className="text-xs font-heading font-medium">Admins</span>
-              <span className="font-heading font-bold text-lg">
-                {(userStats?.super_admin ?? users.filter((u) => u.role_label === 'Super Admin').length) +
-                 (userStats?.school_admin ?? users.filter((u) => u.role_label === 'School Admin').length)}
-              </span>
-            </div>
-            <div className="p-3 rounded-card bg-surface border border-border shadow-xs flex justify-between items-center">
-              <span className="text-xs font-heading font-medium text-ink/80">Teachers</span>
-              <span className="font-heading font-bold text-lg text-ink">
-                {userStats?.teacher ?? users.filter((u) => u.role_label === 'Teacher').length}
-              </span>
-            </div>
+        <div className="grid grid-cols-2 gap-2">
+          <div className="p-3 rounded-card bg-forest text-white shadow-xs flex justify-between items-center">
+            <span className="text-xs font-heading font-medium">Admins</span>
+            <span className="font-heading font-bold text-lg">
+              {(userStats?.super_admin ?? users.filter((u) => u.role_label === 'Super Admin').length) +
+               (userStats?.school_admin ?? users.filter((u) => u.role_label === 'School Admin').length)}
+            </span>
           </div>
-
-          <AIQuotaSummaryStrip
-            variant="mobile"
-            onOpenMeter={() => setActiveTab('ai-quota')}
-          />
+          <div className="p-3 rounded-card bg-surface border border-border shadow-xs flex justify-between items-center">
+            <span className="text-xs font-heading font-medium text-ink/80">Teachers</span>
+            <span className="font-heading font-bold text-lg text-ink">
+              {userStats?.teacher ?? users.filter((u) => u.role_label === 'Teacher').length}
+            </span>
+          </div>
         </div>
       )}
 

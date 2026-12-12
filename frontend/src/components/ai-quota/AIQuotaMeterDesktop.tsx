@@ -5,6 +5,7 @@ import { AIQuotaRing } from './AIQuotaRing';
 import {
   formatCompactTokens,
   formatFeatureLabel,
+  formatPercentLeft,
   formatRelativeTime,
   formatResetCountdown,
   getModelStatusBadgeClass,
@@ -48,6 +49,10 @@ export const AIQuotaMeterDesktop: React.FC<AIQuotaMeterViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
         <div className="space-y-1">
           <div className="inline-flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-forest font-semibold">
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-pill bg-forest/10 border border-forest/25 text-forest text-[10px] font-bold">
+              <span className="w-1.5 h-1.5 rounded-full bg-forest animate-pulse" />
+              LIVE
+            </span>
             <Activity className="w-3.5 h-3.5" />
             <span>Gemini API Quota &amp; Fallback Telemetry</span>
             <span className="pill pill-muted text-[10px] py-0.5 px-2">
@@ -117,7 +122,7 @@ export const AIQuotaMeterDesktop: React.FC<AIQuotaMeterViewProps> = ({
               <div>
                 <div className="text-[11px] text-white/75 font-medium">Daily Limit (RPD)</div>
                 <div className="font-heading font-bold text-xl text-white mt-0.5">
-                  {Math.round(summary.active_rpd_remaining_pct)}% left
+                  {formatPercentLeft(summary.active_rpd_remaining_pct)} left
                 </div>
                 <div className="font-mono text-[10px] text-white/65 mt-0.5">
                   {summary.active_rpd_remaining} / {summary.active_rpd_limit} • Resets in{' '}
@@ -131,7 +136,7 @@ export const AIQuotaMeterDesktop: React.FC<AIQuotaMeterViewProps> = ({
               <div>
                 <div className="text-[11px] text-white/75 font-medium">1-Min Window (RPM)</div>
                 <div className="font-heading font-bold text-xl text-lime mt-0.5">
-                  {Math.round(summary.active_rpm_remaining_pct)}% left
+                  {formatPercentLeft(summary.active_rpm_remaining_pct)} left
                 </div>
                 <div className="font-mono text-[10px] text-white/65 mt-0.5">
                   {summary.active_rpm_used} / {summary.active_rpm_limit} reqs •{' '}
@@ -233,7 +238,7 @@ export const AIQuotaMeterDesktop: React.FC<AIQuotaMeterViewProps> = ({
               </div>
               <span className="font-mono text-[11px] text-ink/55">
                 Aggregate Pool Left: {summary.aggregate_rpd_remaining} / {summary.aggregate_rpd_limit} reqs (
-                {Math.round(summary.aggregate_remaining_pct)}%)
+                {formatPercentLeft(summary.aggregate_remaining_pct)})
               </span>
             </div>
 
@@ -323,10 +328,13 @@ export const AIQuotaMeterDesktop: React.FC<AIQuotaMeterViewProps> = ({
                       <AIQuotaRing remainingPct={m.rpm_remaining_pct} size={30} strokeWidth={3} />
                       <div>
                         <div className="font-heading font-bold text-ink">
-                          {Math.round(m.rpm_remaining_pct)}% left
+                          {formatPercentLeft(m.rpm_remaining_pct)} left
                         </div>
                         <div className="font-mono text-[10px] text-ink/60">
                           {m.rpm_used}/{m.rpm_limit} rpm
+                          {m.rpm_used > 0 && m.rpm_reset_in_seconds > 0
+                            ? ` • ${m.rpm_reset_in_seconds}s`
+                            : ''}
                         </div>
                       </div>
                     </div>
@@ -336,7 +344,7 @@ export const AIQuotaMeterDesktop: React.FC<AIQuotaMeterViewProps> = ({
                       <AIQuotaRing remainingPct={m.rpd_remaining_pct} size={30} strokeWidth={3} />
                       <div className="min-w-[115px]">
                         <div className="font-heading font-bold text-ink">
-                          {Math.round(m.rpd_remaining_pct)}% left ({m.rpd_remaining})
+                          {formatPercentLeft(m.rpd_remaining_pct)} left ({m.rpd_remaining})
                         </div>
                         <div className="font-mono text-[10px] text-ink/60">
                           {m.rpd_used} / {m.rpd_limit} used

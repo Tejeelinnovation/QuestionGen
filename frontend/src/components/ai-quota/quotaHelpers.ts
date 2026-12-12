@@ -1,5 +1,14 @@
 import type { AIQuotaModelEntry } from '../../api/aiQuota';
 
+/** Format remaining percentage without masking small deductions as 100%. */
+export function formatPercentLeft(pct: number | undefined | null): string {
+  const val = Math.max(0, Math.min(100, Number(pct ?? 0)));
+  if (val >= 100) return '100%';
+  if (val > 99) return `${val.toFixed(1)}%`;
+  if (val > 0 && val < 1) return `${val.toFixed(1)}%`;
+  return `${Math.round(val)}%`;
+}
+
 /** Format countdown seconds into compact human-readable duration (e.g. '14h 22m' or '45s'). */
 export function formatResetCountdown(totalSeconds: number | undefined | null): string {
   const sec = Math.max(0, Math.floor(totalSeconds ?? 0));
@@ -70,7 +79,7 @@ export function formatFeatureLabel(featureKey?: string): string {
     case 'paper_generation':
       return 'Paper Creation';
     case 'pdf_diagram_vision':
-      return 'Diagram Vision';
+      return 'PDF Vision & OCR';
     case 'pyq_extraction':
       return 'PYQ Analysis';
     case 'content_ingestion':
