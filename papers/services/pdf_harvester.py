@@ -156,22 +156,50 @@ class PdfInspectionService:
                 },
             }
 
+            from core.ai_quota import record_gemini_call, record_model_switch
+
             models_to_try = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
             res = None
-            for model in models_to_try:
+            resp_json = None
+            for idx_m, model in enumerate(models_to_try):
+                if idx_m > 0:
+                    record_model_switch(
+                        models_to_try[idx_m - 1],
+                        model,
+                        reason="Diagram vision fallback",
+                        feature="pdf_diagram_vision",
+                    )
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
                 try:
                     res = requests.post(url, json=payload, timeout=12)
                     if res.status_code == 200:
+                        resp_json = res.json()
+                        record_gemini_call(
+                            model,
+                            status="OK",
+                            feature="pdf_diagram_vision",
+                            usage_metadata=resp_json.get("usageMetadata") if isinstance(resp_json, dict) else None,
+                        )
                         break
+                    record_gemini_call(
+                        model,
+                        status="RATE_LIMITED" if res.status_code in (429, 503) else "ERROR",
+                        feature="pdf_diagram_vision",
+                        error_message=f"HTTP {res.status_code}",
+                        cooldown_seconds=60.0 if res.status_code in (429, 503) else None,
+                    )
                 except Exception as net_err:
+                    record_gemini_call(
+                        model,
+                        status="ERROR",
+                        feature="pdf_diagram_vision",
+                        error_message=str(net_err)[:200],
+                    )
                     logger.debug(f"Vision model {model} timeout/error: {net_err}")
                     continue
 
-            if not res or res.status_code != 200:
+            if not res or res.status_code != 200 or resp_json is None:
                 return []
-
-            resp_json = res.json()
             candidates = resp_json.get("candidates", [])
             if not candidates:
                 return []

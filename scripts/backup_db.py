@@ -10,8 +10,7 @@ from psycopg2 import sql
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE_DIR)
 
-# Neon unpooled direct connection URL
-DB_URL = "postgresql://neondb_owner:npg_92RniLMuEgVT@ep-sparkling-pine-aevzp49y.c-2.us-east-2.aws.neon.tech/neondb?sslmode=require"
+from scripts.db_env import get_unpooled_database_url
 
 # Proper dependency order for clean restoration without FK violations
 TABLES_ORDER = [
@@ -85,9 +84,9 @@ def format_sql_value(val):
     return f"'{escaped}'"
 
 def run_backup():
-    print(f"Connecting to Neon database...")
+    print("Connecting to database...")
     start_time = time.time()
-    conn = psycopg2.connect(DB_URL)
+    conn = psycopg2.connect(get_unpooled_database_url())
     conn.autocommit = True
     cur = conn.cursor()
     

@@ -8,11 +8,13 @@ import { EditSchoolModal } from '../../../components/schools/EditSchoolModal';
 import { CreateUserDrawer } from '../../../components/users/CreateUserDrawer';
 import { UpdateUserModal } from '../../../components/users/UpdateUserModal';
 import { BulkImportModal } from '../../../components/schools/BulkImportModal';
-import { ShieldCheck, Search, Edit2, Building2, Loader2, X, Users as UsersIcon, FileSpreadsheet, ShieldAlert, UserPlus, Database, UploadCloud, Sparkles, Cpu } from 'lucide-react';
+import { ShieldCheck, Search, Edit2, Building2, Loader2, X, Users as UsersIcon, FileSpreadsheet, ShieldAlert, UserPlus, Database, UploadCloud, Sparkles, Cpu, Gauge } from 'lucide-react';
 import type { User, School, UserStats } from '../../../types';
 import { Pagination } from '../../../components/ui/pagination';
 import { SkeletonRoleDeck, SkeletonRoster } from '../../../components/ui/skeleton';
 import { SuperAdminAuditLogViewer } from '../../../components/audit/SuperAdminAuditLogViewer';
+import { SuperAdminAIQuotaMeter } from '../../../components/ai-quota/SuperAdminAIQuotaMeter';
+import { AIQuotaSummaryStrip } from '../../../components/ai-quota/AIQuotaSummaryStrip';
 import { DemoAccountsCard } from '../../../components/dashboards/DemoAccountsCard';
 import { SHOW_SLM_BENCHMARKS_UI } from '../../../constants/features';
 
@@ -23,7 +25,7 @@ export const SuperAdminDashboardMobile: React.FC = () => {
   const [currentPage, setCurrentPage] = useState<number>(1);
   const pageSize = 10;
   const [schools, setSchools] = useState<School[]>([]);
-  const [activeTab, setActiveTab] = useState<'accounts' | 'schools' | 'demos' | 'logs'>('accounts');
+  const [activeTab, setActiveTab] = useState<'accounts' | 'schools' | 'demos' | 'ai-quota' | 'logs'>('accounts');
   const [isInitialLoading, setIsInitialLoading] = useState<boolean>(true);
   const [isUpdatingUsers, setIsUpdatingUsers] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -180,49 +182,56 @@ export const SuperAdminDashboardMobile: React.FC = () => {
       </div>
 
       {/* ── Role Count Summary Chips ── */}
-      {activeTab !== 'logs' && (
-        <div className="grid grid-cols-2 gap-2">
-          <div className="p-3 rounded-card bg-forest text-white shadow-xs flex justify-between items-center">
-            <span className="text-xs font-heading font-medium">Admins</span>
-            <span className="font-heading font-bold text-lg">
-              {(userStats?.super_admin ?? users.filter((u) => u.role_label === 'Super Admin').length) +
-               (userStats?.school_admin ?? users.filter((u) => u.role_label === 'School Admin').length)}
-            </span>
+      {activeTab !== 'logs' && activeTab !== 'ai-quota' && (
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-2">
+            <div className="p-3 rounded-card bg-forest text-white shadow-xs flex justify-between items-center">
+              <span className="text-xs font-heading font-medium">Admins</span>
+              <span className="font-heading font-bold text-lg">
+                {(userStats?.super_admin ?? users.filter((u) => u.role_label === 'Super Admin').length) +
+                 (userStats?.school_admin ?? users.filter((u) => u.role_label === 'School Admin').length)}
+              </span>
+            </div>
+            <div className="p-3 rounded-card bg-surface border border-border shadow-xs flex justify-between items-center">
+              <span className="text-xs font-heading font-medium text-ink/80">Teachers</span>
+              <span className="font-heading font-bold text-lg text-ink">
+                {userStats?.teacher ?? users.filter((u) => u.role_label === 'Teacher').length}
+              </span>
+            </div>
           </div>
-          <div className="p-3 rounded-card bg-surface border border-border shadow-xs flex justify-between items-center">
-            <span className="text-xs font-heading font-medium text-ink/80">Teachers</span>
-            <span className="font-heading font-bold text-lg text-ink">
-              {userStats?.teacher ?? users.filter((u) => u.role_label === 'Teacher').length}
-            </span>
-          </div>
+
+          <AIQuotaSummaryStrip
+            variant="mobile"
+            onOpenMeter={() => setActiveTab('ai-quota')}
+          />
         </div>
       )}
 
-      {/* ── View Mode Switcher (Accounts vs Schools vs Demos vs Logs) ── */}
-      <div className="grid grid-cols-4 gap-1 p-1 bg-surface-muted rounded-pill border border-border">
+      {/* ── View Mode Switcher (Accounts vs Schools vs Demos vs AI Quota vs Logs) ── */}
+      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar p-1 bg-surface-muted rounded-pill border border-border">
         <button
           type="button"
           onClick={() => setActiveTab('accounts')}
-          className={`py-1.5 px-1.5 rounded-pill text-[10px] sm:text-[11px] font-heading font-semibold transition-all flex items-center justify-center gap-1 ${
+          className={`flex-1 min-w-[74px] py-1.5 px-2 rounded-pill text-[10px] sm:text-[11px] font-heading font-semibold transition-all flex items-center justify-center gap-1 whitespace-nowrap ${
             activeTab === 'accounts'
               ? 'bg-forest text-white shadow-xs'
               : 'text-ink/60 hover:text-ink'
           }`}
         >
-          <UsersIcon className="w-3 h-3" />
+          <UsersIcon className="w-3 h-3 shrink-0" />
           <span>Accounts</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('schools')}
-          className={`py-1.5 px-1.5 rounded-pill text-[10px] sm:text-[11px] font-heading font-semibold transition-all flex items-center justify-center gap-1 ${
+          className={`flex-1 min-w-[70px] py-1.5 px-2 rounded-pill text-[10px] sm:text-[11px] font-heading font-semibold transition-all flex items-center justify-center gap-1 whitespace-nowrap ${
             activeTab === 'schools'
               ? 'bg-forest text-white shadow-xs'
               : 'text-ink/60 hover:text-ink'
           }`}
         >
-          <Building2 className="w-3 h-3" />
+          <Building2 className="w-3 h-3 shrink-0" />
           <span>Schools</span>
         </button>
 
@@ -230,31 +239,47 @@ export const SuperAdminDashboardMobile: React.FC = () => {
           type="button"
           id="mobile-tab-demos-btn"
           onClick={() => setActiveTab('demos')}
-          className={`py-1.5 px-1.5 rounded-pill text-[10px] sm:text-[11px] font-heading font-semibold transition-all flex items-center justify-center gap-1 ${
+          className={`flex-1 min-w-[68px] py-1.5 px-2 rounded-pill text-[10px] sm:text-[11px] font-heading font-semibold transition-all flex items-center justify-center gap-1 whitespace-nowrap ${
             activeTab === 'demos'
               ? 'bg-forest text-white shadow-xs'
               : 'text-ink/60 hover:text-ink'
           }`}
         >
-          <Sparkles className="w-3 h-3 text-forest" />
+          <Sparkles className="w-3 h-3 text-forest shrink-0" />
           <span>Demos</span>
         </button>
 
         <button
           type="button"
+          id="mobile-tab-ai-quota-btn"
+          onClick={() => setActiveTab('ai-quota')}
+          className={`flex-1 min-w-[72px] py-1.5 px-2 rounded-pill text-[10px] sm:text-[11px] font-heading font-semibold transition-all flex items-center justify-center gap-1 whitespace-nowrap ${
+            activeTab === 'ai-quota'
+              ? 'bg-forest text-white shadow-xs'
+              : 'text-ink/60 hover:text-ink'
+          }`}
+        >
+          <Gauge className={`w-3 h-3 shrink-0 ${activeTab === 'ai-quota' ? 'text-lime' : 'text-forest'}`} />
+          <span>AI Quota</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab('logs')}
-          className={`py-1.5 px-1.5 rounded-pill text-[10px] sm:text-[11px] font-heading font-semibold transition-all flex items-center justify-center gap-1 ${
+          className={`flex-1 min-w-[60px] py-1.5 px-2 rounded-pill text-[10px] sm:text-[11px] font-heading font-semibold transition-all flex items-center justify-center gap-1 whitespace-nowrap ${
             activeTab === 'logs'
               ? 'bg-forest text-white shadow-xs'
               : 'text-ink/60 hover:text-ink'
           }`}
         >
-          <ShieldAlert className="w-3 h-3 text-ember" />
+          <ShieldAlert className="w-3 h-3 text-ember shrink-0" />
           <span>Logs</span>
         </button>
       </div>
 
       {activeTab === 'logs' && <SuperAdminAuditLogViewer />}
+
+      {activeTab === 'ai-quota' && <SuperAdminAIQuotaMeter variant="mobile" />}
 
       {activeTab === 'demos' && <DemoAccountsCard variant="mobile" />}
 

@@ -633,4 +633,93 @@ class SystemSmokeTestCommandTests(TestCase):
         self.assertEqual(payload["failed_gates"], 0)
 
 
+class AIQuotaMeterTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        for cap_name in CapabilityName.values:
+            Capability.objects.get_or_create(name=cap_name)
+
+        self.superadmin = User.objects.create_superuser(
+            username="quota_superadmin",
+            email="quota@sys.com",
+            password="password123",
+        )
+        grant_super_admin_defaults(self.superadmin)
+
+        self.teacher = User.objects.create_user(
+            username="quota_teacher",
+            email="teacher@sys.com",
+            password="password123",
+        )
+
+    def test_ai_quota_requires_super_admin_capability(self):
+        unauth = self.client.get("/api/ai-quota/")
+        self.assertEqual(unauth.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        self.client.force_authenticate(user=self.teacher)
+        forbidden = self.client.get("/api/ai-quota/")
+        self.assertEqual(forbidden.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_ai_quota_records_calls_switches_and_calibration(self):
+        from core.ai_quota import clear_all_ai_cooldowns, record_gemini_call, record_model_switch
+
+        clear_all_ai_cooldowns()
+        record_gemini_call(
+            "gemini-3.5-flash-lite",
+            status="RATE_LIMITED",
+            feature="paper_generation",
+            error_message="HTTP 429",
+            cooldown_seconds=60.0,
+        )
+        record_model_switch(
+            "gemini-3.5-flash-lite",
+            "gemini-3.5-flash",
+            reason="HTTP 429",
+            feature="paper_generation",
+        )
+        record_gemini_call(
+            "gemini-3.5-flash",
+            status="OK",
+            feature="paper_generation",
+            usage_metadata={"promptTokenCount": 500, "candidatesTokenCount": 300, "totalTokenCount": 800},
+        )
+
+        self.client.force_authenticate(user=self.superadmin)
+        res = self.client.get("/api/ai-quota/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        data = res.data
+        self.assertEqual(data["active_model"], "gemini-3.5-flash")
+        self.assertEqual(data["last_switch"]["from_model"], "gemini-3.5-flash-lite")
+        self.assertEqual(data["last_switch"]["to_model"], "gemini-3.5-flash")
+        self.assertGreaterEqual(data["summary"]["total_calls_today"], 2)
+        self.assertGreaterEqual(data["summary"]["total_rate_limited_today"], 1)
+        self.assertEqual(data["summary"]["total_tokens_today"], 800)
+
+        # Calibrate limit + baseline offset
+        patch_res = self.client.patch(
+            "/api/ai-quota/",
+            {
+                "model_name": "gemini-3.5-flash",
+                "rpd_limit": 500,
+                "rpm_limit": 20,
+                "baseline_used_offset": 40,
+            },
+            format="json",
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        flash_entry = next(m for m in patch_res.data["models"] if m["model_name"] == "gemini-3.5-flash")
+        self.assertEqual(flash_entry["rpd_limit"], 500)
+        self.assertEqual(flash_entry["rpm_limit"], 20)
+        self.assertEqual(flash_entry["baseline_used_offset"], 40)
+        self.assertEqual(flash_entry["rpd_used"], 41)
+        self.assertEqual(flash_entry["rpd_remaining"], 459)
+
+        # Reset cooldowns action
+        reset_res = self.client.patch("/api/ai-quota/", {"action": "reset_cooldowns"}, format="json")
+        self.assertEqual(reset_res.status_code, status.HTTP_200_OK)
+        lite_entry = next(m for m in reset_res.data["models"] if m["model_name"] == "gemini-3.5-flash-lite")
+        self.assertEqual(lite_entry["cooldown_remaining_sec"], 0)
+
+
+
 

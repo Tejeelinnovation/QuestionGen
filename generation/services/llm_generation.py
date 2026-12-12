@@ -26,6 +26,7 @@ from generation.duplicate_detector import DuplicateQuestionDetector
 from generation.interfaces import QuestionDraft, QuestionGenerationService
 from generation.services.seeded_bank import SeededBankGenerationService
 from generation.token_budget import TokenBudgetManager
+from core.ai_quota import record_gemini_call, record_model_switch
 
 logger = logging.getLogger(__name__)
 
@@ -549,7 +550,14 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                 seen.add(m)
                 deduped_models.append(m)
 
-        for model in deduped_models:
+        for model_idx, model in enumerate(deduped_models):
+            if model_idx > 0:
+                record_model_switch(
+                    deduped_models[model_idx - 1],
+                    model,
+                    reason="Fallback after rate limit or error",
+                    feature="paper_generation",
+                )
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={self.api_key}"
             payload = {
                 "contents": [
@@ -572,19 +580,46 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                     resp = requests.post(url, json=payload, timeout=120)
                     if resp.status_code == 200:
                         res_data = resp.json()
+                        record_gemini_call(
+                            model,
+                            status="OK",
+                            feature="paper_generation",
+                            usage_metadata=res_data.get("usageMetadata"),
+                        )
                         candidates = res_data.get("candidates", [])
                         if candidates:
                             parts = candidates[0].get("content", {}).get("parts", [])
                             if parts:
                                 return parts[0].get("text", "")
                     elif resp.status_code in (429, 503):
+                        record_gemini_call(
+                            model,
+                            status="RATE_LIMITED",
+                            feature="paper_generation",
+                            error_message=f"HTTP {resp.status_code}",
+                            cooldown_seconds=60.0,
+                        )
                         logger.warning(f"Demand throttle (HTTP {resp.status_code}) on model {model}. Retrying after backoff...")
                         time.sleep(3 * (attempt + 1))
                         continue
                     else:
+                        record_gemini_call(
+                            model,
+                            status="NOT_FOUND" if resp.status_code == 404 else "ERROR",
+                            feature="paper_generation",
+                            error_message=f"HTTP {resp.status_code}: {resp.text[:120]}",
+                            cooldown_seconds=300.0 if resp.status_code == 404 else 60.0,
+                        )
                         logger.warning(f"Model {model} returned status {resp.status_code}: {resp.text[:120]}")
                         break
                 except requests.exceptions.RequestException as e:
+                    record_gemini_call(
+                        model,
+                        status="ERROR",
+                        feature="paper_generation",
+                        error_message=str(e)[:200],
+                        cooldown_seconds=60.0,
+                    )
                     logger.warning(f"Network error on model {model} (attempt {attempt + 1}): {e}")
                     time.sleep(2 * (attempt + 1))
 

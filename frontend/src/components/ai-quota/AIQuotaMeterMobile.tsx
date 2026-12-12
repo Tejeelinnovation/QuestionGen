@@ -1,0 +1,225 @@
+import React from 'react';
+import type { AIQuotaModelEntry, AIQuotaSnapshot } from '../../api/aiQuota';
+import { MOTION, getStaggerDelay } from '../../lib/motion';
+import { AIQuotaRing } from './AIQuotaRing';
+import {
+  formatCompactTokens,
+  formatFeatureLabel,
+  formatResetCountdown,
+  getModelStatusBadgeClass,
+  getModelStatusLabel,
+} from './quotaHelpers';
+import {
+  Activity,
+  ArrowRightLeft,
+  Info,
+  RefreshCw,
+  RotateCcw,
+  SlidersHorizontal,
+} from 'lucide-react';
+
+interface AIQuotaMeterMobileProps {
+  snapshot: AIQuotaSnapshot;
+  isRefreshing: boolean;
+  isMutating: boolean;
+  onRefresh: () => void;
+  onResetCooldowns: () => void;
+  onOpenCalibrate: (model: AIQuotaModelEntry) => void;
+}
+
+export const AIQuotaMeterMobile: React.FC<AIQuotaMeterMobileProps> = ({
+  snapshot,
+  isRefreshing,
+  isMutating,
+  onRefresh,
+  onResetCooldowns,
+  onOpenCalibrate,
+}) => {
+  const { summary, models, feature_breakdown, last_switch } = snapshot;
+
+  return (
+    <div className="space-y-3.5 pb-6">
+      {/* ── Compact Mobile Hero Card (Directly inspired by user screenshot) ── */}
+      <div
+        style={getStaggerDelay(0, true)}
+        className={`animate-card-enter ${MOTION.touch.card.className} bg-forest text-white rounded-card p-4 shadow-card space-y-3`}
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-white/15 pb-2.5">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Activity className="w-4 h-4 text-lime shrink-0" />
+            <span className="font-heading font-bold text-sm truncate">Gemini Models</span>
+          </div>
+          <span className="pill pill-lime text-[10px] font-bold shrink-0">
+            {snapshot.active_model_display}
+          </span>
+        </div>
+
+        {/* Row 1: Daily RPD Limit + Ring */}
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <div className="text-xs font-heading font-semibold text-white">Daily limit (RPD)</div>
+            <div className="text-[11px] text-white/75 font-mono">
+              Resets in {formatResetCountdown(snapshot.daily_reset_in_seconds)} • {summary.active_rpd_used}/
+              {summary.active_rpd_limit}
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="font-heading font-bold text-sm text-white">
+              {Math.round(summary.active_rpd_remaining_pct)}% left
+            </span>
+            <AIQuotaRing remainingPct={summary.active_rpd_remaining_pct} size={28} strokeWidth={3} onDark />
+          </div>
+        </div>
+
+        {/* Row 2: 1-Min Burst RPM + Ring */}
+        <div className="flex items-center justify-between gap-3 pt-1 border-t border-white/10">
+          <div>
+            <div className="text-xs font-heading font-semibold text-white">1m burst limit (RPM)</div>
+            <div className="text-[11px] text-white/75 font-mono">
+              {summary.active_rpm_reset_in_seconds > 0
+                ? `Resets in ${summary.active_rpm_reset_in_seconds}s`
+                : 'Window clear'}{' '}
+              • {summary.active_rpm_used}/{summary.active_rpm_limit}
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="font-heading font-bold text-sm text-lime">
+              {Math.round(summary.active_rpm_remaining_pct)}% left
+            </span>
+            <AIQuotaRing remainingPct={summary.active_rpm_remaining_pct} size={28} strokeWidth={3} onDark />
+          </div>
+        </div>
+
+        {last_switch && (
+          <div className="rounded-sm bg-ember/30 border border-ember/40 px-2.5 py-2 text-[11px] flex items-center gap-1.5">
+            <ArrowRightLeft className="w-3.5 h-3.5 text-lime shrink-0" />
+            <span className="truncate">
+              Switched: {last_switch.from_model} → {last_switch.to_model}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* ── Quick Stats + Action Row ── */}
+      <div className="grid grid-cols-3 gap-2">
+        <div className="p-2.5 rounded-card bg-surface border border-border text-center">
+          <div className="text-[10px] font-mono text-ink/55">CALLS</div>
+          <div className="font-heading font-bold text-lg text-ink">{summary.total_calls_today}</div>
+        </div>
+        <div className="p-2.5 rounded-card bg-surface border border-border text-center">
+          <div className="text-[10px] font-mono text-ink/55">429 HITS</div>
+          <div
+            className={`font-heading font-bold text-lg ${
+              summary.total_rate_limited_today > 0 ? 'text-ember' : 'text-ink'
+            }`}
+          >
+            {summary.total_rate_limited_today}
+          </div>
+        </div>
+        <div className="p-2.5 rounded-card bg-surface border border-border text-center">
+          <div className="text-[10px] font-mono text-ink/55">TOKENS</div>
+          <div className="font-heading font-bold text-lg text-ink">
+            {formatCompactTokens(summary.total_tokens_today)}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          disabled={isRefreshing}
+          onClick={onRefresh}
+          className="flex-1 min-h-[42px] px-3 py-2 rounded-pill bg-forest text-white text-xs font-heading font-semibold inline-flex items-center justify-center gap-1.5 active:scale-95 transition-transform duration-100 cursor-pointer disabled:opacity-60"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+          <span>Refresh</span>
+        </button>
+        <button
+          type="button"
+          disabled={isMutating}
+          onClick={onResetCooldowns}
+          className="flex-1 min-h-[42px] px-3 py-2 rounded-pill border border-border bg-surface text-ink text-xs font-heading font-semibold inline-flex items-center justify-center gap-1.5 active:scale-95 transition-transform duration-100 cursor-pointer disabled:opacity-50"
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+          <span>Clear Cooldowns</span>
+        </button>
+      </div>
+
+      {/* ── Horizontal Scrollable Feature Usage Chips ── */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+        {feature_breakdown.map((feat) => (
+          <div
+            key={feat.key}
+            className="px-3 py-1.5 rounded-pill bg-surface border border-border text-[11px] whitespace-nowrap shrink-0 flex items-center gap-1.5"
+          >
+            <span className="text-ink/75">{feat.label}:</span>
+            <span className="font-mono font-bold text-forest">{feat.calls_today}</span>
+          </div>
+        ))}
+      </div>
+
+      {/* ── Single-Column Model Stack ── */}
+      <div className="space-y-2.5">
+        <div className="text-[11px] font-mono text-ink/60 px-0.5 uppercase">
+          Model Priority Stack ({models.length})
+        </div>
+
+        {models.map((m, idx) => (
+          <div
+            key={m.model_name}
+            style={getStaggerDelay(idx, true)}
+            className={`animate-card-enter ${MOTION.touch.card.className} p-3.5 rounded-card border space-y-2.5 ${
+              m.is_active_now ? 'bg-forest/5 border-forest/40' : 'bg-surface border-border'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-heading font-bold text-sm text-ink truncate">
+                  #{m.priority_rank} {m.display_name}
+                </div>
+                <div className="font-mono text-[10px] text-ink/55 truncate">{m.model_name}</div>
+              </div>
+              <span className={`pill text-[10px] shrink-0 ${getModelStatusBadgeClass(m.status)}`}>
+                {getModelStatusLabel(m)}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/50">
+              <div className="flex items-center gap-2.5">
+                <AIQuotaRing remainingPct={m.rpd_remaining_pct} size={32} strokeWidth={3} />
+                <div>
+                  <div className="font-heading font-bold text-xs text-ink">
+                    {Math.round(m.rpd_remaining_pct)}% left ({m.rpd_remaining})
+                  </div>
+                  <div className="font-mono text-[10px] text-ink/60">
+                    {m.rpd_used}/{m.rpd_limit} RPD • {m.rpm_used}/{m.rpm_limit} RPM
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onOpenCalibrate(m)}
+                className="px-3 py-1.5 rounded-pill border border-border bg-bg text-ink text-xs font-heading font-semibold inline-flex items-center gap-1 active:scale-95 transition-transform duration-100 cursor-pointer shrink-0"
+              >
+                <SlidersHorizontal className="w-3 h-3 text-forest" />
+                <span>Calibrate</span>
+              </button>
+            </div>
+
+            {m.last_feature && (
+              <div className="text-[10px] text-ink/55 font-mono">
+                Last: {formatFeatureLabel(m.last_feature)}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <div className="rounded-card border border-border bg-surface-muted/70 p-3 text-[11px] text-ink/70 flex items-start gap-2">
+        <Info className="w-3.5 h-3.5 text-forest shrink-0 mt-0.5" />
+        <span>{snapshot.tracking_note}</span>
+      </div>
+    </div>
+  );
+};

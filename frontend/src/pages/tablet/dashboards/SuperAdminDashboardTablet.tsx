@@ -8,17 +8,19 @@ import { EditSchoolModal } from '../../../components/schools/EditSchoolModal';
 import { CreateUserDrawer } from '../../../components/users/CreateUserDrawer';
 import { UpdateUserModal } from '../../../components/users/UpdateUserModal';
 import { BulkImportModal } from '../../../components/schools/BulkImportModal';
-import { Edit2, Building2, Search, Loader2, X, FileSpreadsheet, ShieldAlert, Users as UsersIcon, UserPlus, Cpu } from 'lucide-react';
+import { Edit2, Building2, Search, Loader2, X, FileSpreadsheet, ShieldAlert, Users as UsersIcon, UserPlus, Cpu, Gauge } from 'lucide-react';
 import type { User, School, UserStats } from '../../../types';
 import { Pagination } from '../../../components/ui/pagination';
 import { SkeletonRoleDeck, SkeletonRoster, Skeleton } from '../../../components/ui/skeleton';
 import { SuperAdminAuditLogViewer } from '../../../components/audit/SuperAdminAuditLogViewer';
+import { SuperAdminAIQuotaMeter } from '../../../components/ai-quota/SuperAdminAIQuotaMeter';
+import { AIQuotaSummaryStrip } from '../../../components/ai-quota/AIQuotaSummaryStrip';
 import { DemoAccountsCard } from '../../../components/dashboards/DemoAccountsCard';
 import { SHOW_SLM_BENCHMARKS_UI } from '../../../constants/features';
 
 export const SuperAdminDashboardTablet: React.FC = () => {
   const { user: currentUser } = useAuth();
-  const [activeTab, setActiveTab] = useState<'directory' | 'logs'>('directory');
+  const [activeTab, setActiveTab] = useState<'directory' | 'logs' | 'ai-quota'>('directory');
   const [users, setUsers] = useState<User[]>([]);
   const [totalUsersCount, setTotalUsersCount] = useState<number>(0);
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -200,12 +202,32 @@ export const SuperAdminDashboardTablet: React.FC = () => {
           <span>System & Proctoring Audit Logs</span>
           <span className="w-2 h-2 rounded-full bg-ember animate-pulse" />
         </button>
+
+        <button
+          type="button"
+          id="superadmin-tablet-tab-ai-quota"
+          onClick={() => setActiveTab('ai-quota')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-pill text-xs font-heading font-semibold transition-all cursor-pointer ${
+            activeTab === 'ai-quota'
+              ? 'bg-forest text-white shadow-2xs'
+              : 'bg-surface border border-border text-ink/70 hover:text-ink hover:bg-surface-muted'
+          }`}
+        >
+          <Gauge className={`w-3.5 h-3.5 ${activeTab === 'ai-quota' ? 'text-lime' : 'text-forest'}`} />
+          <span>AI Quota Meter</span>
+        </button>
       </div>
 
       {activeTab === 'logs' && <SuperAdminAuditLogViewer />}
 
+      {activeTab === 'ai-quota' && <SuperAdminAIQuotaMeter variant="tablet" />}
+
       {activeTab === 'directory' && (
         <>
+          <AIQuotaSummaryStrip
+            variant="tablet"
+            onOpenMeter={() => setActiveTab('ai-quota')}
+          />
           {isInitialLoading && (
             <div className="space-y-6" aria-label="Loading tablet dashboard skeleton">
               <SkeletonRoleDeck />

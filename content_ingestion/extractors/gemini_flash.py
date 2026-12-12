@@ -25,6 +25,7 @@ from django.conf import settings
 
 from .base import BaseExtractor
 from .digital_parser import DigitalPdfExtractor
+from core.ai_quota import record_gemini_call
 
 logger = logging.getLogger(__name__)
 
@@ -121,12 +122,25 @@ class GeminiFlashExtractor(BaseExtractor):
         try:
             response = requests.post(url, json=payload, timeout=30)
             if response.status_code != 200:
+                record_gemini_call(
+                    self.model_name,
+                    status="RATE_LIMITED" if response.status_code in (429, 503) else "ERROR",
+                    feature="content_ingestion",
+                    error_message=f"HTTP {response.status_code}",
+                    cooldown_seconds=60.0 if response.status_code in (429, 503) else None,
+                )
                 logger.warning(
                     f"Gemini API returned status {response.status_code}: {response.text[:200]}. Falling back to DigitalPdfExtractor."
                 )
                 return self.fallback_extractor.extract_page(doc, page_number)
 
             res_json = response.json()
+            record_gemini_call(
+                self.model_name,
+                status="OK",
+                feature="content_ingestion",
+                usage_metadata=res_json.get("usageMetadata"),
+            )
             content_text = (
                 res_json.get("candidates", [{}])[0]
                 .get("content", {})
@@ -151,5 +165,11 @@ class GeminiFlashExtractor(BaseExtractor):
             }
 
         except Exception as e:
+            record_gemini_call(
+                self.model_name,
+                status="ERROR",
+                feature="content_ingestion",
+                error_message=str(e)[:200],
+            )
             logger.error(f"Error calling Gemini Vision API: {e}. Falling back to DigitalPdfExtractor.")
             return self.fallback_extractor.extract_page(doc, page_number)

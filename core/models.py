@@ -89,3 +89,57 @@ class AuditLog(models.Model):
     def __str__(self) -> str:
         actor = self.user_id or "system"
         return f"[{self.timestamp}] {actor} → {self.action} on {self.target_type}:{self.target_id}"
+
+
+class AIModelDailyUsage(models.Model):
+    """
+    Aggregated daily Gemini API telemetry per model aligned to Google's
+    Pacific Time (America/Los_Angeles) quota reset day.
+    """
+
+    model_name = models.CharField(max_length=120, db_index=True)
+    quota_date = models.DateField(db_index=True)
+    requests_total = models.PositiveIntegerField(default=0)
+    requests_succeeded = models.PositiveIntegerField(default=0)
+    requests_rate_limited = models.PositiveIntegerField(default=0)
+    requests_errored = models.PositiveIntegerField(default=0)
+    baseline_used_offset = models.PositiveIntegerField(default=0)
+    prompt_tokens = models.BigIntegerField(default=0)
+    output_tokens = models.BigIntegerField(default=0)
+    total_tokens = models.BigIntegerField(default=0)
+    last_status = models.CharField(max_length=32, default="IDLE")
+    last_error = models.CharField(max_length=255, blank=True, default="")
+    last_feature = models.CharField(max_length=64, blank=True, default="")
+    feature_counts = models.JSONField(default=dict, blank=True)
+    last_called_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        unique_together = ("model_name", "quota_date")
+        ordering = ["-quota_date", "model_name"]
+        verbose_name = "AI Model Daily Usage"
+        verbose_name_plural = "AI Model Daily Usages"
+
+    def __str__(self) -> str:
+        return f"{self.quota_date} | {self.model_name}: {self.requests_total} reqs ({self.last_status})"
+
+
+class AIModelQuotaOverride(models.Model):
+    """
+    Super Admin configurable RPM/RPD/TPM limits per Gemini model so the
+    quota meter stays accurate across Free Tier changes or Paid Tier upgrades.
+    """
+
+    model_name = models.CharField(max_length=120, unique=True)
+    rpm_limit = models.PositiveIntegerField(default=15)
+    rpd_limit = models.PositiveIntegerField(default=1000)
+    tpm_limit = models.PositiveIntegerField(default=250000)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["model_name"]
+        verbose_name = "AI Model Quota Override"
+        verbose_name_plural = "AI Model Quota Overrides"
+
+    def __str__(self) -> str:
+        return f"{self.model_name} (RPM={self.rpm_limit}, RPD={self.rpd_limit})"
+

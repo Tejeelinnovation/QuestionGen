@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 from django.conf import settings
 
+from core.ai_quota import record_gemini_call, record_model_switch
 from generation.services.llm_generation import LLMQuestionGenerationService
 
 logger = logging.getLogger(__name__)
@@ -227,16 +228,44 @@ def _invoke_single_model(
         try:
             resp = requests.post(url, json=payload, timeout=timeout)
             if resp.status_code == 429:
+                record_gemini_call(
+                    model_name,
+                    status="RATE_LIMITED",
+                    feature="pyq_extraction",
+                    error_message=f"HTTP 429 on {model_name}",
+                    cooldown_seconds=COOLDOWN_TRANSIENT_SECONDS,
+                )
                 return None, "rate_limited", f"HTTP 429 on {model_name}: {resp.text[:180]}", COOLDOWN_TRANSIENT_SECONDS
             if resp.status_code == 404:
+                record_gemini_call(
+                    model_name,
+                    status="NOT_FOUND",
+                    feature="pyq_extraction",
+                    error_message=f"HTTP 404 on {model_name}",
+                    cooldown_seconds=COOLDOWN_NOT_FOUND_SECONDS,
+                )
                 return None, "error", f"HTTP 404 on {model_name}", COOLDOWN_NOT_FOUND_SECONDS
             if resp.status_code in (500, 502, 503, 504):
+                record_gemini_call(
+                    model_name,
+                    status="RATE_LIMITED" if resp.status_code == 503 else "ERROR",
+                    feature="pyq_extraction",
+                    error_message=f"HTTP {resp.status_code} on {model_name}",
+                    cooldown_seconds=COOLDOWN_TRANSIENT_SECONDS,
+                )
                 return None, "error", f"HTTP {resp.status_code} on {model_name}", COOLDOWN_TRANSIENT_SECONDS
 
             resp.raise_for_status()
             data = resp.json()
             candidates = data.get("candidates") or []
             if not candidates:
+                record_gemini_call(
+                    model_name,
+                    status="ERROR",
+                    feature="pyq_extraction",
+                    usage_metadata=data.get("usageMetadata"),
+                    error_message="Empty candidates",
+                )
                 return None, "error", f"Empty candidates on {model_name} ({data.get('promptFeedback')})", None
 
             cand0 = candidates[0]
@@ -247,6 +276,13 @@ def _invoke_single_model(
             if finish_reason == "RECITATION" or not raw_text:
                 status_tag = "recitation" if finish_reason == "RECITATION" else "error"
                 err_msg = f"Gemini {model_name} stopped with finishReason={finish_reason or 'empty'}"
+                record_gemini_call(
+                    model_name,
+                    status="ERROR",
+                    feature="pyq_extraction",
+                    usage_metadata=data.get("usageMetadata"),
+                    error_message=err_msg,
+                )
                 if allow_recitation_fallback and attempt_idx == 0:
                     active_parts, active_sys, active_temp = _build_recitation_fallback_args(active_parts)
                     continue
@@ -254,14 +290,47 @@ def _invoke_single_model(
 
             parsed = _repair_or_recover_json(raw_text, finish_reason)
             if parsed is not None:
+                record_gemini_call(
+                    model_name,
+                    status="OK",
+                    feature="pyq_extraction",
+                    usage_metadata=data.get("usageMetadata"),
+                )
                 return parsed, "ok", None, None
 
+            record_gemini_call(
+                model_name,
+                status="ERROR",
+                feature="pyq_extraction",
+                usage_metadata=data.get("usageMetadata"),
+                error_message=f"Unparseable JSON ({finish_reason})",
+            )
             return None, "error", f"Unparseable JSON on {model_name} ({finish_reason}, {len(raw_text)} chars)", None
         except requests.Timeout as exc:
+            record_gemini_call(
+                model_name,
+                status="ERROR",
+                feature="pyq_extraction",
+                error_message=f"Timeout: {str(exc)[:140]}",
+                cooldown_seconds=COOLDOWN_TRANSIENT_SECONDS,
+            )
             return None, "error", f"Timeout on {model_name}: {str(exc)[:140]}", COOLDOWN_TRANSIENT_SECONDS
         except requests.RequestException as exc:
+            record_gemini_call(
+                model_name,
+                status="ERROR",
+                feature="pyq_extraction",
+                error_message=str(exc)[:160],
+                cooldown_seconds=COOLDOWN_TRANSIENT_SECONDS,
+            )
             return None, "error", f"Request error on {model_name}: {str(exc)[:160]}", COOLDOWN_TRANSIENT_SECONDS
         except Exception as exc:
+            record_gemini_call(
+                model_name,
+                status="ERROR",
+                feature="pyq_extraction",
+                error_message=str(exc)[:160],
+            )
             return None, "error", f"Parse error on {model_name}: {str(exc)[:160]}", None
 
     return None, "error", f"Exhausted attempts on {model_name}", None
@@ -302,7 +371,14 @@ def call_gemini_parts_with_status(
         if all_cooled and round_idx == 0:
             time.sleep(1.5)
 
-        for model_name in candidate_models:
+        for cand_idx, model_name in enumerate(candidate_models):
+            if cand_idx > 0:
+                record_model_switch(
+                    candidate_models[cand_idx - 1],
+                    model_name,
+                    reason=last_err or last_status or "Rate limit / fallback",
+                    feature="pyq_extraction",
+                )
             parsed, status_tag, err_msg, cooldown_sec = _invoke_single_model(
                 api_key=api_key,
                 model_name=model_name,

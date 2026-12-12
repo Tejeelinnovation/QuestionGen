@@ -9,7 +9,7 @@ import psycopg2
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE_DIR)
 
-DB_URL = "postgresql://neondb_owner:npg_92RniLMuEgVT@ep-sparkling-pine-aevzp49y.c-2.us-east-2.aws.neon.tech/neondb?sslmode=require"
+from scripts.db_env import get_unpooled_database_url
 
 def restore_from_sql(sql_file="backup_current_db.sql"):
     filepath = os.path.join(BASE_DIR, sql_file)
@@ -23,7 +23,7 @@ def restore_from_sql(sql_file="backup_current_db.sql"):
         
     print("Connecting to database and applying restore...")
     t0 = time.time()
-    conn = psycopg2.connect(DB_URL)
+    conn = psycopg2.connect(get_unpooled_database_url())
     conn.autocommit = True
     cur = conn.cursor()
     

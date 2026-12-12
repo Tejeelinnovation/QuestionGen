@@ -421,4 +421,80 @@ class BenchmarkResultsView(APIView):
         }, status=status.HTTP_200_OK)
 
 
+class AIQuotaMeterView(APIView):
+    """
+    GET   /api/ai-quota/  -> Live Gemini API quota meter, active model & switch status.
+    PATCH /api/ai-quota/  -> Update model limits, calibration offset, or clear cooldowns.
+
+    Strictly gated to Super Administrators (`CREATE_SCHOOL` capability or superuser).
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    @staticmethod
+    def _has_super_admin_access(user) -> bool:
+        return bool(
+            user
+            and (
+                user.is_superuser
+                or (hasattr(user, "has_capability") and user.has_capability("CREATE_SCHOOL"))
+            )
+        )
+
+    def get(self, request):
+        if not self._has_super_admin_access(request.user):
+            return Response(
+                {"detail": "Only Super Administrators can inspect AI model quota telemetry."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        from core.ai_quota import get_ai_quota_snapshot
+
+        return Response(get_ai_quota_snapshot(), status=status.HTTP_200_OK)
+
+    def patch(self, request):
+        if not self._has_super_admin_access(request.user):
+            return Response(
+                {"detail": "Only Super Administrators can modify AI quota configuration."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        from core.ai_quota import (
+            clear_all_ai_cooldowns,
+            get_ai_quota_snapshot,
+            reset_daily_usage_counter,
+            update_model_quota_config,
+        )
+
+        data = request.data if isinstance(request.data, dict) else {}
+        action = str(data.get("action") or "").strip().lower()
+
+        if action == "reset_cooldowns":
+            clear_all_ai_cooldowns()
+            return Response(get_ai_quota_snapshot(), status=status.HTTP_200_OK)
+
+        if action == "reset_today":
+            reset_daily_usage_counter(data.get("model_name"))
+            return Response(get_ai_quota_snapshot(), status=status.HTTP_200_OK)
+
+        model_name = str(data.get("model_name") or "").strip()
+        if not model_name:
+            return Response(
+                {"detail": "Provide 'model_name' or a valid 'action' ('reset_cooldowns', 'reset_today')."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            update_model_quota_config(
+                model_name,
+                rpm_limit=data.get("rpm_limit"),
+                rpd_limit=data.get("rpd_limit"),
+                tpm_limit=data.get("tpm_limit"),
+                baseline_used_offset=data.get("baseline_used_offset"),
+            )
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(get_ai_quota_snapshot(), status=status.HTTP_200_OK)
+
+
+
 
