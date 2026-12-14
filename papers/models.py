@@ -13,6 +13,7 @@ Design Principles:
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from django.conf import settings
@@ -42,6 +43,13 @@ class DeliveryStatus(models.TextChoices):
     DRAFT = "DRAFT", _("Draft")
     ACTIVE = "ACTIVE", _("Active")
     CLOSED = "CLOSED", _("Closed")
+
+
+class GenerationJobStatus(models.TextChoices):
+    QUEUED = "QUEUED", _("Queued")
+    RUNNING = "RUNNING", _("Running")
+    COMPLETED = "COMPLETED", _("Completed")
+    FAILED = "FAILED", _("Failed")
 
 
 def get_next_version_label(paper: Paper) -> str:
@@ -304,3 +312,53 @@ class Delivery(TimestampedModel):
             f"Delivery #{self.pk} ({self.mode}) — "
             f"{self.paper_version.paper.title} [v{self.paper_version.version_label}]"
         )
+
+
+class PaperGenerationJob(TimestampedModel):
+    """
+    Persistent background job for paced multi-chunk AI question generation
+    from large PDFs (avoids Render HTTP timeouts and Gemini RPM bursts).
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    paper = models.ForeignKey(
+        Paper,
+        on_delete=models.CASCADE,
+        related_name="generation_jobs",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="paper_generation_jobs",
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=GenerationJobStatus.choices,
+        default=GenerationJobStatus.QUEUED,
+        db_index=True,
+    )
+    constraints = models.JSONField(default=dict, blank=True)
+    total_pages = models.PositiveIntegerField(default=0)
+    total_chunks = models.PositiveIntegerField(default=1)
+    completed_chunks = models.PositiveIntegerField(default=0)
+    current_stage = models.CharField(max_length=160, blank=True, default="Queued for paced AI generation...")
+    current_page_range = models.CharField(max_length=64, blank=True, default="")
+    eta_seconds = models.PositiveIntegerField(default=0)
+    questions_drafted = models.PositiveIntegerField(default=0)
+    result_questions = models.JSONField(default=list, blank=True)
+    error_message = models.TextField(blank=True, default="")
+    started_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = "Paper Generation Job"
+        verbose_name_plural = "Paper Generation Jobs"
+        indexes = [
+            models.Index(fields=["paper", "status"], name="papergenjob_paper_status_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"GenJob {self.id} ({self.status}) for Paper #{self.paper_id}"

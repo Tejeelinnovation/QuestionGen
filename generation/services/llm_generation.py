@@ -11,12 +11,14 @@ Fulfills QuestionGenerationService using live LLM generation:
 
 from __future__ import annotations
 
+import gc
 import json
 import logging
 import os
 import re
+import time
 from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 from django.conf import settings
@@ -122,10 +124,13 @@ class LLMQuestionGenerationService(QuestionGenerationService):
         self,
         chapter: Any,
         constraints: Dict[str, Any],
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        paced: bool = False,
+        paced_delay_sec: float = 4.5,
     ) -> List[QuestionDraft]:
         """
-        Generate candidate questions using LLM with sectional batching, context budgeting,
-        deduplication, and multi-model fallback.
+        Generate candidate questions using LLM with full-PDF page chunking,
+        quota-aware pacing, context budgeting, deduplication, and multi-model fallback.
         """
         chapter_instance, chapter_id = self._resolve_chapter(chapter)
 
@@ -141,17 +146,67 @@ class LLMQuestionGenerationService(QuestionGenerationService):
         target_quantity = int(constraints.get("quantity") or 5)
         context_text = self._assemble_chapter_context(chapter_instance, chapter_id, constraints)
 
-        # 3. Plan Sectional Batches to avoid prompt timeouts and JSON output truncation
-        batches = self._plan_batches(constraints, target_quantity)
-        logger.info(f"Sectional Batching: Generating {target_quantity} questions across {len(batches)} batch(es).")
+        # 3. Split large source text into safe ~18k-token page chunks so >35p PDFs are never truncated
+        page_chunks = self._split_text_into_page_chunks(
+            context_text,
+            max_tokens_per_chunk=18000,
+            model_name=self.model_name,
+        )
+
+        # 4. Plan Sectional Batches distributed across all page chunks
+        batches = self._plan_batches(constraints, target_quantity, page_chunks=page_chunks)
+        logger.info(
+            f"Sectional Batching: Generating {target_quantity} questions across {len(batches)} batch(es) "
+            f"and {len(page_chunks)} context chunk(s)."
+        )
 
         all_parsed_drafts: List[QuestionDraft] = []
         covered_question_summaries: List[str] = []
         total_batches = len(batches)
+        last_api_call_at = 0.0
 
         for b_idx, b_spec in enumerate(batches):
             b_qty = b_spec["quantity"]
             b_constraints = b_spec["constraints"]
+            chunk_text = b_constraints.get("_chunk_text")
+            page_range_label = b_constraints.get("_page_range") or f"Section {b_idx + 1}"
+
+            if progress_callback:
+                try:
+                    est_rem = max(3, int((total_batches - b_idx) * (paced_delay_sec + 4.0)))
+                    progress_callback(
+                        {
+                            "completed_chunks": b_idx,
+                            "total_chunks": total_batches,
+                            "page_range": page_range_label,
+                            "stage": f"Generating {b_qty} question(s) from {page_range_label} (Batch {b_idx + 1}/{total_batches})...",
+                            "questions_drafted": len(all_parsed_drafts),
+                            "eta_seconds": est_rem,
+                        }
+                    )
+                except Exception:
+                    pass
+
+            # Respect Gemini RPM limit when running in paced multi-chunk mode
+            if paced and b_idx > 0 and last_api_call_at > 0:
+                elapsed_since_last = time.monotonic() - last_api_call_at
+                sleep_needed = paced_delay_sec - elapsed_since_last
+                if sleep_needed > 0:
+                    if progress_callback:
+                        try:
+                            progress_callback(
+                                {
+                                    "completed_chunks": b_idx,
+                                    "total_chunks": total_batches,
+                                    "page_range": page_range_label,
+                                    "stage": f"Pacing {sleep_needed:.1f}s to respect Gemini RPM limit before {page_range_label}...",
+                                    "questions_drafted": len(all_parsed_drafts),
+                                    "eta_seconds": max(3, int((total_batches - b_idx) * (paced_delay_sec + 4.0))),
+                                }
+                            )
+                        except Exception:
+                            pass
+                    time.sleep(sleep_needed)
 
             # Calculate Token Budget for this specific batch
             budget_report = self.budget_manager.calculate_budget(
@@ -160,10 +215,10 @@ class LLMQuestionGenerationService(QuestionGenerationService):
                 target_question_count=b_qty,
             )
 
-            # Slide context window across batches so the entire chapter is examined
-            offset_ratio = (b_idx / total_batches) if total_batches > 1 else 0.0
+            source_for_batch = chunk_text if chunk_text else context_text
+            offset_ratio = 0.0 if chunk_text else ((b_idx / total_batches) if total_batches > 1 else 0.0)
             fitted_context, _ = self.budget_manager.fit_context_text(
-                raw_text=context_text,
+                raw_text=source_for_batch,
                 max_tokens=budget_report.context_budget_available,
                 model_name=self.model_name,
                 offset_ratio=offset_ratio,
@@ -177,6 +232,7 @@ class LLMQuestionGenerationService(QuestionGenerationService):
                 previously_generated=covered_question_summaries,
             )
 
+            last_api_call_at = time.monotonic()
             raw_response = self._call_llm_provider(user_prompt)
             batch_drafts = []
             if raw_response:
@@ -187,7 +243,10 @@ class LLMQuestionGenerationService(QuestionGenerationService):
                     f"Batch {b_idx + 1}/{len(batches)} (qty {b_qty}) failed or returned empty. Using source fallback for batch."
                 )
                 if constraints.get("source_text"):
-                    batch_drafts = self._generate_from_source_text_fallback(chapter_instance, b_constraints)
+                    bf_local = dict(b_constraints)
+                    if chunk_text:
+                        bf_local["source_text"] = chunk_text
+                    batch_drafts = self._generate_from_source_text_fallback(chapter_instance, bf_local)
                 else:
                     batch_drafts = self.fallback_service.generate_questions(chapter, b_constraints)
 
@@ -211,6 +270,28 @@ class LLMQuestionGenerationService(QuestionGenerationService):
                     )
 
             all_parsed_drafts.extend(accepted_for_batch)
+            gc.collect()
+
+            if progress_callback:
+                try:
+                    rem_batches = total_batches - (b_idx + 1)
+                    est_rem = max(0, int(rem_batches * (paced_delay_sec + 4.0)))
+                    progress_callback(
+                        {
+                            "completed_chunks": b_idx + 1,
+                            "total_chunks": total_batches,
+                            "page_range": page_range_label,
+                            "stage": (
+                                f"Completed {page_range_label} ({b_idx + 1}/{total_batches})"
+                                if rem_batches > 0
+                                else "Finalizing deduplication & formatting..."
+                            ),
+                            "questions_drafted": len(all_parsed_drafts),
+                            "eta_seconds": est_rem,
+                        }
+                    )
+                except Exception:
+                    pass
 
         if not all_parsed_drafts:
             logger.warning(f"All generation batches failed for Chapter {chapter_id}. Engaging complete fallback.")
@@ -300,10 +381,114 @@ class LLMQuestionGenerationService(QuestionGenerationService):
 
         return final_drafts
 
-    def _plan_batches(self, constraints: Dict[str, Any], target_quantity: int) -> List[Dict[str, Any]]:
+    def _split_text_into_page_chunks(
+        self,
+        text: str,
+        max_tokens_per_chunk: int = 18000,
+        model_name: str = "gemini-3.5-flash-lite",
+    ) -> List[Dict[str, Any]]:
+        """
+        Split long PDF source text into ~18k-token chunks along `--- [Page N] ---`
+        markers so full 60-150+ page PDFs are examined without hitting the 32k context cap.
+        """
+        if not text or not text.strip():
+            return []
+
+        page_marker_re = re.compile(r"---\s*\[Page\s+(\d+)(?:\s+OCR)?\]\s*---")
+        matches = list(page_marker_re.finditer(text))
+
+        if not matches:
+            est_total = self.budget_manager.estimate_tokens(text, model_name)
+            if est_total <= max_tokens_per_chunk:
+                return [{"text": text, "page_start": 1, "page_end": 1, "label": "Document Content"}]
+
+            paragraphs = text.split("\n\n")
+            chunks: List[Dict[str, Any]] = []
+            buf: List[str] = []
+            buf_tokens = 0
+            for para in paragraphs:
+                p_tok = self.budget_manager.estimate_tokens(para, model_name)
+                if buf and buf_tokens + p_tok > max_tokens_per_chunk:
+                    idx = len(chunks) + 1
+                    chunks.append({
+                        "text": "\n\n".join(buf),
+                        "page_start": idx,
+                        "page_end": idx,
+                        "label": f"Part {idx}",
+                    })
+                    buf = [para]
+                    buf_tokens = p_tok
+                else:
+                    buf.append(para)
+                    buf_tokens += p_tok
+            if buf:
+                idx = len(chunks) + 1
+                chunks.append({
+                    "text": "\n\n".join(buf),
+                    "page_start": idx,
+                    "page_end": idx,
+                    "label": f"Part {idx}",
+                })
+            return chunks
+
+        # Extract per-page segments preserving page numbers
+        pages: List[Tuple[int, str]] = []
+        for idx, m in enumerate(matches):
+            p_num = int(m.group(1))
+            start = m.start()
+            end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+            segment = text[start:end].strip()
+            if segment:
+                pages.append((p_num, segment))
+
+        if not pages:
+            return [{"text": text, "page_start": 1, "page_end": 1, "label": "Document Content"}]
+
+        chunks = []
+        cur_segments: List[str] = []
+        cur_tokens = 0
+        start_p = pages[0][0]
+        end_p = pages[0][0]
+
+        for p_num, seg in pages:
+            seg_tok = self.budget_manager.estimate_tokens(seg, model_name)
+            if cur_segments and (cur_tokens + seg_tok > max_tokens_per_chunk):
+                chunks.append({
+                    "text": "\n\n".join(cur_segments),
+                    "page_start": start_p,
+                    "page_end": end_p,
+                    "label": f"Page {start_p}" if start_p == end_p else f"Pages {start_p}–{end_p}",
+                })
+                cur_segments = [seg]
+                cur_tokens = seg_tok
+                start_p = p_num
+                end_p = p_num
+            else:
+                if not cur_segments:
+                    start_p = p_num
+                cur_segments.append(seg)
+                cur_tokens += seg_tok
+                end_p = p_num
+
+        if cur_segments:
+            chunks.append({
+                "text": "\n\n".join(cur_segments),
+                "page_start": start_p,
+                "page_end": end_p,
+                "label": f"Page {start_p}" if start_p == end_p else f"Pages {start_p}–{end_p}",
+            })
+
+        return chunks
+
+    def _plan_batches(
+        self,
+        constraints: Dict[str, Any],
+        target_quantity: int,
+        page_chunks: Optional[List[Dict[str, Any]]] = None,
+    ) -> List[Dict[str, Any]]:
         """
         Splits generation requests into manageable batches (max 10 questions each)
-        to prevent API timeouts, token truncation, and quality degradation.
+        and distributes them across all PDF page chunks so >35-page documents are never skipped.
         """
         mark_distribution = constraints.get("mark_distribution") or []
         attached_figures = list(constraints.get("attached_figures") or [])
@@ -372,7 +557,44 @@ class LLMQuestionGenerationService(QuestionGenerationService):
                 b_constraints["sentence_offset"] = len(batches) * 10
                 batches.append({"quantity": chunk_size, "constraints": b_constraints})
 
-        return batches if batches else [{"quantity": target_quantity, "constraints": constraints}]
+        if not batches:
+            batches = [{"quantity": target_quantity, "constraints": dict(constraints)}]
+
+        # Distribute batches across multi-chunk large PDFs so later pages are covered too
+        if page_chunks and len(page_chunks) > 1:
+            while len(batches) < len(page_chunks):
+                split_idx = max(range(len(batches)), key=lambda i: batches[i]["quantity"])
+                if batches[split_idx]["quantity"] <= 1:
+                    break
+
+                orig = batches[split_idx]
+                q_total = orig["quantity"]
+                q_left = q_total // 2
+                q_right = q_total - q_left
+                orig_figs = list(orig["constraints"].get("attached_figures") or [])
+                mid_fig = len(orig_figs) // 2
+
+                def _clone_batch(qty: int, figs: List[Any], offset_bump: int) -> Dict[str, Any]:
+                    c = dict(orig["constraints"])
+                    c["quantity"] = qty
+                    c["attached_figures"] = figs
+                    c["sentence_offset"] = int(c.get("sentence_offset", 0)) + offset_bump
+                    if c.get("mark_distribution"):
+                        t0 = dict(c["mark_distribution"][0])
+                        t0["count"] = qty
+                        c["mark_distribution"] = [t0]
+                    return {"quantity": qty, "constraints": c}
+
+                left_b = _clone_batch(q_left, orig_figs[:mid_fig], 0)
+                right_b = _clone_batch(q_right, orig_figs[mid_fig:], q_left * 4)
+                batches = batches[:split_idx] + [left_b, right_b] + batches[split_idx + 1 :]
+
+            for b_idx, b in enumerate(batches):
+                chunk = page_chunks[b_idx % len(page_chunks)]
+                b["constraints"]["_chunk_text"] = chunk["text"]
+                b["constraints"]["_page_range"] = chunk["label"]
+
+        return batches
 
     def _resolve_chapter(self, chapter: Any) -> Tuple[Optional[Chapter], int]:
         """Extract Chapter model and integer ID safely."""

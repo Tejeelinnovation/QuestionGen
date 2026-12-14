@@ -1,10 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { contentApi } from '../../../api/content';
 import { papersApi, type SelectQuestionsConstraints } from '../../../api/papers';
-import type { Paper, Topic } from '../../../types';
+import type { Paper, Topic, QuestionPreview } from '../../../types';
 import { PaperWorkflowNavTablet } from './components/PaperWorkflowNavTablet';
 import { useToast } from '../../../context/ToastContext';
+import { useAsyncPaperGeneration } from '../../../hooks/useAsyncPaperGeneration';
+import { PacedGenerationProgress } from '../../papers/components/PacedGenerationProgress';
 import { extractApiErrorMessage } from '../../../utils/errorUtils';
 import { SkeletonPaperDetail } from '../../../components/ui/skeleton';
 import {
@@ -67,6 +69,38 @@ export const PaperConfigurePageTablet: React.FC = () => {
 
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const handleAsyncCompleted = useCallback(
+    (candidateQuestions: QuestionPreview[], usedConstraints: SelectQuestionsConstraints) => {
+      toast.success(`Generated ${candidateQuestions.length} questions across your PDF.`);
+      const reviewPayload = {
+        questions: candidateQuestions,
+        constraints: usedConstraints,
+      };
+      sessionStorage.setItem(`paper_${paperId}_review`, JSON.stringify(reviewPayload));
+      navigate(`/papers/${paperId}/review`, { state: reviewPayload });
+    },
+    [paperId, navigate, toast]
+  );
+
+  const handleAsyncError = useCallback(
+    (msg: string) => {
+      toast.error(msg);
+    },
+    [toast]
+  );
+
+  const {
+    activeJob,
+    isRunningAsync,
+    startGeneration,
+    retryGeneration,
+    dismissJob,
+  } = useAsyncPaperGeneration({
+    paperId,
+    onCompleted: handleAsyncCompleted,
+    onError: handleAsyncError,
+  });
 
   useEffect(() => {
     const loadPaperAndTopics = async () => {
@@ -207,6 +241,11 @@ export const PaperConfigurePageTablet: React.FC = () => {
             }))
           : undefined,
       };
+
+      if (paper?.specifications?.source_mode === 'pdf') {
+        await startGeneration(constraints);
+        return;
+      }
 
       const candidateQuestions = await papersApi.selectQuestions(paperId, constraints);
 
@@ -789,32 +828,38 @@ export const PaperConfigurePageTablet: React.FC = () => {
           </div>
         </div>
 
-        {isSubmitting && (
+        {activeJob ? (
+          <PacedGenerationProgress
+            job={activeJob}
+            onRetry={retryGeneration}
+            onDismissError={dismissJob}
+          />
+        ) : isSubmitting ? (
           <div className="p-3.5 rounded-card bg-forest/5 border border-forest/20 flex items-center gap-3">
             <Loader2 className="w-4 h-4 text-forest animate-spin shrink-0" />
             <div className="text-xs">
               <span className="font-heading font-semibold text-ink block">
                 {paper?.specifications?.source_mode === 'pdf'
-                  ? 'Formulating Questions from Chapter PDF & Rubric...'
+                  ? 'Starting Paced PDF Generation...'
                   : 'Retrieving Questions from Question Bank...'}
               </span>
               <span className="text-ink/60 text-[11px]">
                 {paper?.specifications?.source_mode === 'pdf'
-                  ? 'Allocating diagrams and drafting STEM LaTeX formulas. Please wait ~5–8s...'
+                  ? 'Scheduling PDF page chunks and quota-safe AI batches...'
                   : 'Filtering questions according to difficulty and rubric tiers...'}
               </span>
             </div>
           </div>
-        )}
+        ) : null}
 
         {/* Submit Bar */}
         <div className="flex items-center justify-end gap-3 pt-4 border-t border-border">
           <button
             type="submit"
-            disabled={isSubmitting}
+            disabled={isSubmitting || isRunningAsync}
             className={`py-3 px-6 rounded-pill bg-forest text-white font-heading font-bold text-xs hover:bg-forest/90 transition-all flex items-center gap-2 cursor-pointer shadow-sm disabled:opacity-75 ${MOTION.touch.button.className}`}
           >
-            {isSubmitting ? (
+            {isSubmitting || isRunningAsync ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin text-white" />
                 <span>

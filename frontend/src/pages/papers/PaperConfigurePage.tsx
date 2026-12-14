@@ -1,14 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { contentApi } from '../../api/content';
 import { papersApi, type SelectQuestionsConstraints } from '../../api/papers';
-import type { Paper, Topic } from '../../types';
+import type { Paper, Topic, QuestionPreview } from '../../types';
 import { PaperWorkflowNav } from './components/PaperWorkflowNav';
 import { useToast } from '../../context/ToastContext';
 import { useBreakpoint } from '../../hooks/useBreakpoint';
+import { useAsyncPaperGeneration } from '../../hooks/useAsyncPaperGeneration';
 import { extractApiErrorMessage } from '../../utils/errorUtils';
 import { PaperConfigurePageTablet } from '../tablet/papers/PaperConfigurePageTablet';
 import { PaperConfigurePageMobile } from '../mobile/papers/PaperConfigurePageMobile';
+import { PacedGenerationProgress } from './components/PacedGenerationProgress';
 import { SkeletonPaperDetail } from '../../components/ui/skeleton';
 import { MOTION } from '../../lib/motion';
 import { Clock, CheckCircle2, Plus, Trash2, Sliders, Loader2, Edit3 } from 'lucide-react';
@@ -65,6 +67,38 @@ const PaperConfigurePageDesktop: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+
+  const handleAsyncCompleted = useCallback(
+    (candidateQuestions: QuestionPreview[], usedConstraints: SelectQuestionsConstraints) => {
+      toast.success(`Generated ${candidateQuestions.length} questions across your PDF.`);
+      const reviewPayload = {
+        questions: candidateQuestions,
+        constraints: usedConstraints,
+      };
+      sessionStorage.setItem(`paper_${paperId}_review`, JSON.stringify(reviewPayload));
+      navigate(`/papers/${paperId}/review`, { state: reviewPayload });
+    },
+    [paperId, navigate, toast]
+  );
+
+  const handleAsyncError = useCallback(
+    (msg: string) => {
+      toast.error(msg);
+    },
+    [toast]
+  );
+
+  const {
+    activeJob,
+    isRunningAsync,
+    startGeneration,
+    retryGeneration,
+    dismissJob,
+  } = useAsyncPaperGeneration({
+    paperId,
+    onCompleted: handleAsyncCompleted,
+    onError: handleAsyncError,
+  });
 
   useEffect(() => {
     const loadPaperAndTopics = async () => {
@@ -207,6 +241,11 @@ const PaperConfigurePageDesktop: React.FC = () => {
             }))
           : undefined,
       };
+
+      if (paper?.specifications?.source_mode === 'pdf') {
+        await startGeneration(constraints);
+        return;
+      }
 
       const candidateQuestions = await papersApi.selectQuestions(paperId, constraints);
 
@@ -918,23 +957,29 @@ const PaperConfigurePageDesktop: React.FC = () => {
             </div>
           </div>
 
-          {isSubmitting && (
+          {activeJob ? (
+            <PacedGenerationProgress
+              job={activeJob}
+              onRetry={retryGeneration}
+              onDismissError={dismissJob}
+            />
+          ) : isSubmitting ? (
             <div className="p-4 rounded-card bg-forest/5 border border-forest/20 flex items-center gap-3">
               <Loader2 className="w-5 h-5 text-forest animate-spin shrink-0" />
               <div className="text-xs space-y-0.5">
                 <p className="font-heading font-semibold text-ink">
                   {paper?.specifications?.source_mode === 'pdf'
-                    ? 'Formulating Questions from Chapter PDF & Mark Rubric...'
+                    ? 'Starting Paced PDF Generation...'
                     : 'Querying Matching Questions from Question Bank...'}
                 </p>
                 <p className="text-ink/60 font-mono text-[11px]">
                   {paper?.specifications?.source_mode === 'pdf'
-                    ? 'Drafting STEM LaTeX formulas, balanced questions, and allocating diagrams. Please wait ~5–8s...'
+                    ? 'Scheduling PDF page chunks and quota-safe AI batches...'
                     : 'Filtering questions according to difficulty, cognitive level, and rubric tiers...'}
                 </p>
               </div>
             </div>
-          )}
+          ) : null}
 
           <div className="flex items-center gap-3">
             <Link
@@ -947,10 +992,10 @@ const PaperConfigurePageDesktop: React.FC = () => {
             <button
               type="submit"
               id="select-questions-submit-btn"
-              disabled={isSubmitting}
+              disabled={isSubmitting || isRunningAsync}
               className="px-6 py-2.5 text-xs font-heading font-semibold rounded-pill bg-forest text-white hover:bg-forest/90 transition-all shadow-sm cursor-pointer disabled:opacity-75 flex items-center gap-2"
             >
-              {isSubmitting ? (
+              {isSubmitting || isRunningAsync ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   <span>

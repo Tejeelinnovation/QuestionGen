@@ -1506,3 +1506,110 @@ class ModalityRendererAndSectionHeaderTests(TestCase):
         self.assertTrue(paper.specifications.get("subject_modified_by_user"))
 
 
+class AsyncLargePdfPacedGenerationTests(TestCase):
+    def setUp(self):
+        from schools.models import School
+        from users.models import User, Capability, CapabilityName, UserCapability
+
+        for cap_name in CapabilityName.values:
+            Capability.objects.get_or_create(name=cap_name)
+
+        self.school = School.objects.create(name="Async PDF School")
+        self.teacher = User.objects.create_user(
+            username="async_teacher", password="pw", school=self.school
+        )
+        UserCapability.objects.create(
+            user=self.teacher,
+            capability=Capability.objects.get(name=CapabilityName.CREATE_PAPER),
+        )
+        self.other_teacher = User.objects.create_user(
+            username="other_async_teacher", password="pw", school=self.school
+        )
+        UserCapability.objects.create(
+            user=self.other_teacher,
+            capability=Capability.objects.get(name=CapabilityName.CREATE_PAPER),
+        )
+
+    def test_large_pdf_chunking_covers_all_pages_beyond_35(self):
+        from generation.services.llm_generation import LLMQuestionGenerationService
+
+        svc = LLMQuestionGenerationService(api_key="")
+        # Build synthetic 90-page PDF text (~1,500 chars/page)
+        pages_text = "\n\n".join(
+            f"--- [Page {p}] ---\nSection {p} covers key physics principles and equations. " * 25
+            for p in range(1, 91)
+        )
+        chunks = svc._split_text_into_page_chunks(pages_text, max_tokens_per_chunk=5000)
+        self.assertGreaterEqual(len(chunks), 3)
+        self.assertEqual(chunks[0]["page_start"], 1)
+        self.assertEqual(chunks[-1]["page_end"], 90)
+
+        # Even if teacher asks for 6 MCQs in 1 tier, batches spread across chunks > 35 pages
+        batches = svc._plan_batches(
+            {"mark_distribution": [{"marks": 1, "count": 6, "question_types": ["MCQ"]}]},
+            target_quantity=6,
+            page_chunks=chunks,
+        )
+        self.assertGreaterEqual(len(batches), 3)
+        covered_ranges = [b["constraints"].get("_page_range") for b in batches]
+        self.assertTrue(any("90" in str(r) or "Pages " in str(r) for r in covered_ranges))
+
+    def test_async_generate_endpoints_and_runner_flow(self):
+        from unittest.mock import patch
+        from rest_framework.test import APIClient
+        from papers.models import GenerationJobStatus, PaperGenerationJob
+        from papers.services.async_generator import AsyncPaperGenerationRunner
+
+        long_text = "\n\n".join(
+            f"--- [Page {p}] ---\nForce equals mass times acceleration on page {p}. Kinetic energy is half m v squared. " * 10
+            for p in range(1, 45)
+        )
+        paper = Paper.objects.create(
+            title="44-Page Physics Book Test",
+            created_by=self.teacher,
+            school=self.school,
+            subjects=["Physics"],
+            specifications={
+                "source_mode": "pdf",
+                "pdf_filename": "physics_44p.pdf",
+                "pdf_page_count": 44,
+                "extracted_text": long_text,
+            },
+            duration_minutes=60,
+        )
+
+        client = APIClient()
+        client.force_authenticate(user=self.teacher)
+
+        # Mock thread spawn so test executes job deterministically inline after POST
+        with patch("papers.services.async_generator.threading.Thread") as mock_thread:
+            mock_thread.return_value.start.return_value = None
+            start_res = client.post(
+                f"/api/papers/{paper.id}/generate-async/",
+                {
+                    "total_marks": 10,
+                    "quantity": 6,
+                    "mark_distribution": [{"marks": 1, "count": 6, "question_types": ["MCQ"]}],
+                },
+                format="json",
+            )
+            self.assertEqual(start_res.status_code, status.HTTP_202_ACCEPTED)
+            job_id = start_res.data["job_id"]
+            self.assertEqual(start_res.data["status"], GenerationJobStatus.QUEUED)
+            self.assertEqual(start_res.data["total_pages"], 44)
+
+        # Run job execution inline
+        AsyncPaperGenerationRunner.execute_job(job_id)
+
+        poll_res = client.get(f"/api/papers/{paper.id}/generation-jobs/{job_id}/")
+        self.assertEqual(poll_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(poll_res.data["status"], GenerationJobStatus.COMPLETED)
+        self.assertGreater(len(poll_res.data["questions"]), 0)
+
+        # Other teacher in same school cannot access this teacher's paper job
+        client.force_authenticate(user=self.other_teacher)
+        other_res = client.get(f"/api/papers/{paper.id}/generation-jobs/{job_id}/")
+        self.assertEqual(other_res.status_code, status.HTTP_404_NOT_FOUND)
+
+
+

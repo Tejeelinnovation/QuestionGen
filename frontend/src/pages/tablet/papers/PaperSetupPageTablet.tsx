@@ -7,6 +7,7 @@ import type { Chapter, PdfInspectionResult } from '../../../types';
 import { PaperWorkflowNavTablet } from './components/PaperWorkflowNavTablet';
 import { FigurePickerGallery } from '../../papers/components/FigurePickerGallery';
 import { DetectedSubjectEditor } from '../../papers/components/DetectedSubjectEditor';
+import { LargePdfPacedNotice } from '../../papers/components/LargePdfPacedNotice';
 import { CustomSelect } from '../../../components/ui/custom-select';
 import { Skeleton } from '../../../components/ui/skeleton';
 import { useToast } from '../../../context/ToastContext';
@@ -217,6 +218,7 @@ export const PaperSetupPageTablet: React.FC = () => {
           specifications: {
             source_mode: 'pdf',
             inspection_id: inspectionResult.inspection_id,
+            pdf_page_count: inspectionResult.page_count,
             selected_figure_ids: selectedFigureIds,
             contribute_to_bank: contributeToBank,
             detected_subject: finalSubject,
@@ -478,6 +480,10 @@ export const PaperSetupPageTablet: React.FC = () => {
                       <span className="text-forest font-bold">{inspectionResult.figure_count} Figures</span>
                     </div>
                   </div>
+                )}
+
+                {inspectionResult && (
+                  <LargePdfPacedNotice pageCount={inspectionResult.page_count} />
                 )}
 
                 {/* Detected Subject & Title Modification Component */}

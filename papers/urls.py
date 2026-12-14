@@ -20,6 +20,8 @@ from .views import (
     PaperVersionDocxExportView,
     PaperPdfInspectView,
     PaperDiagramAssetView,
+    PaperAsyncGenerateView,
+    PaperGenerationJobStatusView,
 )
 
 urlpatterns = [
@@ -33,6 +35,10 @@ urlpatterns = [
     path("papers/<int:pk>/", PaperDetailView.as_view(), name="paper-detail"),
     # Select candidate questions: POST /api/papers/{id}/select-questions/
     path("papers/<int:pk>/select-questions/", PaperSelectQuestionsView.as_view(), name="paper-select-questions"),
+    # Paced async generation for large PDFs: POST /api/papers/{id}/generate-async/
+    path("papers/<int:pk>/generate-async/", PaperAsyncGenerateView.as_view(), name="paper-generate-async"),
+    # Poll async generation progress: GET /api/papers/{id}/generation-jobs/{job_id}/
+    path("papers/<int:pk>/generation-jobs/<uuid:job_id>/", PaperGenerationJobStatusView.as_view(), name="paper-generation-job-status"),
     # Paper versions: GET /api/papers/{id}/versions/, POST /api/papers/{id}/versions/
     path("papers/<int:pk>/versions/", PaperVersionListCreateView.as_view(), name="paper-version-list-create"),
     # Version detail: GET /api/papers/{id}/versions/{version_id}/

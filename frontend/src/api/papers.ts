@@ -60,6 +60,54 @@ export interface DeliverVersionInput {
   available_until?: string | null;
 }
 
+export interface AsyncGenerationJob {
+  job_id: string;
+  paper_id: number;
+  status: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED';
+  total_pages: number;
+  total_chunks: number;
+  completed_chunks: number;
+  current_stage: string;
+  current_page_range: string;
+  eta_seconds: number;
+  questions_drafted: number;
+  error_message?: string;
+  questions?: QuestionPreview[];
+  count?: number;
+}
+
+function buildSelectQuestionsPayload(constraints: SelectQuestionsConstraints): Record<string, any> {
+  const payload: Record<string, any> = {};
+  if (constraints.topic_ids && constraints.topic_ids.length > 0) {
+    payload.topic_ids = constraints.topic_ids;
+  }
+  if (constraints.difficulty) {
+    payload.difficulty = constraints.difficulty;
+  }
+  if (constraints.question_type) {
+    payload.question_type = constraints.question_type;
+  }
+  if (constraints.learner_level) {
+    payload.learner_level = constraints.learner_level;
+  }
+  if (constraints.marks_per_question !== undefined && constraints.marks_per_question !== '' && constraints.marks_per_question !== null) {
+    payload.marks_per_question = Number(constraints.marks_per_question);
+  }
+  if (constraints.total_marks !== undefined && constraints.total_marks !== null && constraints.total_marks > 0) {
+    payload.total_marks = Number(constraints.total_marks);
+  }
+  if (constraints.quantity !== undefined && constraints.quantity !== null && constraints.quantity > 0) {
+    payload.quantity = Number(constraints.quantity);
+  }
+  if (constraints.duration_minutes !== undefined && constraints.duration_minutes !== null) {
+    payload.duration_minutes = Number(constraints.duration_minutes);
+  }
+  if (constraints.mark_distribution && constraints.mark_distribution.length > 0) {
+    payload.mark_distribution = constraints.mark_distribution;
+  }
+  return payload;
+}
+
 export const papersApi = {
   getPapers: async (): Promise<Paper[]> => {
     const response = await apiClient.get<Paper[]>('/api/papers/');
@@ -96,42 +144,35 @@ export const papersApi = {
     paperId: number,
     constraints: SelectQuestionsConstraints
   ): Promise<QuestionPreview[]> => {
-    // Strip empty / null values before sending to backend
-    const payload: Record<string, any> = {};
-    if (constraints.topic_ids && constraints.topic_ids.length > 0) {
-      payload.topic_ids = constraints.topic_ids;
-    }
-    if (constraints.difficulty) {
-      payload.difficulty = constraints.difficulty;
-    }
-    if (constraints.question_type) {
-      payload.question_type = constraints.question_type;
-    }
-    if (constraints.learner_level) {
-      payload.learner_level = constraints.learner_level;
-    }
-    if (constraints.marks_per_question !== undefined && constraints.marks_per_question !== '' && constraints.marks_per_question !== null) {
-      payload.marks_per_question = Number(constraints.marks_per_question);
-    }
-    if (constraints.total_marks !== undefined && constraints.total_marks !== null && constraints.total_marks > 0) {
-      payload.total_marks = Number(constraints.total_marks);
-    }
-    if (constraints.quantity !== undefined && constraints.quantity !== null && constraints.quantity > 0) {
-      payload.quantity = Number(constraints.quantity);
-    }
-    if (constraints.duration_minutes !== undefined && constraints.duration_minutes !== null) {
-      payload.duration_minutes = Number(constraints.duration_minutes);
-    }
-    if (constraints.mark_distribution && constraints.mark_distribution.length > 0) {
-      payload.mark_distribution = constraints.mark_distribution;
-    }
-
+    const payload = buildSelectQuestionsPayload(constraints);
     const response = await apiClient.post<{ questions: QuestionPreview[] } | QuestionPreview[]>(
       `/api/papers/${paperId}/select-questions/`,
       payload
     );
     const data: any = response.data;
     return Array.isArray(data) ? data : (data.questions || []);
+  },
+
+  startAsyncGeneration: async (
+    paperId: number,
+    constraints: SelectQuestionsConstraints
+  ): Promise<AsyncGenerationJob> => {
+    const payload = buildSelectQuestionsPayload(constraints);
+    const response = await apiClient.post<AsyncGenerationJob>(
+      `/api/papers/${paperId}/generate-async/`,
+      payload
+    );
+    return response.data;
+  },
+
+  getGenerationJobStatus: async (
+    paperId: number,
+    jobId: string
+  ): Promise<AsyncGenerationJob> => {
+    const response = await apiClient.get<AsyncGenerationJob>(
+      `/api/papers/${paperId}/generation-jobs/${jobId}/`
+    );
+    return response.data;
   },
 
   getPaperVersions: async (paperId: number): Promise<PaperVersion[]> => {

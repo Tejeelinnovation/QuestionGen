@@ -428,17 +428,9 @@ class PaperSelectQuestionsView(APIView):
                 "mark_distribution": mark_dist,
                 "difficulty_distribution": data.get("difficulty_distribution", {}),
             }
+            from papers.services.async_generator import format_drafts_for_review
             drafts = llm_service.generate_questions(chapter=paper.chapter, constraints=llm_constraints)
-            formatted_questions = []
-            for idx, d in enumerate(drafts):
-                q_dict = d.to_dict()
-                q_dict["id"] = idx + 1
-                q_dict["question_type_display"] = q_dict.get("question_type")
-                q_dict["difficulty_display"] = q_dict.get("difficulty")
-                q_dict["learner_level_display"] = q_dict.get("learner_level")
-                q_dict["topic_name"] = paper.title
-                q_dict["chapter_title"] = paper.specifications.get("pdf_filename", "Custom Document")
-                formatted_questions.append(q_dict)
+            formatted_questions = format_drafts_for_review(drafts, paper)
 
             return Response(
                 {
@@ -1334,4 +1326,73 @@ class PaperDiagramAssetView(APIView):
             pass
 
         return HttpResponse(status=status.HTTP_404_NOT_FOUND)
+
+
+class PaperAsyncGenerateView(APIView):
+    """
+    POST /api/papers/{id}/generate-async/
+
+    Starts a paced background question-generation job for PDF papers so large
+    documents (35-100+ pages) never hit HTTP timeouts or Gemini RPM bursts.
+    Returns HTTP 202 with `job_id` immediately for live frontend polling.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        paper = get_scoped_papers(request.user).filter(pk=pk).first()
+        if not paper:
+            return Response({"detail": "Paper not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not request.user.has_capability("CREATE_PAPER") and not request.user.has_capability(
+            "GENERATE_SELECT_QUESTIONS"
+        ):
+            return Response(
+                {"detail": "You do not have permission to generate questions for papers."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        req_serializer = SelectQuestionsRequestSerializer(data=request.data)
+        req_serializer.is_valid(raise_exception=True)
+
+        from papers.services.async_generator import (
+            AsyncPaperGenerationRunner,
+            serialize_generation_job,
+        )
+
+        job = AsyncPaperGenerationRunner.start_job(
+            paper=paper,
+            user=request.user,
+            constraints_data=req_serializer.validated_data,
+        )
+        return Response(serialize_generation_job(job), status=status.HTTP_202_ACCEPTED)
+
+
+class PaperGenerationJobStatusView(APIView):
+    """
+    GET /api/papers/{id}/generation-jobs/{job_id}/
+
+    Returns live chunk progress, stage message, ETA, and finalized questions
+    once `status == 'COMPLETED'`.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk, job_id):
+        paper = get_scoped_papers(request.user).filter(pk=pk).first()
+        if not paper:
+            return Response({"detail": "Paper not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        from papers.models import PaperGenerationJob
+        from papers.services.async_generator import serialize_generation_job
+
+        job = PaperGenerationJob.objects.filter(pk=job_id, paper=paper).first()
+        if not job:
+            return Response({"detail": "Generation job not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        return Response(
+            serialize_generation_job(job, include_questions=True),
+            status=status.HTTP_200_OK,
+        )
+
 
