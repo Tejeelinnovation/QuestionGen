@@ -18,10 +18,12 @@ from typing import Any
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
 from core.models import TimestampedModel
+from users.tiers import get_proficiency_label
 
 
 class PaperStatus(models.TextChoices):
@@ -52,11 +54,26 @@ class GenerationJobStatus(models.TextChoices):
     FAILED = "FAILED", _("Failed")
 
 
-def get_next_version_label(paper: Paper) -> str:
+def get_next_version_label(
+    paper: Paper,
+    *,
+    proficiency_tier: int | None = None,
+    variant_index: int | None = None,
+) -> str:
     """
-    Generate sequential alphabetical version labels: A, B, ..., Z, AA, AB, etc.
+    Generate sequential version labels.
+    Legacy non-tiered versions use alphabetical labels: A, B, ..., Z, AA.
+    Tiered versions use explicit tier-preserving labels like 'T2-S1', 'T10-S3'.
     """
     existing_labels = set(paper.versions.values_list("version_label", flat=True))
+    if proficiency_tier is not None:
+        v_num = max(1, int(variant_index or 1))
+        while True:
+            candidate = f"T{int(proficiency_tier)}-S{v_num}"
+            if candidate not in existing_labels:
+                return candidate
+            v_num += 1
+
     idx = 0
     while True:
         # Convert index to base-26 column letters
@@ -165,8 +182,27 @@ class PaperVersion(TimestampedModel):
         help_text="The parent Paper container.",
     )
     version_label = models.CharField(
-        max_length=10,
-        help_text='Auto-incremented version label, e.g. "A", "B", "C".',
+        max_length=16,
+        help_text='Version label, e.g. "A", "B" or "T2-S1", "T10-S4".',
+    )
+    proficiency_tier = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        db_index=True,
+        validators=[MinValueValidator(1), MaxValueValidator(10)],
+        help_text="Explicit student learning tier (1-10) for this version; null for legacy untiered versions.",
+    )
+    variant_index = models.PositiveSmallIntegerField(
+        default=1,
+        help_text="1-based paraphrased set index within its proficiency tier.",
+    )
+    master_version = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="paraphrased_variants",
+        help_text="Optional master PaperVersion from which this paraphrased set was derived.",
     )
     question_snapshot = models.JSONField(
         default=list,
@@ -199,7 +235,12 @@ class PaperVersion(TimestampedModel):
         unique_together = [("paper", "version_label")]
 
     def __str__(self) -> str:
-        return f"{self.paper.title} — Version {self.version_label} ({self.total_marks} marks)"
+        tier_tag = f" [{self.proficiency_label}]" if self.proficiency_tier else ""
+        return f"{self.paper.title} — Version {self.version_label}{tier_tag} ({self.total_marks} marks)"
+
+    @property
+    def proficiency_label(self) -> str:
+        return get_proficiency_label(self.proficiency_tier) if self.proficiency_tier else ""
 
     def clean(self) -> None:
         super().clean()

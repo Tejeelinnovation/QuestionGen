@@ -517,3 +517,191 @@ class LLMQuestionGenerationServiceTests(TestCase):
             # Confirm batch 1 question exists
             self.assertTrue(any("electric flux" in d.question_text.lower() for d in drafts))
 
+
+class TierCalibrationAndVariantTests(TestCase):
+    """Phase 2 tests for 10-tier calibration, paraphrasing, Q<->A inversion, and 100-variant builder."""
+
+    def test_exact_tier_calibration_progression(self):
+        from generation.services.tier_variant_engine import build_tier_constraints
+
+        c2 = build_tier_constraints({"total_marks": 20}, 2)
+        c3 = build_tier_constraints({"total_marks": 20}, 3)
+        c4 = build_tier_constraints({"total_marks": 20}, 4)
+        c10 = build_tier_constraints({"total_marks": 20}, 10)
+
+        self.assertEqual(c2["proficiency_tier"], 2)
+        self.assertEqual(c2["proficiency_label"], "Explorer")
+        self.assertEqual(c2["difficulty"], "EASY")
+        self.assertEqual(c3["proficiency_tier"], 3)
+        self.assertEqual(c3["proficiency_label"], "Learner")
+        self.assertEqual(c4["proficiency_tier"], 4)
+        self.assertEqual(c4["proficiency_label"], "Steady")
+        self.assertEqual(c4["difficulty"], "MEDIUM")
+        self.assertEqual(c10["proficiency_tier"], 10)
+        self.assertEqual(c10["proficiency_label"], "Excellent")
+        self.assertEqual(c10["difficulty"], "HARD")
+
+    def test_shuffle_mcq_options_preserves_correct_answer_and_guards(self):
+        import random
+        from generation.services.tier_variant_engine import shuffle_mcq_options
+
+        orig_opts = {"A": "10 N", "B": "25 N", "C": "50 N", "D": "100 N"}
+        new_opts, new_ans = shuffle_mcq_options(orig_opts, "B", random.Random(42))
+        self.assertEqual(set(new_opts.keys()), {"A", "B", "C", "D"})
+        self.assertEqual(new_opts[new_ans], "25 N")
+
+        # Anchor "None of the above" at D
+        anchor_opts = {"A": "Alpha", "B": "Beta", "C": "Gamma", "D": "None of the above"}
+        new_a_opts, new_a_ans = shuffle_mcq_options(anchor_opts, "A", random.Random(7))
+        self.assertEqual(new_a_opts["D"], "None of the above")
+        self.assertEqual(new_a_opts[new_a_ans], "Alpha")
+
+        # Do not break cross-letter references like "Both (A) and (B)"
+        cross_opts = {"A": "x > 0", "B": "y > 0", "C": "Both (A) and (B)", "D": "z = 0"}
+        kept_opts, kept_ans = shuffle_mcq_options(cross_opts, "C", random.Random(9))
+        self.assertEqual(kept_opts, cross_opts)
+        self.assertEqual(kept_ans, "C")
+
+    def test_paraphrase_inversion_and_100_variant_builder(self):
+        import json
+        from unittest.mock import patch
+        from generation.services.llm_generation import LLMQuestionGenerationService
+        from generation.services.tier_variant_engine import (
+            ParaphraseAndInversionService,
+            VariantPaperBuilder,
+        )
+
+        master = [
+            {
+                "question_id": 1,
+                "question_text": "What is the SI unit of force?",
+                "question_type": "MCQ",
+                "marks": 1.0,
+                "options": {"A": "Joule", "B": "Newton", "C": "Watt", "D": "Pascal"},
+                "correct_answer": "B",
+            },
+            {
+                "question_id": 2,
+                "question_text": "State Ohm's law for electric current $V = IR$.",
+                "question_type": "SHORT_ANSWER",
+                "marks": 2.0,
+                "options": None,
+                "correct_answer": "At constant temperature, V is proportional to I.",
+            },
+            {
+                "question_id": 3,
+                "question_text": "प्रकाश संश्लेषण की प्रक्रिया समझाइए।",
+                "question_type": "SHORT_ANSWER",
+                "marks": 2.0,
+                "options": None,
+                "correct_answer": "पौधे सूर्य के प्रकाश से भोजन बनाते हैं।",
+            },
+            {
+                "question_id": 4,
+                "question_text": "Which gas turns lime water milky?",
+                "question_type": "MCQ",
+                "marks": 1.0,
+                "options": {"A": "Oxygen", "B": "Carbon dioxide", "C": "Nitrogen", "D": "Hydrogen"},
+                "correct_answer": "B",
+            },
+        ]
+
+        mocked_ai = [
+            {
+                "index": 0,
+                "variants": [
+                    {
+                        "question_text": "Which standard unit measures mechanical force?",
+                        "options": {"A": "Joule", "B": "Newton", "C": "Watt", "D": "Pascal"},
+                        "correct_answer": "B",
+                        "variant_mode": "PARAPHRASED",
+                        "inversion_applied": False,
+                    },
+                    {
+                        "question_text": "A physical quantity is measured in Newton (N). Identify the quantity.",
+                        "options": {"A": "Work", "B": "Force", "C": "Power", "D": "Pressure"},
+                        "correct_answer": "B",
+                        "variant_mode": "INVERTED",
+                        "inversion_applied": True,
+                    },
+                ],
+            },
+            {
+                "index": 1,
+                "variants": [
+                    {
+                        "question_text": "Define the relationship between voltage $V$ and current $I$ given by Ohm's law.",
+                        "options": None,
+                        "correct_answer": "At constant temperature, V is proportional to I.",
+                        "variant_mode": "PARAPHRASED",
+                        "inversion_applied": False,
+                    },
+                    {
+                        "question_text": "When current varies directly with potential difference at constant temperature, name and state the governing law.",
+                        "options": None,
+                        "correct_answer": "Ohm's Law: V = IR",
+                        "variant_mode": "INVERTED",
+                        "inversion_applied": True,
+                    },
+                ],
+            },
+        ]
+
+        llm = LLMQuestionGenerationService(api_key="fake-key")
+        with patch.object(llm, "_call_llm_provider", return_value=json.dumps(mocked_ai)):
+            v_map = ParaphraseAndInversionService.generate_question_variants_map(
+                master, variants_per_question=2, llm_service=llm, paced_delay_sec=0.0
+            )
+
+        self.assertEqual(v_map[0][1]["variant_mode"], "INVERTED")
+        self.assertTrue(v_map[0][1]["inversion_applied"])
+        # Hindi script fallback preserves exact Devanagari text without corruption
+        self.assertEqual(v_map[2][0]["question_text"], master[2]["question_text"])
+
+        # Assemble 100 variants in pure Python
+        bundles = VariantPaperBuilder.build_paper_variants(
+            master,
+            variant_count=100,
+            variants_map=v_map,
+            proficiency_tier=2,
+        )
+        self.assertEqual(len(bundles), 100)
+        self.assertEqual(bundles[0]["questions"][0]["question_text"], master[0]["question_text"])
+
+        # Every generated paper keeps exact marks & valid MCQ answer letter
+        unique_signatures = set()
+        for b in bundles:
+            total_m = sum(q["marks"] for q in b["questions"])
+            self.assertEqual(total_m, 6.0)
+            for q in b["questions"]:
+                if q["question_type"] == "MCQ":
+                    self.assertIn(q["correct_answer"], q["options"])
+            unique_signatures.add(tuple(q["question_text"] for q in b["questions"]))
+        self.assertGreater(len(unique_signatures), 10)
+
+    def test_paper_version_tier_label_preservation(self):
+        from django.contrib.auth import get_user_model
+        from papers.models import Paper, PaperVersion, get_next_version_label
+        from papers.serializers import PaperDetailSerializer
+
+        User = get_user_model()
+        u = User.objects.create_user(username="ver_teacher", email="vt@test.edu", password="Pass123!")
+        paper = Paper.objects.create(title="Tiered Midterm", created_by=u, subjects=["Science"])
+
+        for tier in (2, 5, 6, 10):
+            lbl = get_next_version_label(paper, proficiency_tier=tier, variant_index=1)
+            PaperVersion.objects.create(
+                paper=paper,
+                version_label=lbl,
+                proficiency_tier=tier,
+                variant_index=1,
+                question_snapshot=[{"question_id": 1, "question_text": "Q", "marks": 2.0}],
+            )
+
+        serialized = PaperDetailSerializer(paper).data
+        tiers_out = [(v["version_label"], v["proficiency_tier"], v["proficiency_label"]) for v in serialized["versions"]]
+        self.assertIn(("T2-S1", 2, "Explorer"), tiers_out)
+        self.assertIn(("T5-S1", 5, "Focused"), tiers_out)
+        self.assertIn(("T6-S1", 6, "Capable"), tiers_out)
+        self.assertIn(("T10-S1", 10, "Excellent"), tiers_out)
+

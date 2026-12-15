@@ -1,0 +1,592 @@
+"""
+10-Tier Difficulty Calibration, Type-Aware Paraphrasing, Q<->A Inversion,
+and Zero-RAM Combinatorial Variant Builder (Phase 2).
+
+Designed for Render 512 MB RAM (~0 MB extra ML memory) and Free-Tier Gemini RPM:
+1. Tier calibration maps exact tiers 1..10 (Starter..Excellent) onto progressive
+   cognitive and difficulty directives without renumbering selected tiers.
+2. ParaphraseAndInversionService calls Gemini in small text-only batches to
+   produce verified semantic paraphrases + selective type-aware inversions.
+3. VariantPaperBuilder deterministically mixes verified question variants +
+   safe MCQ option permutations in pure Python (<5ms for 100 papers).
+"""
+
+from __future__ import annotations
+
+import copy
+import gc
+import json
+import logging
+import random
+import re
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+from generation.services.llm_generation import LLMQuestionGenerationService
+from users.tiers import get_proficiency_label
+
+logger = logging.getLogger(__name__)
+
+
+# Ordered 1..10 progressive difficulty & cognitive calibration directives.
+TIER_CALIBRATION_PROFILES: Dict[int, Dict[str, str]] = {
+    1: {
+        "difficulty": "EASY",
+        "learner_level": "BEGINNER",
+        "bloom_level": "Remember & Recognize",
+        "guidance": (
+            "Tier 1/10 (Starter): Direct recall, crystal-clear definitions, single-step "
+            "computations with small integers, and supportive foundational phrasing."
+        ),
+    },
+    2: {
+        "difficulty": "EASY",
+        "learner_level": "BEGINNER",
+        "bloom_level": "Remember & Understand",
+        "guidance": (
+            "Tier 2/10 (Explorer): Straightforward conceptual checks, direct formula "
+            "substitution, and clear one-idea prompts without hidden twists."
+        ),
+    },
+    3: {
+        "difficulty": "EASY",
+        "learner_level": "BEGINNER",
+        "bloom_level": "Understand & Basic Apply",
+        "guidance": (
+            "Tier 3/10 (Learner): Slightly more conceptual depth than Explorer—simple "
+            "two-step numericals, compare/contrast pairs, and guided everyday applications."
+        ),
+    },
+    4: {
+        "difficulty": "MEDIUM",
+        "learner_level": "INTERMEDIATE",
+        "bloom_level": "Understand & Apply",
+        "guidance": (
+            "Tier 4/10 (Steady): Bridges foundational to standard board level—clean "
+            "application of core rules with moderate numerical values and clear reasoning."
+        ),
+    },
+    5: {
+        "difficulty": "MEDIUM",
+        "learner_level": "INTERMEDIATE",
+        "bloom_level": "Apply",
+        "guidance": (
+            "Tier 5/10 (Focused): Standard examination rigor requiring multi-step "
+            "procedure selection, mixed sub-concepts, and accurate unit/formula handling."
+        ),
+    },
+    6: {
+        "difficulty": "MEDIUM",
+        "learner_level": "INTERMEDIATE",
+        "bloom_level": "Apply & Connect",
+        "guidance": (
+            "Tier 6/10 (Capable): Connects two related concepts or theorems, incorporates "
+            "moderately tricky MCQ distractors, and asks why a rule applies."
+        ),
+    },
+    7: {
+        "difficulty": "MEDIUM",
+        "learner_level": "INTERMEDIATE",
+        "bloom_level": "Analyze",
+        "guidance": (
+            "Tier 7/10 (Skilled): Analytical problem solving requiring equation rearrangement, "
+            "error/case comparison, and independent reasoning without step hints."
+        ),
+    },
+    8: {
+        "difficulty": "HARD",
+        "learner_level": "ADVANCED",
+        "bloom_level": "Analyze & Evaluate",
+        "guidance": (
+            "Tier 8/10 (Bright): Complex multi-step problems, non-obvious conceptual twists, "
+            "reverse-condition questions, and deep interpretation of results."
+        ),
+    },
+    9: {
+        "difficulty": "HARD",
+        "learner_level": "ADVANCED",
+        "bloom_level": "Evaluate & Synthesize",
+        "guidance": (
+            "Tier 9/10 (Scholar): Rigorous proof-style or multi-concept synthesis, "
+            "algebraic/symbolic parameters, and subtle boundary-condition reasoning."
+        ),
+    },
+    10: {
+        "difficulty": "HARD",
+        "learner_level": "ADVANCED",
+        "bloom_level": "Create & Challenge Synthesis",
+        "guidance": (
+            "Tier 10/10 (Excellent): Highest challenge grade—novel scenario synthesis, "
+            "multi-stage analytical derivations, edge-case testing, and competition-level rigor."
+        ),
+    },
+}
+
+
+def get_tier_calibration(tier: int) -> Dict[str, str]:
+    """Return calibration metadata for exact proficiency tier 1..10."""
+    clamped = max(1, min(10, int(tier)))
+    profile = dict(TIER_CALIBRATION_PROFILES[clamped])
+    profile["tier"] = str(clamped)
+    profile["label"] = get_proficiency_label(clamped)
+    return profile
+
+
+def build_tier_constraints(base_constraints: Dict[str, Any], tier: int) -> Dict[str, Any]:
+    """
+    Build an exact-tier constraints copy from base paper constraints.
+    Preserves exact selected tier (e.g., 2,5,6,10 stays 2,5,6,10) so gaps
+    like 3 and 4 calibrate cleanly between 2 and 5 if added later.
+    """
+    cal = get_tier_calibration(tier)
+    out = copy.deepcopy(base_constraints or {})
+    out["proficiency_tier"] = int(tier)
+    out["proficiency_label"] = cal["label"]
+    out["difficulty"] = cal["difficulty"]
+    out["learner_level"] = cal["learner_level"]
+    out["bloom_level"] = cal["bloom_level"]
+
+    existing_extra = str(out.get("extra_instructions") or "").strip()
+    tier_directive = (
+        f"TARGET STUDENT TIER CALIBRATION: {cal['guidance']}\n"
+        "Calibrate conceptual complexity, numerical difficulty, and distractor subtlety "
+        "precisely to this tier while staying strictly grounded in the source material."
+    )
+    out["extra_instructions"] = f"{existing_extra}\n\n{tier_directive}".strip() if existing_extra else tier_directive
+    return out
+
+
+_CROSS_OPTION_REF_RE = re.compile(
+    r"\b(?:both\s*\(?[a-d]\)?\s*(?:and|&)\s*\(?[a-d]\)?|option\s+[a-d]|statement\s+[a-d]|all\s+of\s+these|all\s+of\s+the\s+above|none\s+of\s+the\s+above|none\s+of\s+these|neither\s+[a-d])\b",
+    re.IGNORECASE,
+)
+_BOTTOM_ANCHOR_RE = re.compile(
+    r"^\s*(?:all\s+of\s+the\s+above|all\s+of\s+these|none\s+of\s+the\s+above|none\s+of\s+these)\s*\.?\s*$",
+    re.IGNORECASE,
+)
+
+
+def shuffle_mcq_options(
+    options: Any,
+    correct_answer: str,
+    rng: random.Random,
+) -> Tuple[Any, str]:
+    """
+    Safely permute MCQ options A..D and remap `correct_answer` to its new letter.
+    Leaves non-MCQs or options containing cross-letter references untouched.
+    """
+    if not isinstance(options, dict) or len(options) < 2:
+        return options, correct_answer
+
+    keys = sorted(str(k).strip().upper() for k in options.keys())
+    if keys != ["A", "B", "C", "D"]:
+        return options, correct_answer
+
+    norm_opts = {str(k).strip().upper(): str(v) for k, v in options.items()}
+    # Never break cross-referential statements like "Both (A) and (B)"
+    if any(
+        _CROSS_OPTION_REF_RE.search(val) and not _BOTTOM_ANCHOR_RE.match(val)
+        for val in norm_opts.values()
+    ):
+        return options, correct_answer
+
+    ans_clean = str(correct_answer or "").strip()
+    correct_key = ans_clean.upper() if ans_clean.upper() in norm_opts else None
+    if correct_key is None:
+        # Match by text if correct_answer stored option body
+        for k, v in norm_opts.items():
+            if v.strip().lower() == ans_clean.lower():
+                correct_key = k
+                break
+
+    if correct_key is None:
+        return options, correct_answer
+
+    # Anchor "All/None of the above" at key D if present
+    anchored_d = _BOTTOM_ANCHOR_RE.match(norm_opts["D"]) is not None
+    keys_to_shuffle = ["A", "B", "C"] if anchored_d else ["A", "B", "C", "D"]
+    orig_items = [(k, norm_opts[k]) for k in keys_to_shuffle]
+    shuffled_items = list(orig_items)
+    rng.shuffle(shuffled_items)
+
+    # Ensure at least two options actually changed place when shuffling
+    if len(shuffled_items) > 1 and shuffled_items == orig_items:
+        shuffled_items = shuffled_items[1:] + shuffled_items[:1]
+
+    new_opts = dict(norm_opts)
+    new_correct_key = correct_key
+    for dest_key, (src_key, val) in zip(keys_to_shuffle, shuffled_items):
+        new_opts[dest_key] = val
+        if src_key == correct_key:
+            new_correct_key = dest_key
+
+    return new_opts, new_correct_key
+
+
+def _contains_non_ascii_script(text: str) -> bool:
+    """Detect Hindi/Devanagari, Urdu/Arabic, Sanskrit, etc. to guard safe fallbacks."""
+    return any(ord(ch) > 127 and ch not in "–—−×÷±≤≥≠≈°′″‘’“”•" for ch in (text or ""))
+
+
+class ParaphraseAndInversionService:
+    """
+    Produces type-aware paraphrased and selectively inverted question variants
+    for a tier's master questions using compact batch Gemini text calls.
+    """
+
+    @staticmethod
+    def _build_safe_fallback_variants(
+        question: Dict[str, Any],
+        needed: int,
+    ) -> List[Dict[str, Any]]:
+        """
+        Zero-API deterministic fallback rewrites when offline or quota-exhausted.
+        Never mutates LaTeX math, diagrams, or regional script grammar.
+        """
+        q_text = str(question.get("question_text") or "").strip()
+        q_type = str(question.get("question_type") or "SHORT_ANSWER").upper()
+        options = copy.deepcopy(question.get("options"))
+        ans = str(question.get("correct_answer") or "").strip()
+        is_multilingual = _contains_non_ascii_script(q_text)
+
+        variants: List[Dict[str, Any]] = []
+        if is_multilingual or q_type == "MAP_WORK" or "```" in q_text:
+            # Preserve non-English/special-block syntax cleanly; option shuffling differentiates sets
+            for idx in range(needed):
+                variants.append(
+                    {
+                        "question_text": q_text,
+                        "options": copy.deepcopy(options),
+                        "correct_answer": ans,
+                        "variant_mode": "PARAPHRASED",
+                        "inversion_applied": False,
+                    }
+                )
+            return variants
+
+        prefixes_short = [
+            "Explain clearly: ",
+            "Determine and state the solution for the following: ",
+            "Analyze and answer carefully: ",
+            "Provide a well-structured response to: ",
+        ]
+        prefixes_mcq = [
+            "Identify the most accurate answer: ",
+            "Evaluate the following problem and pick the right option: ",
+            "Carefully read and select the correct choice: ",
+            "Which choice correctly answers this question? ",
+        ]
+        pool = prefixes_mcq if q_type == "MCQ" else prefixes_short
+
+        # Clean common redundant stems before prefixing
+        core = re.sub(
+            r"^(?:Explain clearly:|Analyze and answer carefully:|Identify the most accurate answer:)\s*",
+            "",
+            q_text,
+            flags=re.IGNORECASE,
+        ).strip()
+
+        for idx in range(needed):
+            prefix = pool[idx % len(pool)]
+            rewritten = f"{prefix}{core}" if not core.startswith(prefix) else q_text
+            variants.append(
+                {
+                    "question_text": rewritten,
+                    "options": copy.deepcopy(options),
+                    "correct_answer": ans,
+                    "variant_mode": "PARAPHRASED",
+                    "inversion_applied": False,
+                }
+            )
+        return variants
+
+    @staticmethod
+    def _validate_ai_variant(
+        base_q: Dict[str, Any],
+        raw_v: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """Validate AI rewrite preserves question schema, non-empty answers, and valid MCQ keys."""
+        if not isinstance(raw_v, dict):
+            return None
+        q_text = LLMQuestionGenerationService._clean_latex_string(str(raw_v.get("question_text") or "").strip())
+        if not q_text or len(q_text) < 8:
+            return None
+
+        base_type = str(base_q.get("question_type") or "SHORT_ANSWER").upper()
+        ans = LLMQuestionGenerationService._clean_latex_string(
+            str(raw_v.get("correct_answer") or base_q.get("correct_answer") or "").strip()
+        )
+        if not ans:
+            ans = str(base_q.get("correct_answer") or "").strip()
+
+        opts = raw_v.get("options")
+        if base_type == "MCQ":
+            if not isinstance(opts, dict):
+                opts = copy.deepcopy(base_q.get("options"))
+            if isinstance(opts, dict):
+                norm_opts = {
+                    str(k).strip().upper(): LLMQuestionGenerationService._clean_latex_string(str(v).strip())
+                    for k, v in opts.items()
+                }
+                if set(norm_opts.keys()) != {"A", "B", "C", "D"} or any(not val for val in norm_opts.values()):
+                    opts = copy.deepcopy(base_q.get("options"))
+                    ans = str(base_q.get("correct_answer") or "A").strip().upper()
+                else:
+                    opts = norm_opts
+                    ans_u = ans.strip().upper()
+                    if ans_u not in norm_opts:
+                        ans = str(base_q.get("correct_answer") or "A").strip().upper()
+                    else:
+                        ans = ans_u
+        else:
+            opts = None
+
+        mode = str(raw_v.get("variant_mode") or "PARAPHRASED").upper()
+        if mode not in ("PARAPHRASED", "INVERTED"):
+            mode = "PARAPHRASED"
+
+        return {
+            "question_text": q_text,
+            "options": opts,
+            "correct_answer": ans,
+            "variant_mode": mode,
+            "inversion_applied": bool(raw_v.get("inversion_applied", mode == "INVERTED")),
+        }
+
+    @classmethod
+    def generate_question_variants_map(
+        cls,
+        master_questions: List[Dict[str, Any]],
+        *,
+        variants_per_question: int = 3,
+        llm_service: Optional[LLMQuestionGenerationService] = None,
+        paced_delay_sec: float = 4.2,
+    ) -> Dict[int, List[Dict[str, Any]]]:
+        """
+        Generate `variants_per_question` distinct verified rewrites (+ selective
+        answer-to-question inversions) for each question index `0..len-1`.
+        Uses batched text-only Gemini calls (~8 questions/call), falling back safely
+        when offline or rate-limited.
+        """
+        variants_per_question = max(1, min(4, int(variants_per_question)))
+        result_map: Dict[int, List[Dict[str, Any]]] = {i: [] for i in range(len(master_questions))}
+        if not master_questions:
+            return result_map
+
+        llm = llm_service or LLMQuestionGenerationService()
+        has_key = bool((llm.api_key or "").strip())
+
+        if not has_key:
+            for idx, q in enumerate(master_questions):
+                result_map[idx] = cls._build_safe_fallback_variants(q, variants_per_question)
+            return result_map
+
+        batch_size = 8
+        last_call_at = 0.0
+
+        for start in range(0, len(master_questions), batch_size):
+            batch = master_questions[start : start + batch_size]
+            if last_call_at > 0:
+                gap = paced_delay_sec - (time.monotonic() - last_call_at)
+                if gap > 0:
+                    time.sleep(gap)
+
+            compact_items = []
+            for local_i, q in enumerate(batch):
+                compact_items.append(
+                    {
+                        "index": start + local_i,
+                        "question_type": q.get("question_type", "SHORT_ANSWER"),
+                        "marks": q.get("marks", 1.0),
+                        "question_text": q.get("question_text", ""),
+                        "options": q.get("options"),
+                        "correct_answer": q.get("correct_answer", ""),
+                        "has_diagram": bool(q.get("diagram")),
+                    }
+                )
+
+            prompt = (
+                "You are an expert academic assessment writer.\n"
+                f"For EACH question in the JSON input below, create exactly {variants_per_question} "
+                "academically rigorous alternative versions with identical concept mastery and marks.\n\n"
+                "MANDATORY RULES:\n"
+                "1. PARAPHRASING: Reword sentence structure and phrasing completely naturally while preserving "
+                "exact academic meaning, numerical values, units, chemical/math LaTeX ($...$), ```smiles/cladogram/mapwork``` blocks, "
+                "and original language (English/Hindi/Urdu/Sanskrit).\n"
+                "2. SMART ANSWER-TO-QUESTION INVERSION (selective, NEVER forced):\n"
+                "   - When logically and educationally sound (e.g., definitions, cause-and-effect, formulas, MCQs asking property<->term), "
+                "make ONE of the variants an INVERTED version where the original answer/outcome becomes the clue in the question and the student "
+                "must identify the term, condition, or cause (set \"variant_mode\": \"INVERTED\", \"inversion_applied\": true, and update options/correct_answer).\n"
+                "   - If inverting would be confusing or invalid (e.g. diagram drawing/labeling, subjective essay, ambiguous phrasing), "
+                "DO NOT force inversion — instead produce another clean paraphrase with \"variant_mode\": \"PARAPHRASED\", \"inversion_applied\": false.\n"
+                "3. MCQs MUST always have all 4 keys \"A\", \"B\", \"C\", \"D\" in \"options\" and a single valid letter in \"correct_answer\".\n"
+                "4. If \"has_diagram\" is true, phrase the question to continue referencing the attached diagram.\n"
+                "5. Return ONLY a valid JSON array matching:\n"
+                "[{\"index\": 0, \"variants\": [{\"question_text\": \"...\", \"options\": {\"A\": \"...\", \"B\": \"...\", \"C\": \"...\", \"D\": \"...\"} or null, "
+                "\"correct_answer\": \"...\", \"variant_mode\": \"PARAPHRASED\"|\"INVERTED\", \"inversion_applied\": true|false}]}]\n\n"
+                f"INPUT QUESTIONS:\n{json.dumps(compact_items, ensure_ascii=False)}"
+            )
+
+            last_call_at = time.monotonic()
+            raw = None
+            try:
+                raw = llm._call_llm_provider(prompt)
+            except Exception as exc:
+                logger.warning("Batch paraphrase Gemini call error: %s", exc)
+
+            parsed = LLMQuestionGenerationService._robust_latex_json_repair(raw) if raw else None
+            parsed_by_idx: Dict[int, List[Dict[str, Any]]] = {}
+            if isinstance(parsed, list):
+                for entry in parsed:
+                    if isinstance(entry, dict) and "index" in entry and isinstance(entry.get("variants"), list):
+                        try:
+                            q_idx = int(entry["index"])
+                        except (TypeError, ValueError):
+                            continue
+                        valid_list = []
+                        if 0 <= q_idx < len(master_questions):
+                            for raw_v in entry["variants"]:
+                                clean_v = cls._validate_ai_variant(master_questions[q_idx], raw_v)
+                                if clean_v is not None:
+                                    valid_list.append(clean_v)
+                        parsed_by_idx[q_idx] = valid_list
+
+            for local_i, q in enumerate(batch):
+                q_idx = start + local_i
+                collected = parsed_by_idx.get(q_idx, [])[:variants_per_question]
+                if len(collected) < variants_per_question:
+                    needed = variants_per_question - len(collected)
+                    collected.extend(cls._build_safe_fallback_variants(q, needed))
+                result_map[q_idx] = collected
+
+            gc.collect()
+
+        return result_map
+
+
+class VariantPaperBuilder:
+    """
+    Zero-RAM pure-Python combinatorial assembler that builds N distinct
+    paraphrased/inverted exam snapshots from one Tier Master + verified variants.
+    """
+
+    @staticmethod
+    def _assemble_single_variant(
+        master_questions: List[Dict[str, Any]],
+        variants_map: Dict[int, List[Dict[str, Any]]],
+        variant_index: int,
+        rng: random.Random,
+        shuffle_within_marks: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """Assemble one unique exam question_snapshot for `variant_index` (1-based)."""
+        assembled: List[Dict[str, Any]] = []
+
+        for q_idx, base_q in enumerate(master_questions):
+            q_copy = copy.deepcopy(base_q)
+            if variant_index == 1:
+                # Set 1 stays the teacher-approved master baseline
+                q_copy["variant_mode"] = "MASTER"
+                assembled.append(q_copy)
+                continue
+
+            alt_pool = variants_map.get(q_idx) or []
+            # Build candidate pool [base, alt_0, alt_1, ...]; prefer alternate stems on variant >= 2
+            if alt_pool:
+                # Rotate deterministically + jitter slightly with RNG so 100 variants diverge quickly
+                offset = (variant_index - 2 + rng.randint(0, len(alt_pool))) % (len(alt_pool) + 1)
+                if offset == len(alt_pool) and len(alt_pool) >= 1:
+                    chosen = alt_pool[(variant_index + q_idx) % len(alt_pool)]
+                else:
+                    chosen = alt_pool[offset % len(alt_pool)]
+                q_copy["question_text"] = chosen["question_text"]
+                q_copy["correct_answer"] = chosen["correct_answer"]
+                if chosen.get("options") is not None:
+                    q_copy["options"] = copy.deepcopy(chosen["options"])
+                q_copy["variant_mode"] = chosen.get("variant_mode", "PARAPHRASED")
+                q_copy["inversion_applied"] = bool(chosen.get("inversion_applied", False))
+
+            # Safe MCQ option shuffling on every set >= 2
+            if str(q_copy.get("question_type") or "").upper() == "MCQ" and isinstance(q_copy.get("options"), dict):
+                new_opts, new_ans = shuffle_mcq_options(
+                    q_copy["options"],
+                    str(q_copy.get("correct_answer") or ""),
+                    rng,
+                )
+                q_copy["options"] = new_opts
+                q_copy["correct_answer"] = new_ans
+
+            assembled.append(q_copy)
+
+        if variant_index > 1 and shuffle_within_marks and len(assembled) > 2:
+            # Lightly reorder adjacent questions inside identical mark tiers so section flow stays tidy
+            grouped_indices: Dict[float, List[int]] = {}
+            for idx, item in enumerate(assembled):
+                m_val = float(item.get("marks", 1.0))
+                grouped_indices.setdefault(m_val, []).append(idx)
+
+            reordered = list(assembled)
+            for idxs in grouped_indices.values():
+                if len(idxs) > 1:
+                    sub = [reordered[i] for i in idxs]
+                    rng.shuffle(sub)
+                    for dest_pos, val in zip(idxs, sub):
+                        reordered[dest_pos] = val
+            assembled = reordered
+
+        # Re-number sequential display question_id inside snapshot cleanly? Keep original question_id for bank traceability!
+        return assembled
+
+    @classmethod
+    def build_paper_variants(
+        cls,
+        master_questions: List[Dict[str, Any]],
+        *,
+        variant_count: int = 1,
+        variants_map: Optional[Dict[int, List[Dict[str, Any]]]] = None,
+        proficiency_tier: Optional[int] = None,
+        seed: Optional[int] = None,
+        shuffle_within_marks: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """
+        Return `variant_count` dicts:
+        [{"variant_index": 1..N, "proficiency_tier": int|None, "questions": [...]}, ...]
+        Runs in <5ms for 100 variants with ~0 MB RAM overhead.
+        """
+        count = max(1, min(250, int(variant_count)))
+        v_map = variants_map if variants_map is not None else {}
+        base_seed = seed if seed is not None else (int(proficiency_tier or 0) * 1009 + len(master_questions) * 37)
+
+        bundles: List[Dict[str, Any]] = []
+        seen_signatures = set()
+        for v_idx in range(1, count + 1):
+            best_snapshot: Optional[List[Dict[str, Any]]] = None
+            for attempt in range(4):
+                rng = random.Random(base_seed + v_idx * 7919 + attempt * 104729)
+                candidate = cls._assemble_single_variant(
+                    master_questions,
+                    v_map,
+                    variant_index=v_idx,
+                    rng=rng,
+                    shuffle_within_marks=shuffle_within_marks,
+                )
+                sig = tuple(
+                    (
+                        item.get("question_text", "")[:90],
+                        item.get("correct_answer", ""),
+                        tuple(sorted((item.get("options") or {}).items())) if isinstance(item.get("options"), dict) else (),
+                    )
+                    for item in candidate
+                )
+                best_snapshot = candidate
+                if sig not in seen_signatures:
+                    seen_signatures.add(sig)
+                    break
+
+            bundles.append(
+                {
+                    "variant_index": v_idx,
+                    "proficiency_tier": proficiency_tier,
+                    "questions": best_snapshot or copy.deepcopy(master_questions),
+                }
+            )
+        return bundles

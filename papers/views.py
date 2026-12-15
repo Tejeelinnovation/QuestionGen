@@ -571,12 +571,20 @@ class PaperVersionListCreateView(APIView):
             snapshot = _build_question_snapshot(resolved_questions)
 
         # Determine version label
-        version_label = validated.get("version_label") or get_next_version_label(paper)
+        proficiency_tier = validated.get("proficiency_tier")
+        variant_index = validated.get("variant_index") or 1
+        version_label = validated.get("version_label") or get_next_version_label(
+            paper,
+            proficiency_tier=proficiency_tier,
+            variant_index=variant_index,
+        )
 
         with transaction.atomic():
             version = PaperVersion(
                 paper=paper,
                 version_label=version_label,
+                proficiency_tier=proficiency_tier,
+                variant_index=variant_index,
                 question_snapshot=snapshot,
                 constraints_used=validated.get("constraints_used", {}),
                 status=validated.get("status", VersionStatus.DRAFT),

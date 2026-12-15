@@ -139,6 +139,10 @@ class PaperDetailSerializer(PaperListSerializer):
             {
                 "id": v.id,
                 "version_label": v.version_label,
+                "proficiency_tier": v.proficiency_tier,
+                "proficiency_label": v.proficiency_label,
+                "variant_index": v.variant_index,
+                "master_version_id": v.master_version_id,
                 "total_marks": v.total_marks,
                 "question_count": len(v.question_snapshot),
                 "status": v.status,
@@ -315,9 +319,20 @@ class CreateVersionSerializer(serializers.Serializer):
         default=VersionStatus.DRAFT,
     )
     version_label = serializers.CharField(
-        max_length=10,
+        max_length=16,
         required=False,
         allow_blank=True,
+    )
+    proficiency_tier = serializers.IntegerField(
+        min_value=1,
+        max_value=10,
+        required=False,
+        allow_null=True,
+    )
+    variant_index = serializers.IntegerField(
+        min_value=1,
+        required=False,
+        default=1,
     )
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
@@ -427,6 +442,7 @@ class CloneVersionSerializer(serializers.Serializer):
 
 class PaperVersionListSerializer(serializers.ModelSerializer):
     question_count = serializers.SerializerMethodField()
+    proficiency_label = serializers.CharField(read_only=True)
 
     class Meta:
         model = PaperVersion
@@ -434,6 +450,10 @@ class PaperVersionListSerializer(serializers.ModelSerializer):
             "id",
             "paper",
             "version_label",
+            "proficiency_tier",
+            "proficiency_label",
+            "variant_index",
+            "master_version",
             "total_marks",
             "question_count",
             "status",
@@ -448,6 +468,7 @@ class PaperVersionListSerializer(serializers.ModelSerializer):
 class PaperVersionDetailSerializer(serializers.ModelSerializer):
     paper_title = serializers.CharField(source="paper.title", read_only=True)
     question_count = serializers.SerializerMethodField()
+    proficiency_label = serializers.CharField(read_only=True)
 
     class Meta:
         model = PaperVersion
@@ -456,6 +477,10 @@ class PaperVersionDetailSerializer(serializers.ModelSerializer):
             "paper",
             "paper_title",
             "version_label",
+            "proficiency_tier",
+            "proficiency_label",
+            "variant_index",
+            "master_version",
             "question_snapshot",
             "total_marks",
             "question_count",
@@ -528,6 +553,9 @@ class DeliverySerializer(serializers.ModelSerializer):
     paper_id = serializers.IntegerField(source="paper_version.paper.id", read_only=True)
     paper_title = serializers.CharField(source="paper_version.paper.title", read_only=True)
     version_label = serializers.CharField(source="paper_version.version_label", read_only=True)
+    proficiency_tier = serializers.IntegerField(source="paper_version.proficiency_tier", read_only=True, default=None)
+    proficiency_label = serializers.CharField(source="paper_version.proficiency_label", read_only=True, default="")
+    variant_index = serializers.IntegerField(source="paper_version.variant_index", read_only=True, default=1)
     total_marks = serializers.IntegerField(source="paper_version.total_marks", read_only=True)
     created_by_username = serializers.CharField(source="created_by.username", read_only=True)
     target_class_name = serializers.CharField(source="target_class.name", read_only=True, default=None)
@@ -543,6 +571,9 @@ class DeliverySerializer(serializers.ModelSerializer):
             "paper_id",
             "paper_title",
             "version_label",
+            "proficiency_tier",
+            "proficiency_label",
+            "variant_index",
             "total_marks",
             "mode",
             "status",
