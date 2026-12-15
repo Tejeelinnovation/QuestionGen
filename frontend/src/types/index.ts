@@ -76,6 +76,8 @@ export interface User {
   gr_number?: string;
   roll_number?: string;
   primary_subject?: string;
+  proficiency_tier?: number;
+  proficiency_label?: string;
   created_by?: number | null;
   created_by_username?: string | null;
   capabilities: CapabilityName[];
@@ -105,6 +107,7 @@ export interface UserUpdateInput {
   last_name?: string;
   class_section?: number | null;
   primary_subject?: string;
+  proficiency_tier?: number;
   is_active?: boolean;
 }
 

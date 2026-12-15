@@ -29,6 +29,7 @@ export interface CreateUserInput {
   school?: number;
   class_section?: number | null;
   primary_subject?: string;
+  proficiency_tier?: number;
 }
 
 const normalizeUser = (u: any): User => {
@@ -104,6 +105,24 @@ export const usersApi = {
   updateUser: async (id: number, data: Partial<UserUpdateInput>): Promise<User> => {
     const response = await apiClient.patch<User>(`/api/users/${id}/`, data);
     return normalizeUser(response.data);
+  },
+
+  bulkUpdateTier: async (
+    studentIds: number[],
+    proficiencyTier: number
+  ): Promise<{ updated_count: number; proficiency_tier: number; users: User[] }> => {
+    const response = await apiClient.post<{
+      updated_count: number;
+      proficiency_tier: number;
+      users: User[];
+    }>('/api/users/bulk-tier/', {
+      student_ids: studentIds,
+      proficiency_tier: proficiencyTier,
+    });
+    return {
+      ...response.data,
+      users: (response.data.users || []).map(normalizeUser),
+    };
   },
 
   grantPermission: async (

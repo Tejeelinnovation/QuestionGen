@@ -3,11 +3,14 @@ import { Link } from 'react-router-dom';
 import { FileDown, Loader2 } from 'lucide-react';
 import { deliveriesApi } from '../../../api/deliveries';
 import { attemptsApi } from '../../../api/attempts';
+import { useAuth } from '../../../auth/AuthContext';
+import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
 import type { Delivery } from '../../../types';
 import { getStaggerDelay, MOTION } from '../../../lib/motion';
 import { SkeletonDeliveriesList } from '../../../components/ui/skeleton';
 
 export const StudentDashboardTablet: React.FC = () => {
+  const { user } = useAuth();
   const [deliveries, setDeliveries] = useState<Delivery[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -50,9 +53,17 @@ export const StudentDashboardTablet: React.FC = () => {
     <div className="space-y-8 font-body">
       {/* ── Top Header ── */}
       <div className="border-b border-border pb-5 space-y-2">
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-pill bg-surface border border-border text-xs font-semibold text-forest">
-          <span className="w-2 h-2 rounded-full bg-forest" />
-          Student Testing Portal • Tablet
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-pill bg-surface border border-border text-xs font-semibold text-forest">
+            <span className="w-2 h-2 rounded-full bg-forest" />
+            Student Testing Portal • Tablet
+          </div>
+          {user && (
+            <ProficiencyBadge
+              tier={user.proficiency_tier}
+              label={user.proficiency_label}
+            />
+          )}
         </div>
         <h1 className="font-heading font-bold text-3xl text-ink tracking-tight">
           Assigned Assessments

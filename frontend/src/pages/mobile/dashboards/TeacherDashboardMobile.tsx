@@ -7,6 +7,8 @@ import type { Paper, User, Delivery } from '../../../types';
 import { getStaggerDelay, MOTION } from '../../../lib/motion';
 import { CreateUserDrawer } from '../../../components/users/CreateUserDrawer';
 import { UpdateUserModal } from '../../../components/users/UpdateUserModal';
+import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
+import { BulkTierToolbar } from '../../../components/users/BulkTierToolbar';
 import { canEditUser } from '../../../utils/userPermissions';
 import {
   FilePlus,
@@ -186,6 +188,13 @@ export const TeacherDashboardMobile: React.FC = () => {
   // Modal / Drawer state
   const [isCreateStudentOpen, setIsCreateStudentOpen] = useState(false);
   const [editUserId, setEditUserId] = useState<number | null>(null);
+  const [selectedStudentIds, setSelectedStudentIds] = useState<number[]>([]);
+
+  const toggleStudentSelect = (id: number) => {
+    setSelectedStudentIds((prev) =>
+      prev.includes(id) ? prev.filter((sid) => sid !== id) : [...prev, id]
+    );
+  };
 
   const fetchStudents = useCallback(async () => {
     setIsLoadingStudents(true);
@@ -701,6 +710,12 @@ export const TeacherDashboardMobile: React.FC = () => {
           </div>
         )}
 
+        <BulkTierToolbar
+          selectedStudentIds={selectedStudentIds}
+          onClearSelection={() => setSelectedStudentIds([])}
+          onTierApplied={() => fetchStudents()}
+        />
+
         {isLoadingStudents ? (
           <SkeletonCompactList count={3} />
         ) : studentsError ? (
@@ -734,12 +749,31 @@ export const TeacherDashboardMobile: React.FC = () => {
                   style={getStaggerDelay(idx, true)}
                   className={`animate-card-enter p-3 rounded-card bg-surface border border-border shadow-xs flex items-center justify-between gap-2 ${MOTION.touch.card.className}`}
                 >
-                  <div className="min-w-0 pr-2">
-                    <div className="font-heading font-semibold text-xs text-ink truncate">
-                      {fullName || s.username}
-                    </div>
-                    <div className="font-mono text-[11px] text-ink/50 truncate">
-                      @{s.username} • #{s.id}
+                  <div className="flex items-center gap-2.5 min-w-0 pr-1">
+                    {canEdit && (
+                      <input
+                        type="checkbox"
+                        checked={selectedStudentIds.includes(s.id)}
+                        onChange={() => toggleStudentSelect(s.id)}
+                        aria-label={`Select ${fullName || s.username}`}
+                        className="h-4 w-4 rounded border-border accent-forest cursor-pointer shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="font-heading font-semibold text-xs text-ink truncate">
+                        {fullName || s.username}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                        <span className="font-mono text-[10px] text-ink/50 truncate">
+                          @{s.username}
+                        </span>
+                        <ProficiencyBadge
+                          tier={s.proficiency_tier}
+                          label={s.proficiency_label}
+                          showOrder
+                          compact
+                        />
+                      </div>
                     </div>
                   </div>
 

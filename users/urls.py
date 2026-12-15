@@ -49,10 +49,14 @@ user_detail = UserViewSet.as_view({"get": "retrieve", "patch": "partial_update"}
 user_grant_permission = UserViewSet.as_view({"post": "grant_permission"})
 user_revoke_permission = UserViewSet.as_view({"delete": "revoke_permission"})
 user_stats = UserViewSet.as_view({"get": "stats"})
+user_tiers = UserViewSet.as_view({"get": "tiers"})
+user_bulk_tier = UserViewSet.as_view({"post": "bulk_tier"})
 
 users_urlpatterns = [
     path("", user_list_create, name="user-list-create"),
     path("stats/", user_stats, name="user-stats"),
+    path("tiers/", user_tiers, name="user-tiers"),
+    path("bulk-tier/", user_bulk_tier, name="user-bulk-tier"),
     path("<int:pk>/", user_detail, name="user-detail"),
     path("<int:pk>/permissions/", user_grant_permission, name="user-grant-permission"),
     path(

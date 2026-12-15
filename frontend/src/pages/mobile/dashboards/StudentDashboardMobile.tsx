@@ -2,12 +2,15 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { deliveriesApi } from '../../../api/deliveries';
 import { attemptsApi } from '../../../api/attempts';
+import { useAuth } from '../../../auth/AuthContext';
+import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
 import type { Delivery } from '../../../types';
 import { getStaggerDelay, MOTION } from '../../../lib/motion';
 import { BookOpen, Clock, ArrowRight, Award, FileDown, Loader2 } from 'lucide-react';
 import { SkeletonDeliveriesList } from '../../../components/ui/skeleton';
 
 export const StudentDashboardMobile: React.FC = () => {
+  const { user } = useAuth();
   const [deliveries, setDeliveries] = useState<Delivery[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -54,9 +57,18 @@ export const StudentDashboardMobile: React.FC = () => {
     <div className="space-y-5 font-body">
       {/* ── Top Header ── */}
       <div className="space-y-1.5 border-b border-border pb-3">
-        <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-pill bg-surface border border-border text-[11px] font-semibold text-lime text-ink">
-          <BookOpen className="w-3 h-3 text-forest" />
-          Student Testing Desk
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-pill bg-surface border border-border text-[11px] font-semibold text-ink">
+            <BookOpen className="w-3 h-3 text-forest" />
+            Student Testing Desk
+          </div>
+          {user && (
+            <ProficiencyBadge
+              tier={user.proficiency_tier}
+              label={user.proficiency_label}
+              compact
+            />
+          )}
         </div>
         <h1 className="font-heading font-bold text-2xl text-ink tracking-tight">
           Assigned Assessments

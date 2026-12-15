@@ -4,6 +4,8 @@ import { FileDown, Loader2 } from 'lucide-react';
 import { deliveriesApi } from '../../api/deliveries';
 import { attemptsApi } from '../../api/attempts';
 import { useBreakpoint } from '../../hooks/useBreakpoint';
+import { useAuth } from '../../auth/AuthContext';
+import { ProficiencyBadge } from '../../components/users/ProficiencyBadge';
 import { StudentDashboardTablet } from '../tablet/dashboards/StudentDashboardTablet';
 import { StudentDashboardMobile } from '../mobile/dashboards/StudentDashboardMobile';
 import { AnimatedCard } from '../../components/ui/animated-card';
@@ -11,6 +13,7 @@ import { SkeletonDeliveriesList } from '../../components/ui/skeleton';
 import type { Delivery } from '../../types';
 
 const StudentDashboardDesktop: React.FC = () => {
+  const { user } = useAuth();
   const [deliveries, setDeliveries] = useState<Delivery[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -57,9 +60,17 @@ const StudentDashboardDesktop: React.FC = () => {
     <div className="space-y-10">
       {/* ── Top Typographic Headline with embedded stats ── */}
       <div className="border-b border-border pb-6 space-y-2">
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-pill bg-surface border border-border text-xs font-semibold text-forest">
-          <span className="w-2 h-2 rounded-full bg-forest" />
-          Student Testing Portal
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-pill bg-surface border border-border text-xs font-semibold text-forest">
+            <span className="w-2 h-2 rounded-full bg-forest" />
+            Student Testing Portal
+          </div>
+          {user && (
+            <ProficiencyBadge
+              tier={user.proficiency_tier}
+              label={user.proficiency_label}
+            />
+          )}
         </div>
         <h1 className="font-heading font-bold text-3xl sm:text-4xl text-ink tracking-tight">
           Assigned Assessments Desk

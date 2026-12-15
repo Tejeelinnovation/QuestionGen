@@ -5,11 +5,12 @@ import { useAuth } from '../../auth/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { PermissionManager } from './PermissionManager';
 import type { User, CapabilityName, ClassSection } from '../../types';
-import { X, UserCheck, Shield, Check, AlertCircle, BookOpen, GraduationCap } from 'lucide-react';
+import { X, UserCheck, Shield, Check, AlertCircle, BookOpen, GraduationCap, Award } from 'lucide-react';
 import { PhoneInput } from '../ui/phone-input';
 import { SearchableSubjectSelect } from '../ui/searchable-subject-select';
 import { CustomSelect } from '../ui/custom-select';
 import { Skeleton } from '../ui/skeleton';
+import { DEFAULT_PROFICIENCY_TIER, PROFICIENCY_TIERS } from '../../constants/proficiencyTiers';
 
 interface UpdateUserModalProps {
   userId: number | null;
@@ -41,6 +42,7 @@ export const UpdateUserModal: React.FC<UpdateUserModalProps> = ({
   const [mobileNumber, setMobileNumber] = useState('');
   const [primarySubject, setPrimarySubject] = useState('');
   const [classSectionId, setClassSectionId] = useState<number | ''>('');
+  const [proficiencyTier, setProficiencyTier] = useState<number>(DEFAULT_PROFICIENCY_TIER);
   const [availableClasses, setAvailableClasses] = useState<ClassSection[]>([]);
   const [isActive, setIsActive] = useState(true);
 
@@ -69,6 +71,7 @@ export const UpdateUserModal: React.FC<UpdateUserModalProps> = ({
           setMobileNumber(user.mobile_number || '');
           setPrimarySubject(user.primary_subject || '');
           setClassSectionId(user.class_section || '');
+          setProficiencyTier(user.proficiency_tier || DEFAULT_PROFICIENCY_TIER);
           setIsActive(user.is_active ?? true);
 
           if (user.school) {
@@ -122,6 +125,7 @@ export const UpdateUserModal: React.FC<UpdateUserModalProps> = ({
         is_active: isActive,
         primary_subject: userData?.role_label === 'Teacher' ? primarySubject.trim() : undefined,
         class_section: userData?.role_label === 'Student' ? (classSectionId ? Number(classSectionId) : null) : undefined,
+        proficiency_tier: userData?.role_label === 'Student' ? proficiencyTier : undefined,
       });
 
       setUserData(updated);
@@ -412,6 +416,28 @@ export const UpdateUserModal: React.FC<UpdateUserModalProps> = ({
                         placeholder="Select class section..."
                         className="w-full"
                       />
+
+                      <div className="space-y-1 pt-3">
+                        <label htmlFor="edit-proficiency-tier" className="block font-heading text-xs font-semibold uppercase tracking-wider text-ink flex items-center gap-1.5">
+                          <Award className="w-3.5 h-3.5 text-forest" />
+                          <span>Learning Tier</span>
+                        </label>
+                        <CustomSelect
+                          id="edit-proficiency-tier"
+                          value={String(proficiencyTier)}
+                          onChange={(val) => setProficiencyTier(Number(val) || DEFAULT_PROFICIENCY_TIER)}
+                          disabled={isSaving}
+                          options={PROFICIENCY_TIERS.map((t) => ({
+                            value: String(t.tier),
+                            label: `${t.tier}/10 — ${t.label} (${t.description})`,
+                          }))}
+                          placeholder="Select learning tier..."
+                          className="w-full"
+                        />
+                        <p className="text-[10px] text-ink/50">
+                          Controls difficulty calibration for tiered papers. Students see only the label.
+                        </p>
+                      </div>
                     </div>
                   )}
 

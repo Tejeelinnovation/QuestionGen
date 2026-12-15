@@ -767,3 +767,136 @@ class DemoAccountLaunchTests(TestCase):
         self.client.force_authenticate(user=None)
         res = self.client.post("/api/auth/demo-consume/", {"ticket": "corrupted_fake_ticket_123"}, format="json")
         self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class ProficiencyTierTests(TestCase):
+    """Phase 1 tests for 10-tier student proficiency assignment & protection."""
+
+    def setUp(self):
+        self.client = APIClient()
+        for cap_name in CapabilityName.values:
+            Capability.objects.get_or_create(name=cap_name)
+        self.school = School.objects.create(name="Tier Academy")
+        self.teacher = User.objects.create_user(
+            username="tier_teacher",
+            email="teacher@tier.edu",
+            password="Password123!",
+            role="Teacher",
+            school=self.school,
+        )
+        grant_teacher_defaults(self.teacher)
+
+        self.other_teacher = User.objects.create_user(
+            username="other_teacher",
+            email="other@tier.edu",
+            password="Password123!",
+            role="Teacher",
+            school=self.school,
+        )
+        grant_teacher_defaults(self.other_teacher)
+
+        self.student1 = User.objects.create_user(
+            username="tier_st1",
+            email="st1@tier.edu",
+            password="Password123!",
+            role="Student",
+            school=self.school,
+            created_by=self.teacher,
+        )
+        grant_student_defaults(self.student1)
+
+        self.student2 = User.objects.create_user(
+            username="tier_st2",
+            email="st2@tier.edu",
+            password="Password123!",
+            role="Student",
+            school=self.school,
+            created_by=self.teacher,
+        )
+        grant_student_defaults(self.student2)
+
+    def test_default_student_tier_is_starter_and_metadata_endpoint_works(self):
+        self.assertEqual(self.student1.proficiency_tier, 1)
+        self.assertEqual(self.student1.proficiency_label, "Starter")
+
+        self.client.force_authenticate(user=self.student1)
+        me_res = self.client.get("/api/auth/me/")
+        self.assertEqual(me_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(me_res.data["proficiency_tier"], 1)
+        self.assertEqual(me_res.data["proficiency_label"], "Starter")
+
+        tiers_res = self.client.get("/api/users/tiers/")
+        self.assertEqual(tiers_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(tiers_res.data["tiers"]), 10)
+        self.assertEqual(tiers_res.data["tiers"][0]["label"], "Starter")
+        self.assertEqual(tiers_res.data["tiers"][7]["label"], "Bright")
+        self.assertEqual(tiers_res.data["tiers"][9]["label"], "Excellent")
+
+    def test_teacher_can_update_and_bulk_assign_tiers_while_student_cannot_self_edit(self):
+        # Student cannot self-edit proficiency_tier
+        self.client.force_authenticate(user=self.student1)
+        self_patch = self.client.patch("/api/auth/me/", {"proficiency_tier": 10}, format="json")
+        self.assertEqual(self_patch.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Student cannot call bulk-tier
+        bulk_forbidden = self.client.post(
+            "/api/users/bulk-tier/",
+            {"student_ids": [self.student1.id], "proficiency_tier": 9},
+            format="json",
+        )
+        self.assertEqual(bulk_forbidden.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Teacher can update individual student tier
+        self.client.force_authenticate(user=self.teacher)
+        patch_res = self.client.patch(
+            f"/api/users/{self.student1.id}/",
+            {"proficiency_tier": 8},
+            format="json",
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_res.data["proficiency_tier"], 8)
+        self.assertEqual(patch_res.data["proficiency_label"], "Bright")
+
+        # Teacher can bulk-assign multiple scoped students
+        bulk_res = self.client.post(
+            "/api/users/bulk-tier/",
+            {"student_ids": [self.student1.id, self.student2.id], "proficiency_tier": 10},
+            format="json",
+        )
+        self.assertEqual(bulk_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(bulk_res.data["updated_count"], 2)
+        self.student1.refresh_from_db()
+        self.student2.refresh_from_db()
+        self.assertEqual(self.student1.proficiency_label, "Excellent")
+        self.assertEqual(self.student2.proficiency_label, "Excellent")
+
+        # Other teacher cannot bulk-assign students they didn't create
+        self.client.force_authenticate(user=self.other_teacher)
+        out_res = self.client.post(
+            "/api/users/bulk-tier/",
+            {"student_ids": [self.student1.id], "proficiency_tier": 2},
+            format="json",
+        )
+        self.assertEqual(out_res.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_bulk_excel_import_parses_learning_tier(self):
+        import io
+        import openpyxl
+        from schools.services.bulk_importer import BulkImporter
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(["Student Name", "GR Number", "Roll Number", "Standard", "Division", "Phone Number", "Learning Tier"])
+        ws.append(["Riya Shah", "GR-T1", "1", "10", "A", "+919811111111", "Bright"])
+        ws.append(["Karan Patel", "GR-T2", "2", "10", "A", "+919822222222", "6"])
+        ws.append(["Neha Joshi", "GR-T3", "3", "10", "A", "+919833333333", ""])
+        buf = io.BytesIO()
+        wb.save(buf)
+
+        report = BulkImporter.import_students_from_excel(buf.getvalue(), self.school.id, self.teacher)
+        self.assertEqual(report["summary"]["created_count"], 3)
+        created_by_gr = {item["gr_number"]: item for item in report["created"]}
+        self.assertEqual(created_by_gr["GR-T1"]["proficiency_tier"], 8)
+        self.assertEqual(created_by_gr["GR-T1"]["proficiency_label"], "Bright")
+        self.assertEqual(created_by_gr["GR-T2"]["proficiency_tier"], 6)
+        self.assertEqual(created_by_gr["GR-T3"]["proficiency_tier"], 1)

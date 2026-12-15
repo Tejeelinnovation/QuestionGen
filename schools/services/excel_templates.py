@@ -44,6 +44,7 @@ def generate_student_template() -> bytes:
     - Standard (Required)
     - Division (Required)
     - Phone Number (Required)
+    - Learning Tier (Optional: Starter..Excellent or 1..10, default Starter)
     """
     wb = Workbook()
     ws = wb.active
@@ -59,6 +60,7 @@ def generate_student_template() -> bytes:
         "Standard",
         "Division",
         "Phone Number",
+        "Learning Tier",
     ]
 
     # Write headers on row 1
@@ -68,17 +70,17 @@ def generate_student_template() -> bytes:
 
     # Sample rows
     sample_data = [
-        ("Aarav Sharma", "GR-2024-001", "1", "10", "A", "+919876543210"),
-        ("Ananya Patel", "GR-2024-002", "2", "Standard 10", "A", "+919876543211"),
-        ("Rohan Verma", "GR-2024-003", "1", "Std 9", "B", "9876543212"),
-        ("Isha Kulkarni", "GR-2024-004", "2", "6th", "A", "+919876543213"),
-        ("Vivaan Joshi", "GR-2024-005", "3", "VI", "A", "+919876543214"),
+        ("Aarav Sharma", "GR-2024-001", "1", "10", "A", "+919876543210", "Starter"),
+        ("Ananya Patel", "GR-2024-002", "2", "Standard 10", "A", "+919876543211", "Focused"),
+        ("Rohan Verma", "GR-2024-003", "1", "Std 9", "B", "9876543212", "Bright"),
+        ("Isha Kulkarni", "GR-2024-004", "2", "6th", "A", "+919876543213", "Capable"),
+        ("Vivaan Joshi", "GR-2024-005", "3", "VI", "A", "+919876543214", "Excellent"),
     ]
 
     for row_idx, row_data in enumerate(sample_data, 2):
         for col_idx, val in enumerate(row_data, 1):
             cell = ws.cell(row=row_idx, column=col_idx)
-            is_center = col_idx in {2, 3, 4, 5, 6}
+            is_center = col_idx in {2, 3, 4, 5, 6, 7}
             _apply_data_style(cell, val, is_center=is_center)
 
     # Auto-fit column widths

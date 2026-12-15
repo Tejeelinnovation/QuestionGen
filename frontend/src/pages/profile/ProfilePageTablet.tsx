@@ -6,6 +6,7 @@ import { LogOut, User, Building, ShieldCheck, Mail, AlertTriangle, Phone, BookOp
 import { getStaggerDelay, MOTION } from '../../lib/motion';
 import { EditProfileModal } from '../../components/profile/EditProfileModal';
 import { ChangePasswordModal } from '../../components/profile/ChangePasswordModal';
+import { ProficiencyBadge } from '../../components/users/ProficiencyBadge';
 
 export const ProfilePageTablet: React.FC = () => {
   const { user, role_label, logout } = useAuth();
@@ -118,6 +119,22 @@ export const ProfilePageTablet: React.FC = () => {
             <div className="col-span-2 flex items-center gap-2 text-ink/80">
               <BookOpen className="w-3.5 h-3.5 text-forest" />
               <span>Subject: <strong className="font-mono text-forest">{user.primary_subject}</strong></span>
+            </div>
+          )}
+          {user?.role_label === 'Student' && (
+            <div className="col-span-2 flex items-center justify-between gap-2 py-0.5">
+              <div className="flex items-center gap-2 text-ink/80">
+                <ShieldCheck className="w-3.5 h-3.5 text-forest shrink-0" />
+                <span className="text-xs text-ink/70">Learning Tier:</span>
+                <ProficiencyBadge
+                  tier={user.proficiency_tier}
+                  label={user.proficiency_label}
+                  compact
+                />
+              </div>
+              <span className="inline-flex items-center gap-0.5 text-[9px] font-mono text-ink/40 bg-surface-muted px-1 rounded shrink-0">
+                <Lock className="w-2 h-2" />
+              </span>
             </div>
           )}
           {user?.class_section_name && (

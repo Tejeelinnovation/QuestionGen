@@ -16,6 +16,7 @@ from django.db import transaction
 from core.audit import log_action
 from schools.models import ClassSection, ClassSubjectTeacher, School
 from users.models import Capability, UserCapability
+from users.tiers import DEFAULT_PROFICIENCY_TIER, get_proficiency_label, parse_proficiency_tier
 from .normalization import AcademicClassNormalizer
 
 User = get_user_model()
@@ -120,6 +121,8 @@ class BulkImporter:
                 header_map["division"] = idx
             elif "phone" in h_lower or "mobile" in h_lower:
                 header_map["phone"] = idx
+            elif "tier" in h_lower or "proficiency" in h_lower:
+                header_map["proficiency_tier"] = idx
 
         required_keys = ["name", "gr_number", "standard", "division", "phone"]
         missing_keys = [k for k in required_keys if k not in header_map]
@@ -197,6 +200,24 @@ class BulkImporter:
                 raw_phone = (
                     row_values[header_map["phone"]] if "phone" in header_map else None
                 )
+                raw_tier = (
+                    row_values[header_map["proficiency_tier"]]
+                    if "proficiency_tier" in header_map and header_map["proficiency_tier"] < len(row_values)
+                    else None
+                )
+
+                if raw_tier is not None and str(raw_tier).strip() != "":
+                    resolved_tier = parse_proficiency_tier(raw_tier)
+                    if resolved_tier is None:
+                        report["invalid"].append({
+                            "row_number": row_idx,
+                            "name": raw_name or "Unknown",
+                            "gr_number": raw_gr,
+                            "error": f"Invalid Learning Tier '{raw_tier}'. Use 1-10 or Starter..Excellent.",
+                        })
+                        continue
+                else:
+                    resolved_tier = DEFAULT_PROFICIENCY_TIER
 
                 # 1. Validation Checks
                 if not raw_name:
@@ -322,6 +343,7 @@ class BulkImporter:
                     class_section=class_sec,
                     gr_number=raw_gr,
                     roll_number=raw_roll,
+                    proficiency_tier=resolved_tier,
                 )
                 user.set_password("Welcome@123")
                 user.save()
@@ -342,6 +364,8 @@ class BulkImporter:
                     "division": norm_division,
                     "class_name": f"Class {norm_standard}-{norm_division}",
                     "mobile_number": norm_phone,
+                    "proficiency_tier": resolved_tier,
+                    "proficiency_label": get_proficiency_label(resolved_tier),
                 })
 
             # Update final summaries
@@ -408,6 +432,8 @@ class BulkImporter:
                 header_map["name"] = idx
             elif "phone" in h_lower or "mobile" in h_lower:
                 header_map["phone"] = idx
+            elif "tier" in h_lower or "proficiency" in h_lower:
+                header_map["proficiency_tier"] = idx
             elif "subject" in h_lower:
                 header_map["subject"] = idx
             elif "class teacher" in h_lower or "in-charge" in h_lower:

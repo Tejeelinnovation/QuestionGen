@@ -15,10 +15,12 @@ check UserCapability — never branch on a stored role field.
 from __future__ import annotations
 
 from django.contrib.auth.models import AbstractUser
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
 from .managers import UserManager
+from .tiers import DEFAULT_PROFICIENCY_TIER, get_proficiency_label
 
 
 # ---------------------------------------------------------------------------
@@ -150,6 +152,12 @@ class User(AbstractUser):
         help_text="Subject specialization or subjects taught by this faculty member (e.g. Mathematics, Science).",
     )
 
+    proficiency_tier = models.PositiveSmallIntegerField(
+        default=DEFAULT_PROFICIENCY_TIER,
+        validators=[MinValueValidator(1), MaxValueValidator(10)],
+        help_text="Teacher-assigned student proficiency tier (1-10) mapped to friendly labels.",
+    )
+
     objects = UserManager()
 
     class Meta(AbstractUser.Meta):
@@ -234,6 +242,11 @@ class User(AbstractUser):
         if CapabilityName.ATTEMPT_TEST in caps:
             return "Student"
         return "Custom"
+
+    @property
+    def proficiency_label(self) -> str:
+        """Friendly non-numeric tier badge name for this student."""
+        return get_proficiency_label(self.proficiency_tier)
 
 
 class UserCapability(models.Model):

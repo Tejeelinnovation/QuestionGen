@@ -4,10 +4,11 @@ import { classesApi } from '../../api/classes';
 import { useAuth } from '../../auth/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import type { User, School, ClassSection } from '../../types';
-import { X, UserPlus, Check, AlertCircle, Eye, EyeOff } from 'lucide-react';
+import { X, UserPlus, Check, AlertCircle, Eye, EyeOff, Award } from 'lucide-react';
 import { PhoneInput } from '../ui/phone-input';
 import { SearchableSubjectSelect } from '../ui/searchable-subject-select';
 import { CustomSelect } from '../ui/custom-select';
+import { DEFAULT_PROFICIENCY_TIER, PROFICIENCY_TIERS } from '../../constants/proficiencyTiers';
 
 interface CreateUserDrawerProps {
   isOpen: boolean;
@@ -28,6 +29,7 @@ export const CreateUserDrawer: React.FC<CreateUserDrawerProps> = ({
   const [selectedSchoolId, setSelectedSchoolId] = useState<number | ''>('');
   const [classes, setClasses] = useState<ClassSection[]>([]);
   const [selectedClassSection, setSelectedClassSection] = useState<number | ''>('');
+  const [proficiencyTier, setProficiencyTier] = useState<number>(DEFAULT_PROFICIENCY_TIER);
   const [primarySubject, setPrimarySubject] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -162,6 +164,7 @@ export const CreateUserDrawer: React.FC<CreateUserDrawerProps> = ({
         school: schoolIdToUse,
         class_section: selectedClassSection ? Number(selectedClassSection) : undefined,
         primary_subject: primarySubject.trim() || undefined,
+        proficiency_tier: targetProfile === 'student' ? proficiencyTier : undefined,
       });
 
       toast.success(`User @${createdUser.username} (${createdUser.role_label}) created successfully!`);
@@ -175,6 +178,7 @@ export const CreateUserDrawer: React.FC<CreateUserDrawerProps> = ({
       setEmail('');
       setMobileNumber('');
       setSelectedClassSection('');
+      setProficiencyTier(DEFAULT_PROFICIENCY_TIER);
       setPrimarySubject('');
     } catch (err: any) {
       const data = err.response?.data;
@@ -408,6 +412,28 @@ export const CreateUserDrawer: React.FC<CreateUserDrawerProps> = ({
               <p className="text-[10px] text-ink/50">
                 Enroll student directly into a division (Standards 8, 9, 10 up to Section J).
               </p>
+
+              <div className="space-y-1.5 pt-2">
+                <label htmlFor="u-proficiency-tier" className="block font-heading text-xs font-semibold uppercase tracking-wider text-ink flex items-center gap-1.5">
+                  <Award className="w-3.5 h-3.5 text-forest" />
+                  <span>Learning Tier</span>
+                </label>
+                <CustomSelect
+                  id="u-proficiency-tier"
+                  value={String(proficiencyTier)}
+                  onChange={(val) => setProficiencyTier(Number(val) || DEFAULT_PROFICIENCY_TIER)}
+                  disabled={isSubmitting}
+                  options={PROFICIENCY_TIERS.map((t) => ({
+                    value: String(t.tier),
+                    label: `${t.tier}/10 — ${t.label} (${t.description})`,
+                  }))}
+                  placeholder="Select learning tier..."
+                  className="w-full"
+                />
+                <p className="text-[10px] text-ink/50">
+                  Defaults to Starter. Students only see the motivating badge name, never numbers.
+                </p>
+              </div>
             </div>
           )}
 

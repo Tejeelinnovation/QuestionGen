@@ -5,6 +5,8 @@ import { usersApi } from '../../../api/users';
 import { useAuth } from '../../../auth/AuthContext';
 import { CreateUserDrawer } from '../../../components/users/CreateUserDrawer';
 import { UpdateUserModal } from '../../../components/users/UpdateUserModal';
+import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
+import { BulkTierToolbar } from '../../../components/users/BulkTierToolbar';
 import { canEditUser } from '../../../utils/userPermissions';
 import { Plus, Edit2, Trash2, Lock, AlertCircle, CheckCircle2, X, Search, SlidersHorizontal, RotateCcw } from 'lucide-react';
 import type { Paper, User, Delivery } from '../../../types';
@@ -173,6 +175,13 @@ export const TeacherDashboardTablet: React.FC = () => {
   // Modals state
   const [isCreateStudentOpen, setIsCreateStudentOpen] = useState(false);
   const [editUserId, setEditUserId] = useState<number | null>(null);
+  const [selectedStudentIds, setSelectedStudentIds] = useState<number[]>([]);
+
+  const toggleStudentSelect = (id: number) => {
+    setSelectedStudentIds((prev) =>
+      prev.includes(id) ? prev.filter((sid) => sid !== id) : [...prev, id]
+    );
+  };
 
   const fetchStudents = async () => {
     setIsLoadingStudents(true);
@@ -780,6 +789,12 @@ export const TeacherDashboardTablet: React.FC = () => {
             </div>
           )}
 
+          <BulkTierToolbar
+            selectedStudentIds={selectedStudentIds}
+            onClearSelection={() => setSelectedStudentIds([])}
+            onTierApplied={() => fetchStudents()}
+          />
+
           {isLoadingStudents && (
             <SkeletonCompactList count={4} />
           )}
@@ -813,19 +828,37 @@ export const TeacherDashboardTablet: React.FC = () => {
                     paginatedStudents.map((s) => {
                     const fullName = [s.first_name, s.last_name].filter(Boolean).join(' ');
                     const canEdit = canEditUser(currentUser, s);
+                    const isChecked = selectedStudentIds.includes(s.id);
 
                     return (
                       <div key={s.id} className="py-2.5 flex items-center justify-between text-xs gap-2">
-                        <div className="min-w-0 pr-2">
-                          <div className="font-heading font-semibold text-ink truncate">
-                            {fullName || s.username}
-                          </div>
-                          <div className="font-mono text-[11px] text-ink/50 truncate">
-                            @{s.username}
+                        <div className="flex items-center gap-2 min-w-0 pr-1">
+                          {canEdit && (
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleStudentSelect(s.id)}
+                              aria-label={`Select ${fullName || s.username}`}
+                              className="h-3.5 w-3.5 rounded border-border accent-forest cursor-pointer shrink-0"
+                            />
+                          )}
+                          <div className="min-w-0">
+                            <div className="font-heading font-semibold text-ink truncate">
+                              {fullName || s.username}
+                            </div>
+                            <div className="font-mono text-[11px] text-ink/50 truncate">
+                              @{s.username}
+                            </div>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <ProficiencyBadge
+                            tier={s.proficiency_tier}
+                            label={s.proficiency_label}
+                            showOrder
+                            compact
+                          />
                           {canEdit && (
                             <button
                               type="button"
@@ -837,9 +870,6 @@ export const TeacherDashboardTablet: React.FC = () => {
                               <span>Edit</span>
                             </button>
                           )}
-                          <span className="font-mono text-[10px] text-ink/50 bg-bg px-2 py-0.5 rounded border border-border">
-                            #{s.id}
-                          </span>
                         </div>
                       </div>
                     );

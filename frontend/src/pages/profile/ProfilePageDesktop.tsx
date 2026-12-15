@@ -6,6 +6,7 @@ import { LogOut, User, Building, Calendar, ShieldCheck, Mail, AlertTriangle, Pho
 import { getStaggerDelay, MOTION, CARD_MOTION } from '../../lib/motion';
 import { EditProfileModal } from '../../components/profile/EditProfileModal';
 import { ChangePasswordModal } from '../../components/profile/ChangePasswordModal';
+import { ProficiencyBadge } from '../../components/users/ProficiencyBadge';
 
 export const ProfilePageDesktop: React.FC = () => {
   const { user, role_label, logout } = useAuth();
@@ -147,6 +148,27 @@ export const ProfilePageDesktop: React.FC = () => {
                     <span className="font-mono text-forest font-semibold">
                       {user.primary_subject}
                     </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Student Learning Tier (non-numeric motivating badge) */}
+              {user?.role_label === 'Student' && (
+                <div className="flex items-center gap-3 py-1">
+                  <ShieldCheck className="w-4 h-4 text-forest shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-ink/60 block text-[10px] uppercase font-mono">Learning Tier</span>
+                      <span className="inline-flex items-center gap-0.5 text-[9px] font-mono text-ink/40 bg-surface-muted px-1 rounded" title="Assigned by your Teacher">
+                        <Lock className="w-2.5 h-2.5" /> Assigned
+                      </span>
+                    </div>
+                    <div className="pt-1">
+                      <ProficiencyBadge
+                        tier={user.proficiency_tier}
+                        label={user.proficiency_label}
+                      />
+                    </div>
                   </div>
                 </div>
               )}

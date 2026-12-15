@@ -49,6 +49,7 @@ from .permissions import (
     ScopedUserQuerysetMixin,
 )
 from .serializers import (
+    BulkTierUpdateSerializer,
     CapabilityGrantSerializer,
     ChangePasswordSerializer,
     CreateUserSerializer,
@@ -58,6 +59,7 @@ from .serializers import (
     UpdateUserSerializer,
     UserSerializer,
 )
+from .tiers import list_proficiency_tiers
 
 
 # ---------------------------------------------------------------------------
@@ -138,6 +140,7 @@ class MeView(APIView):
             "gr_number",
             "class_section",
             "roll_number",
+            "proficiency_tier",
             "email",
             "mobile_number",
             "role",
@@ -811,6 +814,84 @@ class UserViewSet(ScopedUserQuerysetMixin, viewsets.GenericViewSet):
             metadata={"changed_fields": list(serializer.validated_data.keys())},
         )
         return Response(UserSerializer(user, context={"request": request}).data)
+
+    # ------------------------------------------------------------------
+    # tiers — GET /api/users/tiers/
+    # ------------------------------------------------------------------
+
+    @action(detail=False, methods=["get"], url_path="tiers")
+    def tiers(self, request):
+        """Return ordered 1..10 proficiency tier definitions."""
+        return Response({"tiers": list_proficiency_tiers()}, status=status.HTTP_200_OK)
+
+    # ------------------------------------------------------------------
+    # bulk_tier — POST /api/users/bulk-tier/
+    # ------------------------------------------------------------------
+
+    @action(detail=False, methods=["post"], url_path="bulk-tier")
+    def bulk_tier(self, request):
+        """
+        Assign a proficiency tier (1..10) to multiple scoped students at once.
+        Accessible only to users with CREATE_STUDENT, CREATE_SCHOOL_ADMIN, CREATE_SCHOOL,
+        or VIEW_SCHOOL_WIDE_CONTROLS capability.
+        """
+        caller = request.user
+        allowed = (
+            caller.is_superuser
+            or caller.has_capability(CapabilityName.CREATE_SCHOOL)
+            or caller.has_capability(CapabilityName.CREATE_SCHOOL_ADMIN)
+            or caller.has_capability(CapabilityName.VIEW_SCHOOL_WIDE_CONTROLS)
+            or caller.has_capability(CapabilityName.CREATE_STUDENT)
+        )
+        if not allowed:
+            return Response(
+                {"detail": "You do not have permission to assign student proficiency tiers."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        serializer = BulkTierUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        student_ids = list(dict.fromkeys(serializer.validated_data["student_ids"]))
+        new_tier = serializer.validated_data["proficiency_tier"]
+
+        scoped_qs = self.get_queryset().filter(pk__in=student_ids)
+        targets = list(scoped_qs)
+        if len(targets) != len(student_ids):
+            return Response(
+                {"detail": "One or more students are outside your scope or do not exist."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        for target in targets:
+            for perm in [IsWithinSchoolScope(), IsWithinCreatedByScope()]:
+                if not perm.has_object_permission(request, self, target):
+                    return Response({"detail": perm.message}, status=status.HTTP_403_FORBIDDEN)
+            if target.role_label != "Student":
+                return Response(
+                    {"detail": f"User '@{target.username}' is not a Student."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        User.objects.filter(pk__in=[t.pk for t in targets]).update(proficiency_tier=new_tier)
+        log_action(
+            caller,
+            "user.bulk_tier_updated",
+            caller.school or targets[0],
+            metadata={
+                "student_ids": [t.pk for t in targets],
+                "proficiency_tier": new_tier,
+                "count": len(targets),
+            },
+        )
+        updated_qs = self.get_queryset().filter(pk__in=[t.pk for t in targets])
+        return Response(
+            {
+                "updated_count": len(targets),
+                "proficiency_tier": new_tier,
+                "users": UserSerializer(updated_qs, many=True, context={"request": request}).data,
+            },
+            status=status.HTTP_200_OK,
+        )
 
     # Role-based scope boundaries: maps each role to its strictly allowed capability set.
     ROLE_ALLOWED_CAPABILITIES = {

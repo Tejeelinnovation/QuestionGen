@@ -10,6 +10,7 @@ from rest_framework import serializers
 
 from schools.models import ClassSection, School
 from .models import Capability, CapabilityName, User, UserCapability
+from .tiers import DEFAULT_PROFICIENCY_TIER
 
 
 # ---------------------------------------------------------------------------
@@ -145,6 +146,7 @@ class UserSerializer(serializers.ModelSerializer):
     )
     school_board = serializers.SerializerMethodField()
     school_curriculum = serializers.SerializerMethodField()
+    proficiency_label = serializers.CharField(read_only=True)
 
     class Meta:
         model = User
@@ -166,6 +168,8 @@ class UserSerializer(serializers.ModelSerializer):
             "gr_number",
             "roll_number",
             "primary_subject",
+            "proficiency_tier",
+            "proficiency_label",
             "created_by",
             "created_by_username",
             "role",
@@ -241,6 +245,12 @@ class CreateUserSerializer(serializers.ModelSerializer):
         allow_blank=True,
         default="",
     )
+    proficiency_tier = serializers.IntegerField(
+        min_value=1,
+        max_value=10,
+        required=False,
+        default=DEFAULT_PROFICIENCY_TIER,
+    )
 
     class Meta:
         model = User
@@ -254,6 +264,7 @@ class CreateUserSerializer(serializers.ModelSerializer):
             "school",
             "class_section",
             "primary_subject",
+            "proficiency_tier",
             "profile",
         ]
 
@@ -328,6 +339,8 @@ class CreateUserSerializer(serializers.ModelSerializer):
         profile = validated_data.pop("profile")
         password = validated_data.pop("password")
         validated_data.setdefault("is_active", True)
+        if profile != "student":
+            validated_data["proficiency_tier"] = DEFAULT_PROFICIENCY_TIER
 
         role_map = {
             "school_admin": "School Admin",
@@ -403,6 +416,11 @@ class UpdateUserSerializer(serializers.ModelSerializer):
         required=False,
         allow_blank=True,
     )
+    proficiency_tier = serializers.IntegerField(
+        min_value=1,
+        max_value=10,
+        required=False,
+    )
 
     class Meta:
         model = User
@@ -413,6 +431,7 @@ class UpdateUserSerializer(serializers.ModelSerializer):
             "last_name",
             "class_section",
             "primary_subject",
+            "proficiency_tier",
             "is_active",
         ]
 
@@ -435,6 +454,17 @@ class UpdateUserSerializer(serializers.ModelSerializer):
                         }
                     )
         return attrs
+
+
+class BulkTierUpdateSerializer(serializers.Serializer):
+    """Input serializer for POST /api/users/bulk-tier/."""
+
+    student_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        min_length=1,
+        max_length=250,
+    )
+    proficiency_tier = serializers.IntegerField(min_value=1, max_value=10)
 
 
 class CapabilityGrantSerializer(serializers.Serializer):
