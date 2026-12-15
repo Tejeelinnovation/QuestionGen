@@ -19,6 +19,8 @@ from .views import (
     PaperVersionAnswerKeyView,
     PaperVersionDocxExportView,
     PaperPdfInspectView,
+    PaperPdfAsyncInspectView,
+    PaperPdfInspectJobStatusView,
     PaperDiagramAssetView,
     PaperAsyncGenerateView,
     PaperGenerationJobStatusView,
@@ -29,6 +31,10 @@ urlpatterns = [
     path("papers/diagram-asset/<str:figure_id>/", PaperDiagramAssetView.as_view(), name="paper-diagram-asset"),
     # Fast In-Memory PDF Inspector: POST /api/papers/inspect-pdf/
     path("papers/inspect-pdf/", PaperPdfInspectView.as_view(), name="paper-pdf-inspect"),
+    # Full-Document RAM-Safe Async PDF Inspector: POST /api/papers/inspect-pdf-async/
+    path("papers/inspect-pdf-async/", PaperPdfAsyncInspectView.as_view(), name="paper-pdf-inspect-async"),
+    # Poll PDF Inspection Progress: GET /api/papers/inspect-jobs/<uuid:job_id>/
+    path("papers/inspect-jobs/<uuid:job_id>/", PaperPdfInspectJobStatusView.as_view(), name="paper-pdf-inspect-status"),
     # Paper shell list & create: GET /api/papers/, POST /api/papers/
     path("papers/", PaperListCreateView.as_view(), name="paper-list-create"),
     # Paper detail: GET /api/papers/{id}/

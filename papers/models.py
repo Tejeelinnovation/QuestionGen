@@ -362,3 +362,52 @@ class PaperGenerationJob(TimestampedModel):
 
     def __str__(self) -> str:
         return f"GenJob {self.id} ({self.status}) for Paper #{self.paper_id}"
+
+
+class PdfInspectionJob(TimestampedModel):
+    """
+    Persistent background job for RAM-safe multi-page PDF text, handwriting OCR,
+    and diagram extraction across 100+ page documents.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="pdf_inspection_jobs",
+    )
+    filename = models.CharField(max_length=255)
+    status = models.CharField(
+        max_length=20,
+        choices=GenerationJobStatus.choices,
+        default=GenerationJobStatus.QUEUED,
+        db_index=True,
+    )
+    total_pages = models.PositiveIntegerField(default=0)
+    processed_pages = models.PositiveIntegerField(default=0)
+    figures_found = models.PositiveIntegerField(default=0)
+    ocr_pages_count = models.PositiveIntegerField(default=0)
+    current_stage = models.CharField(
+        max_length=180,
+        blank=True,
+        default="Queued for full-document scan...",
+    )
+    eta_seconds = models.PositiveIntegerField(default=0)
+    result_payload = models.JSONField(default=dict, blank=True)
+    error_message = models.TextField(blank=True, default="")
+    started_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = "PDF Inspection Job"
+        verbose_name_plural = "PDF Inspection Jobs"
+        indexes = [
+            models.Index(fields=["created_by", "status"], name="pdfinspjob_user_status_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"InspectJob {self.id} ({self.status}) — {self.filename}"
+

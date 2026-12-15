@@ -1186,9 +1186,19 @@ class PaperPdfInspectView(APIView):
             return Response({"detail": "Only PDF files are supported."}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            file_bytes = file_obj.read()
+            import os
+            from papers.services.async_inspector import stream_upload_to_tempfile
             from papers.services.pdf_harvester import PdfInspectionService
-            summary = PdfInspectionService.inspect_pdf(file_bytes=file_bytes, filename=file_obj.name)
+
+            temp_path = stream_upload_to_tempfile(file_obj)
+            try:
+                summary = PdfInspectionService.inspect_pdf(file_path=temp_path, filename=file_obj.name)
+            finally:
+                if os.path.exists(temp_path):
+                    try:
+                        os.remove(temp_path)
+                    except Exception:
+                        pass
             return Response(summary, status=status.HTTP_200_OK)
         except Exception as e:
             import logging
@@ -1198,6 +1208,77 @@ class PaperPdfInspectView(APIView):
                 {"detail": f"Failed to inspect PDF: {str(e)}"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
+
+
+class PaperPdfAsyncInspectView(APIView):
+    """
+    POST /api/papers/inspect-pdf-async/
+
+    Streams PDF to disk and launches a RAM-safe full-document background scanner
+    supporting 100+ page handwritten/scanned PDFs without HTTP timeout or 512MB OOM.
+    """
+
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request):
+        if not request.user.has_capability("CREATE_PAPER"):
+            return Response(
+                {"detail": "You do not have the 'CREATE_PAPER' capability required for this action."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        file_obj = request.FILES.get("file")
+        if not file_obj:
+            return Response({"detail": "No PDF file provided."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if not file_obj.name.lower().endswith(".pdf"):
+            return Response({"detail": "Only PDF files are supported."}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            from papers.services.async_inspector import (
+                AsyncPdfInspectionRunner,
+                serialize_inspection_job,
+            )
+
+            job, _ = AsyncPdfInspectionRunner.start_job(
+                file_obj=file_obj,
+                user=request.user,
+            )
+            return Response(serialize_inspection_job(job), status=status.HTTP_202_ACCEPTED)
+        except Exception as exc:
+            logger.error(f"Async PDF inspection start error: {exc}", exc_info=True)
+            return Response(
+                {"detail": f"Failed to inspect PDF: {str(exc)}"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+
+class PaperPdfInspectJobStatusView(APIView):
+    """
+    GET /api/papers/inspect-jobs/<job_id>/
+
+    Returns live page-by-page PDF scan / OCR progress and complete inspection
+    payload once `status == 'COMPLETED'`.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, job_id):
+        if not request.user.has_capability("CREATE_PAPER"):
+            return Response(
+                {"detail": "You do not have the 'CREATE_PAPER' capability required for this action."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        from papers.models import PdfInspectionJob
+        from papers.services.async_inspector import serialize_inspection_job
+
+        job = PdfInspectionJob.objects.filter(pk=job_id, created_by=request.user).first()
+        if not job:
+            return Response({"detail": "Inspection job not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        return Response(serialize_inspection_job(job, include_result=True), status=status.HTTP_200_OK)
 
 
 # ---------------------------------------------------------------------------

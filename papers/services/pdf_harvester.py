@@ -20,7 +20,7 @@ import tempfile
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pymupdf  # PyMuPDF
 from django.core.cache import cache
@@ -100,201 +100,297 @@ class PdfInspectionService:
             return True
 
     @classmethod
-    def _detect_diagrams_with_vision(cls, page: pymupdf.Page, page_num: int, inspection_id: Optional[str] = None) -> List[Dict[str, Any]]:
-        """
-        Uses Gemini Vision to semantically detect genuine educational figures and precise bounding boxes.
-        Strictly excludes advertisements, promotional download banners, Table of Contents,
-        logos, barcodes, and decorative elements.
-        Memory-safe: caps snapshot resolution and streams cropped diagrams directly to disk.
-        """
+    def _shrink_mupdf_store(cls) -> None:
+        """Release MuPDF's internal decoded image/glyph store so 512 MB RAM stays flat."""
+        try:
+            pymupdf.TOOLS.store_shrink(100)
+        except Exception:
+            pass
+        gc.collect()
+
+    @classmethod
+    def _get_gemini_api_key(cls) -> str:
         try:
             from django.conf import settings
             django_key = getattr(settings, "GEMINI_API_KEY", "") if settings.configured else ""
         except Exception:
             django_key = ""
-        api_key = django_key or os.environ.get("GEMINI_API_KEY", "")
-        if not api_key:
-            return []
+        return (django_key or os.environ.get("GEMINI_API_KEY", "")).strip()
+
+    @classmethod
+    def _render_page_jpeg_b64(cls, page: pymupdf.Page, max_dim_px: int = 1200, quality: int = 82) -> str:
+        """Render a single PDF page to a bounded JPEG base64 string and immediately release pixmap RAM."""
+        max_dim = max(float(page.rect.width), float(page.rect.height), 1.0)
+        scale = min(1.5, float(max_dim_px) / max_dim)
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale))
+        try:
+            try:
+                raw_bytes = pix.tobytes("jpeg", jpg_quality=quality)
+            except TypeError:
+                raw_bytes = pix.tobytes("jpeg")
+        finally:
+            pix = None
+        b64 = base64.b64encode(raw_bytes).decode("utf-8")
+        del raw_bytes
+        cls._shrink_mupdf_store()
+        return b64
+
+    @classmethod
+    def _invoke_vision_gemini_json(
+        cls,
+        *,
+        api_key: str,
+        prompt: str,
+        b64_jpeg: str,
+        timeout: int = 35,
+        feature: str = "pdf_diagram_vision",
+    ) -> Optional[Any]:
+        """Call Gemini Vision JSON endpoint across fallback chain with quota telemetry."""
+        import requests
+        from core.ai_quota import record_gemini_call, record_model_switch
 
         try:
-            import requests
-            # Bound page snapshot to max 1024px to keep bitmap allocation tiny (<2MB)
-            max_dim = max(page.rect.width, page.rect.height)
-            scale = min(1.2, 1024.0 / max(max_dim, 1.0))
-            matrix = pymupdf.Matrix(scale, scale)
-            pix = page.get_pixmap(matrix=matrix)
-            b64_img = base64.b64encode(pix.tobytes("jpeg")).decode("utf-8")
-            pix = None
+            from pyq.services.llm_client import get_model_priority_chain
+            models_to_try = get_model_priority_chain()[:4]
+        except Exception:
+            models_to_try = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash"]
 
+        payload = {
+            "contents": [
+                {
+                    "parts": [
+                        {"text": prompt},
+                        {"inline_data": {"mime_type": "image/jpeg", "data": b64_jpeg}},
+                    ]
+                }
+            ],
+            "generationConfig": {"response_mime_type": "application/json", "temperature": 0.1},
+        }
+
+        resp_json = None
+        for idx_m, model in enumerate(models_to_try):
+            if idx_m > 0:
+                record_model_switch(
+                    models_to_try[idx_m - 1],
+                    model,
+                    reason="PDF Vision fallback",
+                    feature=feature,
+                )
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+            try:
+                res = requests.post(url, json=payload, timeout=timeout)
+                if res.status_code == 200:
+                    resp_json = res.json()
+                    record_gemini_call(
+                        model,
+                        status="OK",
+                        feature=feature,
+                        usage_metadata=resp_json.get("usageMetadata") if isinstance(resp_json, dict) else None,
+                    )
+                    break
+                record_gemini_call(
+                    model,
+                    status="RATE_LIMITED" if res.status_code in (429, 503) else "ERROR",
+                    feature=feature,
+                    error_message=f"HTTP {res.status_code}",
+                    cooldown_seconds=60.0 if res.status_code in (429, 503) else None,
+                )
+            except Exception as net_err:
+                record_gemini_call(
+                    model,
+                    status="ERROR",
+                    feature=feature,
+                    error_message=str(net_err)[:200],
+                )
+                logger.debug(f"Vision model {model} error: {net_err}")
+
+        if not isinstance(resp_json, dict):
+            return None
+        candidates = resp_json.get("candidates") or []
+        if not candidates:
+            return None
+        cand_parts = (candidates[0].get("content") or {}).get("parts") or []
+        raw_text = "".join(p.get("text", "") for p in cand_parts if isinstance(p, dict)).strip()
+        if not raw_text:
+            return None
+
+        try:
+            from generation.services.llm_generation import LLMQuestionGenerationService
+            parsed = LLMQuestionGenerationService._robust_latex_json_repair(raw_text)
+            if parsed is not None:
+                return parsed
+        except Exception:
+            pass
+        try:
+            return json.loads(raw_text)
+        except Exception:
+            return None
+
+    @classmethod
+    def _crop_vision_boxes_from_page(
+        cls,
+        page: pymupdf.Page,
+        items: List[Any],
+        page_num: int,
+        inspection_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Crop normalized [ymin, xmin, ymax, xmax] bounding boxes from a PDF page to disk."""
+        results: List[Dict[str, Any]] = []
+        for idx, item in enumerate(items or []):
+            if not isinstance(item, dict):
+                continue
+            try:
+                box = item.get("box_2d")
+                if not box:
+                    continue
+
+                flat_coords: List[Any] = []
+                def _flatten_box(val: Any) -> None:
+                    if isinstance(val, (list, tuple)):
+                        for v in val:
+                            _flatten_box(v)
+                    else:
+                        flat_coords.append(val)
+                _flatten_box(box)
+
+                if len(flat_coords) != 4:
+                    continue
+
+                ymin, xmin, ymax, xmax = [float(c) for c in flat_coords]
+                if ymax <= ymin + 15 or xmax <= xmin + 15:
+                    continue
+
+                pad_y = 5.0
+                pad_x = 5.0
+                clip_rect = (
+                    pymupdf.Rect(
+                        max(0.0, (xmin * page.rect.width / 1000.0) - pad_x),
+                        max(0.0, (ymin * page.rect.height / 1000.0) - pad_y),
+                        min(page.rect.width, (xmax * page.rect.width / 1000.0) + pad_x),
+                        min(page.rect.height, (ymax * page.rect.height / 1000.0) + pad_y),
+                    )
+                    & page.rect
+                )
+                if clip_rect.width < 50 or clip_rect.height < 40:
+                    continue
+
+                crop_max_dim = max(clip_rect.width, clip_rect.height)
+                crop_scale = min(1.66, 1200.0 / max(crop_max_dim, 1.0))
+                cropped_pix = page.get_pixmap(clip=clip_rect, matrix=pymupdf.Matrix(crop_scale, crop_scale))
+                cropped_bytes = cropped_pix.tobytes("png")
+                c_width = cropped_pix.width
+                c_height = cropped_pix.height
+                cropped_pix = None
+
+                if not cls._is_valid_diagram_image(cropped_bytes, c_width, c_height):
+                    continue
+
+                fig_id = f"fig_p{page_num}_vdiag_{idx + 1}"
+                caption = cls.clean_academic_caption(str(item.get("caption") or f"Figure {page_num}.{idx + 1}"))
+                thumb_b64 = cls._generate_thumbnail_base64(cropped_bytes)
+
+                if inspection_id:
+                    cls._save_figure_to_disk(inspection_id, fig_id, cropped_bytes)
+
+                results.append({
+                    "figure_id": fig_id,
+                    "page_number": page_num,
+                    "width": c_width,
+                    "height": c_height,
+                    "caption": caption,
+                    "diagram_type": str(item.get("diagram_type", "DIAGRAM")),
+                    "thumbnail_b64": thumb_b64,
+                    "image_bytes": None if inspection_id else cropped_bytes,
+                })
+                del cropped_bytes
+                cls._shrink_mupdf_store()
+            except Exception as item_err:
+                logger.debug(f"Error parsing vision item {idx} on page {page_num}: {item_err}")
+                continue
+        return results
+
+    @classmethod
+    def _detect_diagrams_with_vision(cls, page: pymupdf.Page, page_num: int, inspection_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Uses Gemini Vision to semantically detect genuine educational figures on a digital page."""
+        api_key = cls._get_gemini_api_key()
+        if not api_key:
+            return []
+        try:
+            b64_img = cls._render_page_jpeg_b64(page, max_dim_px=1024, quality=80)
             prompt = (
                 "Analyze this educational/textbook page. Identify all genuine educational/pedagogical diagrams, scientific figures, "
                 "circuit diagrams, apparatus, chemical structures, biological illustrations, mathematical curves/graphs, "
                 "flowcharts, and coordinate geometry figures.\n"
                 "CRITICAL FILTERING RULES:\n"
-                "1. Strictly EXCLUDE all promotional banners, website URLs, download links, Telegram links, YouTube links, "
-                "and social media handles.\n"
-                "2. Strictly EXCLUDE publisher logos, watermarks, barcodes, QR codes, ISBN blocks, decorative header/footer bars, "
-                "and Table of Contents / chapter index boxes.\n"
-                "3. For each genuine educational figure, provide a JSON object with:\n"
-                "   - 'caption': clean academic title/caption\n"
-                "   - 'diagram_type': e.g., 'CIRCUIT', 'APPARATUS', 'BIOLOGY', 'GRAPH', 'GEOMETRY', 'FLOWCHART', 'CHEMICAL'\n"
-                "   - 'box_2d': [ymin, xmin, ymax, xmax] normalized coordinates from 0 to 1000 bounding the diagram and its key labels.\n"
-                "Return ONLY a JSON array of objects. If no genuine educational figures exist on this page, return an empty array []."
+                "1. Strictly EXCLUDE promotional banners, website URLs, download links, social handles.\n"
+                "2. Strictly EXCLUDE publisher logos, watermarks, barcodes, QR codes, ISBN blocks, decorative bars, and Table of Contents.\n"
+                "3. For each genuine figure, return JSON object with 'caption', 'diagram_type', and 'box_2d' ([ymin, xmin, ymax, xmax] 0..1000).\n"
+                "Return ONLY a JSON array of objects, or [] if none."
             )
-
-            payload = {
-                "contents": [
-                    {
-                        "parts": [
-                            {"text": prompt},
-                            {"inline_data": {"mime_type": "image/jpeg", "data": b64_img}},
-                        ]
-                    }
-                ],
-                "generationConfig": {
-                    "response_mime_type": "application/json"
-                },
-            }
-
-            from core.ai_quota import record_gemini_call, record_model_switch
-
-            models_to_try = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
-            res = None
-            resp_json = None
-            for idx_m, model in enumerate(models_to_try):
-                if idx_m > 0:
-                    record_model_switch(
-                        models_to_try[idx_m - 1],
-                        model,
-                        reason="Diagram vision fallback",
-                        feature="pdf_diagram_vision",
-                    )
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-                try:
-                    res = requests.post(url, json=payload, timeout=12)
-                    if res.status_code == 200:
-                        resp_json = res.json()
-                        record_gemini_call(
-                            model,
-                            status="OK",
-                            feature="pdf_diagram_vision",
-                            usage_metadata=resp_json.get("usageMetadata") if isinstance(resp_json, dict) else None,
-                        )
-                        break
-                    record_gemini_call(
-                        model,
-                        status="RATE_LIMITED" if res.status_code in (429, 503) else "ERROR",
-                        feature="pdf_diagram_vision",
-                        error_message=f"HTTP {res.status_code}",
-                        cooldown_seconds=60.0 if res.status_code in (429, 503) else None,
-                    )
-                except Exception as net_err:
-                    record_gemini_call(
-                        model,
-                        status="ERROR",
-                        feature="pdf_diagram_vision",
-                        error_message=str(net_err)[:200],
-                    )
-                    logger.debug(f"Vision model {model} timeout/error: {net_err}")
-                    continue
-
-            if not res or res.status_code != 200 or resp_json is None:
-                return []
-            candidates = resp_json.get("candidates", [])
-            if not candidates:
-                return []
-
-            raw_text = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "").strip()
-            if not raw_text:
-                return []
-
-            items = json.loads(raw_text)
+            items = cls._invoke_vision_gemini_json(
+                api_key=api_key,
+                prompt=prompt,
+                b64_jpeg=b64_img,
+                timeout=18,
+                feature="pdf_diagram_vision",
+            )
+            del b64_img
             if not isinstance(items, list):
                 return []
-
-            results = []
-            for idx, item in enumerate(items):
-                if not isinstance(item, dict):
-                    continue
-                try:
-                    box = item.get("box_2d")
-                    if not box:
-                        continue
-
-                    # Robustly flatten any nested lists/tuples in coordinates
-                    flat_coords = []
-                    def _flatten_box(val):
-                        if isinstance(val, (list, tuple)):
-                            for v in val:
-                                _flatten_box(v)
-                        else:
-                            flat_coords.append(val)
-                    _flatten_box(box)
-
-                    if len(flat_coords) != 4:
-                        continue
-
-                    ymin, xmin, ymax, xmax = [float(c) for c in flat_coords]
-                    if ymax <= ymin + 15 or xmax <= xmin + 15:
-                        continue
-
-                    # Add 5pt padding to avoid clipping labels
-                    pad_y = 5.0
-                    pad_x = 5.0
-                    clip_rect = (
-                        pymupdf.Rect(
-                            max(0.0, (xmin * page.rect.width / 1000.0) - pad_x),
-                            max(0.0, (ymin * page.rect.height / 1000.0) - pad_y),
-                            min(page.rect.width, (xmax * page.rect.width / 1000.0) + pad_x),
-                            min(page.rect.height, (ymax * page.rect.height / 1000.0) + pad_y),
-                        )
-                        & page.rect
-                    )
-
-                    if clip_rect.width < 50 or clip_rect.height < 40:
-                        continue
-
-                    # Bound crop resolution to max 1200px (~120-140 dpi) for crisp print without memory spikes
-                    crop_max_dim = max(clip_rect.width, clip_rect.height)
-                    crop_scale = min(1.66, 1200.0 / max(crop_max_dim, 1.0))
-                    crop_mat = pymupdf.Matrix(crop_scale, crop_scale)
-                    cropped_pix = page.get_pixmap(clip=clip_rect, matrix=crop_mat)
-                    cropped_bytes = cropped_pix.tobytes("png")
-                    c_width = cropped_pix.width
-                    c_height = cropped_pix.height
-                    cropped_pix = None
-
-                    if not cls._is_valid_diagram_image(cropped_bytes, c_width, c_height):
-                        continue
-
-                    fig_id = f"fig_p{page_num}_vdiag_{idx + 1}"
-                    caption = cls.clean_academic_caption(str(item.get("caption") or f"Figure {page_num}.{idx + 1}"))
-                    thumb_b64 = cls._generate_thumbnail_base64(cropped_bytes)
-
-                    # Direct Disk Streaming: persist to scratch disk immediately to keep memory flat
-                    if inspection_id:
-                        cls._save_figure_to_disk(inspection_id, fig_id, cropped_bytes)
-
-                    results.append({
-                        "figure_id": fig_id,
-                        "page_number": page_num,
-                        "width": c_width,
-                        "height": c_height,
-                        "caption": caption,
-                        "diagram_type": str(item.get("diagram_type", "DIAGRAM")),
-                        "thumbnail_b64": thumb_b64,
-                        "image_bytes": None if inspection_id else cropped_bytes,
-                    })
-                    del cropped_bytes
-                    gc.collect()
-                except Exception as item_err:
-                    logger.debug(f"Error parsing vision item {idx} on page {page_num}: {item_err}")
-                    continue
-
-            return results
+            return cls._crop_vision_boxes_from_page(page, items, page_num, inspection_id)
         except Exception as v_err:
             logger.warning(f"Vision diagram extraction exception on page {page_num}: {v_err}")
             return []
+
+    @classmethod
+    def _ocr_and_detect_diagrams_with_gemini(
+        cls,
+        page: pymupdf.Page,
+        page_num: int,
+        inspection_id: Optional[str] = None,
+    ) -> Tuple[str, List[Dict[str, Any]], bool]:
+        """
+        Combined single-call Gemini Vision OCR + diagram bounding-box detection for
+        handwritten notes and scanned PDF pages. Returns (text, diagrams, succeeded_bool).
+        """
+        api_key = cls._get_gemini_api_key()
+        if not api_key:
+            return "", [], False
+
+        try:
+            b64_img = cls._render_page_jpeg_b64(page, max_dim_px=1280, quality=82)
+            prompt = (
+                "You are reading a scanned/handwritten educational notebook or textbook page.\n"
+                "Return ONLY a valid JSON object with two keys:\n"
+                "1. \"text\": Complete, accurate transcription of ALL handwritten/printed text, headings, "
+                "definitions, questions, derivations, and mathematical/chemical equations on this page "
+                "(preserve native Hindi/Urdu/Sanskrit/English script and write formulas in LaTeX $...$).\n"
+                "2. \"diagrams\": Array of ONLY genuine hand-drawn or printed educational diagrams, graphs, "
+                "circuits, apparatus, biological sketches, or geometric figures on this page (exclude plain text, "
+                "watermarks, page numbers, and decorative lines). Each item must have: "
+                "{\"caption\": string, \"diagram_type\": string, \"box_2d\": [ymin, xmin, ymax, xmax]} "
+                "with coordinates 0..1000.\n"
+                "JSON SCHEMA: {\"text\": \"...\", \"diagrams\": [...]}"
+            )
+            parsed = cls._invoke_vision_gemini_json(
+                api_key=api_key,
+                prompt=prompt,
+                b64_jpeg=b64_img,
+                timeout=45,
+                feature="pdf_diagram_vision",
+            )
+            del b64_img
+
+            if not isinstance(parsed, dict):
+                return "", [], False
+
+            ocr_text = str(parsed.get("text") or "").strip()
+            raw_diagrams = parsed.get("diagrams") if isinstance(parsed.get("diagrams"), list) else []
+            cropped_figs = cls._crop_vision_boxes_from_page(page, raw_diagrams, page_num, inspection_id)
+            return ocr_text, cropped_figs, True
+        except Exception as exc:
+            logger.warning(f"Combined OCR+Diagram Vision error on page {page_num}: {exc}")
+            return "", [], False
 
     @classmethod
     def _detect_subject_and_title(cls, extracted_text: str, filename: str) -> tuple[str, str]:
@@ -399,18 +495,189 @@ class PdfInspectionService:
         return scratch_path
 
     @classmethod
-    def inspect_pdf(cls, file_bytes: bytes, filename: str) -> Dict[str, Any]:
+    def _extract_local_figures_from_page(
+        cls,
+        doc: pymupdf.Document,
+        page: pymupdf.Page,
+        page_num: int,
+        page_text: str,
+        inspection_id: str,
+        detected_figures: List[Dict[str, Any]],
+        max_composite_figures: int = 150,
+    ) -> None:
         """
-        Inspects PDF in memory and extracts text, metadata, and detected figures.
-        Returns a summary payload with an inspection_id to retrieve extracted data later.
+        Extract embedded raster images and caption-anchored vector diagrams
+        from a single PDF page cleanly on disk with minimal RAM usage.
+        """
+        image_list = page.get_images(full=True)
+        for img_idx, img_info in enumerate(image_list):
+            xref = img_info[0]
+            img_w = img_info[2] if len(img_info) > 2 else 0
+            img_h = img_info[3] if len(img_info) > 3 else 0
 
-        Zero-Cost Concurrency & Memory Safety:
-        - Uses _inspection_semaphore to throttle concurrent PDF parses to 1 at a time.
-        - Pre-filters embedded image dimensions from PDF catalog before decompression.
-        - Strict finally block guarantees doc.close() and gc.collect().
+            if (img_w >= 1600 or img_h >= 1600) or (
+                0 < img_w < cls.MIN_IMAGE_WIDTH or 0 < img_h < cls.MIN_IMAGE_HEIGHT
+            ):
+                continue
+
+            if img_w > 0 and img_h > 0:
+                aspect = img_w / max(img_h, 1)
+                if aspect > 4.5 or aspect < 0.22:
+                    continue
+
+            pix = None
+            try:
+                pix = pymupdf.Pixmap(doc, xref)
+                if pix.n >= 5 or pix.colorspace != pymupdf.csRGB:
+                    try:
+                        pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+                    except Exception:
+                        pass
+
+                width = pix.width
+                height = pix.height
+                if (
+                    width < cls.MIN_IMAGE_WIDTH
+                    or height < cls.MIN_IMAGE_HEIGHT
+                    or width >= 1600
+                    or height >= 1600
+                ):
+                    continue
+
+                aspect = width / max(height, 1)
+                if aspect > 4.5 or aspect < 0.22:
+                    continue
+
+                img_bytes = pix.tobytes("png")
+                if not img_bytes or not cls._is_valid_diagram_image(img_bytes, width, height):
+                    continue
+
+                fig_id = f"fig_p{page_num}_{img_idx + 1}_{xref}"
+                caption = cls._detect_caption(page_text, page_num, img_idx + 1)
+                thumb_b64 = cls._generate_thumbnail_base64(img_bytes)
+                cls._save_figure_to_disk(inspection_id, fig_id, img_bytes)
+
+                detected_figures.append(
+                    {
+                        "figure_id": fig_id,
+                        "page_number": page_num,
+                        "width": width,
+                        "height": height,
+                        "caption": caption,
+                        "thumbnail_b64": thumb_b64,
+                        "mime_type": "image/png",
+                    }
+                )
+                del img_bytes
+                cls._shrink_mupdf_store()
+            except Exception as img_err:
+                logger.debug(f"Could not extract image xref {xref} on page {page_num}: {img_err}")
+                continue
+            finally:
+                pix = None
+
+        # Composite vector diagram extraction via caption anchors
+        if len(detected_figures) < max_composite_figures:
+            try:
+                caption_regex = re.compile(
+                    r"^\s*(?:Fig(?:ure)?\.?|Problem|Structure|Scheme|Reaction|चित्र|आकृति|सारणी|उदाहरण|प्रश्न|تصویر|شکل|خاکہ|جدول|باکس|Diagram)\s*([0-9۰-۹०-९]+(?:[\.\-][0-9۰-۹०-९]+)*)",
+                    re.IGNORECASE,
+                )
+                blocks = page.get_text("blocks")
+                has_caption_match = any(
+                    caption_regex.match(b[4].strip()) for b in blocks if len(b) > 4
+                )
+                if has_caption_match:
+                    raw_drawings = page.get_drawings()
+                    if len(raw_drawings) <= 300:
+                        elements = [d["rect"] for d in raw_drawings]
+                        del raw_drawings
+                        for img in page.get_images():
+                            elements.extend(page.get_image_rects(img[0]))
+                        if len(elements) > 150:
+                            elements = elements[:150]
+                        valid_elements = [
+                            r for r in elements if 20 < r.width < 580 and 10 < r.height < 650
+                        ]
+                        for b in blocks:
+                            block_text = b[4].strip()
+                            m = caption_regex.match(block_text)
+                            if not m:
+                                continue
+                            fig_num_tag = m.group(1).replace(".", "_")
+                            fig_id = f"fig_p{page_num}_comp_{fig_num_tag}"
+                            if fig_id in {f["figure_id"] for f in detected_figures}:
+                                continue
+                            cap_box = pymupdf.Rect(b[:4])
+                            cap_text = cls.clean_academic_caption(block_text)
+                            above = [r for r in valid_elements if r.y1 <= cap_box.y0 + 10 and r.y0 >= cap_box.y0 - 450]
+                            below = [r for r in valid_elements if r.y0 >= cap_box.y1 - 10 and r.y1 <= cap_box.y1 + 450]
+                            cand_rect = None
+                            if len(above) >= 2:
+                                cand_rect = above[0]
+                                for r in above[1:]:
+                                    cand_rect = cand_rect | r
+                            elif len(below) >= 2:
+                                cand_rect = below[0]
+                                for r in below[1:]:
+                                    cand_rect = cand_rect | r
+                            if cand_rect and 70 <= cand_rect.width <= 550 and 50 <= cand_rect.height <= 600:
+                                clip_rect = (
+                                    pymupdf.Rect(
+                                        cand_rect.x0 - 6,
+                                        cand_rect.y0 - 6,
+                                        cand_rect.x1 + 6,
+                                        cand_rect.y1 + 6,
+                                    )
+                                    & page.rect
+                                )
+                                comp_pix = page.get_pixmap(clip=clip_rect, dpi=110)
+                                comp_bytes = comp_pix.tobytes("png")
+                                c_w = comp_pix.width
+                                c_h = comp_pix.height
+                                comp_pix = None
+                                if cls._is_valid_diagram_image(comp_bytes, c_w, c_h):
+                                    thumb_b64 = cls._generate_thumbnail_base64(comp_bytes)
+                                    cls._save_figure_to_disk(inspection_id, fig_id, comp_bytes)
+                                    detected_figures.append(
+                                        {
+                                            "figure_id": fig_id,
+                                            "page_number": page_num,
+                                            "width": c_w,
+                                            "height": c_h,
+                                            "caption": cap_text,
+                                            "thumbnail_b64": thumb_b64,
+                                            "mime_type": "image/png",
+                                        }
+                                    )
+                                    del comp_bytes
+                                    cls._shrink_mupdf_store()
+                    else:
+                        del raw_drawings
+            except Exception as comp_err:
+                logger.debug(f"Composite diagram detection error on page {page_num}: {comp_err}")
+
+    @classmethod
+    def inspect_pdf(
+        cls,
+        file_bytes: Optional[bytes] = None,
+        filename: str = "",
+        *,
+        file_path: Optional[str] = None,
+        full_scan: bool = False,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        paced_vision: bool = False,
+        pace_delay_sec: float = 4.2,
+    ) -> Dict[str, Any]:
         """
+        RAM-safe streaming PDF inspector supporting both fast digital textbooks and
+        full 100+ page handwritten/scanned PDFs with combined Gemini Vision OCR + diagram cropping.
+        """
+        if file_bytes is None and not file_path:
+            raise ValueError("Provide either file_bytes or file_path to inspect_pdf().")
+
         with cls._inspection_semaphore:
-            # Periodic cleanup of inspection scratch folders older than 1 hour (Zero disk accumulation)
+            # Periodic cleanup of inspection scratch folders older than 1 hour
             try:
                 base_scratch = os.path.join(tempfile.gettempdir(), "qgs_inspections")
                 if os.path.exists(base_scratch):
@@ -422,367 +689,193 @@ class PdfInspectionService:
             except Exception:
                 pass
 
-            # Flush in-memory caches to guarantee 0 MB heap creep across uploads
             cls._inspection_cache.clear()
             cls._high_res_cache.clear()
 
             inspection_id = f"insp_{uuid.uuid4().hex[:12]}"
             scratch_dir = cls._get_inspection_scratch_dir(inspection_id)
-            doc = pymupdf.open(stream=file_bytes, filetype="pdf")
+            doc = pymupdf.open(file_path) if file_path else pymupdf.open(stream=file_bytes, filetype="pdf")
             try:
                 page_count = len(doc)
                 full_text_parts: List[str] = []
                 detected_figures: List[Dict[str, Any]] = []
-
                 total_words = 0
-
-                # Pass 1: Extract Text & Identify Diagram Candidates across all pages
-                page_records = []
-                vision_candidates = []
+                ocr_pages_count = 0
+                vision_calls_made = 0
+                last_vision_at = 0.0
+                has_api_key = bool(cls._get_gemini_api_key())
 
                 for page_idx in range(page_count):
                     page = doc[page_idx]
                     page_num = page_idx + 1
-
-                    # 1. Extract Page Text (with automatic legacy Indic font remapping for KrutiDev/Chanakya)
-                    fonts = [f[3] for f in page.get_fonts()]
-                    if any(is_legacy_font(f) for f in fonts):
-                        try:
-                            converted, _ = convert_page_spans_to_unicode(page)
-                            page_text = converted if converted and converted.strip() else (page.get_text("text") or "")
-                        except Exception as e:
-                            logger.warning(f"Error remapping legacy font on page {page_num}: {e}")
-                            page_text = page.get_text("text") or ""
-                    else:
-                        page_text = page.get_text("text") or ""
-
-                    # Automatic unshifting for +3 Caesar cipher font encodings in NCERT/state board PDFs
-                    if detect_caesar_shift(page_text):
-                        try:
-                            page_text = unshift_ncert_text(page_text)
-                        except Exception as c_err:
-                            logger.debug(f"Caesar unshift error on page {page_num}: {c_err}")
-
-                    # Deduplicate Devanagari matras, diacritics, and visarga if present
-                    if any("\u0900" <= c <= "\u097f" for c in page_text):
-                        from document_ai_worker.engine.legacy_font_converter import deduplicate_devanagari_marks
-                        page_text = deduplicate_devanagari_marks(page_text)
-
-                    words = page_text.split()
-                    total_words += len(words)
-
-                    if page_text.strip():
-                        full_text_parts.append(f"--- [Page {page_num}] ---\n{page_text.strip()}")
-
-                    has_images = len(page.get_images()) > 0
-                    has_caption = bool(re.search(r"\b(?:fig|figure|diagram|chart|graph|problem|structure|scheme|reaction|चित्र|आकृति|सारणी|उदाहरण|प्रश्न|تصویر|شکل|خاکہ)\b", page_text, re.I))
-
-                    # Lightweight drawing check for vector graphics (guard against heavy topography maps)
-                    has_drawings = False
-                    if not (has_caption or has_images) and page_num <= 20:
-                        try:
-                            d_list = page.get_drawings()
-                            # 10 to 300 drawings is typical for circuit/apparatus; > 300 is terrain/map
-                            has_drawings = 10 < len(d_list) <= 300
-                            del d_list
-                        except Exception:
-                            has_drawings = False
-
-                    priority = 2 if has_caption else (1 if has_images else 0)
-                    if has_caption or has_images or has_drawings:
-                        vision_candidates.append((priority, page_idx, page_num))
-
-                    # Store lightweight record without holding PyMuPDF page object in memory
-                    page_records.append({
-                        "page_idx": page_idx,
-                        "page_num": page_num,
-                        "page_text": page_text,
-                    })
-
-                # Sequential Memory-Safe Vision Diagram Extraction across diverse pages
-                vision_candidates.sort(key=lambda x: (x[0], -abs(x[2] - (page_count / 2))), reverse=True)
-                top_candidates = vision_candidates[:5]
-                vision_results_by_page: Dict[int, List[Dict[str, Any]]] = {}
-
-                if top_candidates:
-                    for cand in top_candidates:
-                        _, p_idx, p_num = cand
-                        p = doc[p_idx]
-                        try:
-                            v_figs = cls._detect_diagrams_with_vision(p, p_num, inspection_id)
-                            if v_figs:
-                                vision_results_by_page[p_num] = v_figs
-                        except Exception as pool_err:
-                            logger.debug(f"Vision diagram error on page {p_num}: {pool_err}")
-                        finally:
-                            del p
-                            gc.collect()
-
-                # Pass 2: Assemble Detected Figures (Vision + Embedded Image / Composite Fallback)
-                for rec in page_records:
-                    page_idx = rec["page_idx"]
-                    page_num = rec["page_num"]
-                    page_text = rec["page_text"]
-                    page = doc[page_idx]
-                    vision_handled = False
-
-                    if page_num in vision_results_by_page and vision_results_by_page[page_num]:
-                        vision_handled = True
-                        for vf in vision_results_by_page[page_num]:
-                            fig_id = vf["figure_id"]
-                            raw_b = vf.get("image_bytes")
-                            if raw_b:
-                                cls._save_figure_to_disk(inspection_id, fig_id, raw_b)
-                            detected_figures.append({
-                                "figure_id": fig_id,
-                                "page_number": page_num,
-                                "width": vf["width"],
-                                "height": vf["height"],
-                                "caption": vf["caption"],
-                                "thumbnail_b64": vf["thumbnail_b64"],
-                                "mime_type": "image/png",
-                            })
-                            vf["image_bytes"] = None
-                        del vision_results_by_page[page_num]
-                        gc.collect()
-
-                    # 3. Fallback: Extract Embedded Images with True Colorspace Conversion if Vision did not run
-                    if not vision_handled:
-                        image_list = page.get_images(full=True)
-                        for img_idx, img_info in enumerate(image_list):
-                            xref = img_info[0]
-                            # Pre-filter using image dimensions in PDF catalog before uncompressing Pixmap!
-                            img_w = img_info[2] if len(img_info) > 2 else 0
-                            img_h = img_info[3] if len(img_info) > 3 else 0
-
-                            # 1. Skip background full-page scans/masks (w >= 1600 or h >= 1600)
-                            # 2. Skip tiny icons/lines (w < MIN_IMAGE_WIDTH or h < MIN_IMAGE_HEIGHT)
-                            if (img_w >= 1600 or img_h >= 1600) or (0 < img_w < cls.MIN_IMAGE_WIDTH or 0 < img_h < cls.MIN_IMAGE_HEIGHT):
-                                continue
-
-                            # 3. Skip extreme aspect ratio banners
-                            if img_w > 0 and img_h > 0:
-                                aspect = img_w / max(img_h, 1)
-                                if aspect > 4.5 or aspect < 0.22:
-                                    continue
-
-                            pix = None
-                            try:
-                                pix = pymupdf.Pixmap(doc, xref)
-
-                                # Convert CMYK, Separation, or Grayscale pixmaps to standard RGB
-                                if pix.n >= 5 or pix.colorspace != pymupdf.csRGB:
-                                    try:
-                                        pix_rgb = pymupdf.Pixmap(pymupdf.csRGB, pix)
-                                        pix = pix_rgb
-                                    except Exception:
-                                        pass
-
-                                width = pix.width
-                                height = pix.height
-
-                                # Secondary filter
-                                if width < cls.MIN_IMAGE_WIDTH or height < cls.MIN_IMAGE_HEIGHT or width >= 1600 or height >= 1600:
-                                    continue
-
-                                aspect = width / max(height, 1)
-                                if aspect > 4.5 or aspect < 0.22:
-                                    continue
-
-                                img_bytes = pix.tobytes("png")
-                                if not img_bytes:
-                                    continue
-
-                                if not cls._is_valid_diagram_image(img_bytes, width, height):
-                                    continue
-
-                                fig_id = f"fig_p{page_num}_{img_idx + 1}_{xref}"
-                                caption = cls._detect_caption(page_text, page_num, img_idx + 1)
-                                thumb_b64 = cls._generate_thumbnail_base64(img_bytes)
-
-                                # Stream directly to disk scratch file (Zero-RAM!)
-                                cls._save_figure_to_disk(inspection_id, fig_id, img_bytes)
-
-                                detected_figures.append(
-                                    {
-                                        "figure_id": fig_id,
-                                        "page_number": page_num,
-                                        "width": width,
-                                        "height": height,
-                                        "caption": caption,
-                                        "thumbnail_b64": thumb_b64,
-                                        "mime_type": "image/png",
-                                    }
-                                )
-                                del img_bytes
-                                gc.collect()
-
-                            except Exception as img_err:
-                                logger.debug(f"Could not extract image xref {xref} on page {page_num}: {img_err}")
-                                continue
-                            finally:
-                                pix = None
-
-                    # 4. Extract Vector & Composite Textbook Diagrams via Caption Anchors across all pages
-                    if not vision_handled and len(detected_figures) < 30:
-                        try:
-                            caption_regex = re.compile(
-                                r"^\s*(?:Fig(?:ure)?\.?|Problem|Structure|Scheme|Reaction|चित्र|आकृति|सारणी|उदाहरण|प्रश्न|تصویر|شکل|خاکہ|جدول|باکس|Diagram)\s*([0-9۰-۹०-९]+(?:[\.\-][0-9۰-۹०-९]+)*)",
-                                re.IGNORECASE,
-                            )
-                            blocks = page.get_text("blocks")
-                            has_caption_match = any(
-                                caption_regex.match(b[4].strip()) for b in blocks if len(b) > 4
-                            )
-
-                            if has_caption_match:
-                                raw_drawings = page.get_drawings()
-                                # If page has > 300 drawings, it is a map/GIS/hatching contour, skip heavy composite analysis
-                                if len(raw_drawings) <= 300:
-                                    elements = [d["rect"] for d in raw_drawings]
-                                    del raw_drawings
-                                    for img in page.get_images():
-                                        elements.extend(page.get_image_rects(img[0]))
-
-                                    if len(elements) > 150:
-                                        elements = elements[:150]
-
-                                    valid_elements = [
-                                        r for r in elements
-                                        if 20 < r.width < 580 and 10 < r.height < 650
-                                    ]
-
-                                    for b in blocks:
-                                        block_text = b[4].strip()
-                                        m = caption_regex.match(block_text)
-                                        if not m:
-                                            continue
-                                        fig_num_tag = m.group(1).replace(".", "_")
-                                        fig_id = f"fig_p{page_num}_comp_{fig_num_tag}"
-                                        existing_ids = {f["figure_id"] for f in detected_figures}
-                                        if fig_id in existing_ids:
-                                            continue
-
-                                        cap_box = pymupdf.Rect(b[:4])
-                                        cap_text = cls.clean_academic_caption(block_text)
-
-                                        above = [r for r in valid_elements if r.y1 <= cap_box.y0 + 10 and r.y0 >= cap_box.y0 - 450]
-                                        below = [r for r in valid_elements if r.y0 >= cap_box.y1 - 10 and r.y1 <= cap_box.y1 + 450]
-
-                                        cand_rect = None
-                                        if len(above) >= 2:
-                                            cand_rect = above[0]
-                                            for r in above[1:]:
-                                                cand_rect = cand_rect | r
-                                        elif len(below) >= 2:
-                                            cand_rect = below[0]
-                                            for r in below[1:]:
-                                                cand_rect = cand_rect | r
-
-                                        if cand_rect and 70 <= cand_rect.width <= 550 and 50 <= cand_rect.height <= 600:
-                                            clip_rect = (
-                                                pymupdf.Rect(
-                                                    cand_rect.x0 - 6,
-                                                    cand_rect.y0 - 6,
-                                                    cand_rect.x1 + 6,
-                                                    cand_rect.y1 + 6,
-                                                )
-                                                & page.rect
-                                            )
-                                            comp_pix = page.get_pixmap(clip=clip_rect, dpi=110)
-                                            comp_bytes = comp_pix.tobytes("png")
-                                            c_w = comp_pix.width
-                                            c_h = comp_pix.height
-                                            comp_pix = None
-
-                                            if cls._is_valid_diagram_image(comp_bytes, c_w, c_h):
-                                                thumb_b64 = cls._generate_thumbnail_base64(comp_bytes)
-                                                cls._save_figure_to_disk(inspection_id, fig_id, comp_bytes)
-                                                detected_figures.append(
-                                                    {
-                                                        "figure_id": fig_id,
-                                                        "page_number": page_num,
-                                                        "width": c_w,
-                                                        "height": c_h,
-                                                        "caption": cap_text,
-                                                        "thumbnail_b64": thumb_b64,
-                                                        "mime_type": "image/png",
-                                                    }
-                                                )
-                                                del comp_bytes
-                                                gc.collect()
-                                else:
-                                    del raw_drawings
-                        except Exception as comp_err:
-                            logger.debug(f"Composite diagram detection error on page {page_num}: {comp_err}")
-
-                # 4. Scanned / Raster / Handwritten PDF Fallback via Gemini Vision OCR
-                avg_words_per_page = total_words / max(page_count, 1)
-                needs_vision_ocr = page_count > 0 and (total_words < 50 or (page_count > 1 and avg_words_per_page < 25))
-                if needs_vision_ocr:
-                    logger.info(f"PDF {filename} contains minimal selectable text ({total_words} words across {page_count} pages, avg {avg_words_per_page:.1f} wpp). Activating Gemini Vision OCR transcription for scanned/raster pages...")
                     try:
-                        from document_ai_worker.engine.handwriting_pipeline import HandwritingPipeline
-                        pipeline = HandwritingPipeline()
-                        sample_pages = min(page_count, 5)
-                        for p_idx in range(sample_pages):
-                            p_num = p_idx + 1
-                            page = doc[p_idx]
-                            pix = page.get_pixmap(dpi=115)
-                            img_bytes = pix.tobytes("png")
-                            p_w = pix.width
-                            p_h = pix.height
-                            pix = None
+                        # 1. Extract digital text (with legacy Indic font & NCERT Caesar unshift)
+                        fonts = [f[3] for f in page.get_fonts()]
+                        if any(is_legacy_font(f) for f in fonts):
+                            try:
+                                converted, _ = convert_page_spans_to_unicode(page)
+                                page_text = (
+                                    converted
+                                    if converted and converted.strip()
+                                    else (page.get_text("text") or "")
+                                )
+                            except Exception as e:
+                                logger.warning(f"Error remapping legacy font on page {page_num}: {e}")
+                                page_text = page.get_text("text") or ""
+                        else:
+                            page_text = page.get_text("text") or ""
 
-                            b64_img = base64.b64encode(img_bytes).decode("utf-8")
-                            t_text = pipeline._transcribe_with_gemini(b64_img, p_num)
-                            if t_text and t_text.strip():
-                                full_text_parts.append(f"--- [Page {p_num} OCR] ---\n{t_text.strip()}")
-                                total_words += len(t_text.split())
-                                # If no figures detected yet, register the scanned page as a diagram asset
-                                if len(detected_figures) == 0:
-                                    fig_id = f"fig_scan_p{p_num}"
-                                    thumb_b64 = cls._generate_thumbnail_base64(img_bytes)
-                                    cls._save_figure_to_disk(inspection_id, fig_id, img_bytes)
-                                    detected_figures.append({
-                                        "figure_id": fig_id,
-                                        "page_number": p_num,
-                                        "width": p_w,
-                                        "height": p_h,
-                                        "caption": f"Scanned page {p_num} reference",
-                                        "thumbnail_b64": thumb_b64,
-                                        "mime_type": "image/png",
-                                    })
-                                    del img_bytes
-                                    gc.collect()
-                    except Exception as ocr_err:
-                        logger.warning(f"OCR transcription fallback error for {filename}: {ocr_err}")
+                        if detect_caesar_shift(page_text):
+                            try:
+                                page_text = unshift_ncert_text(page_text)
+                            except Exception as c_err:
+                                logger.debug(f"Caesar unshift error on page {page_num}: {c_err}")
+
+                        if any("\u0900" <= c <= "\u097f" for c in page_text):
+                            from document_ai_worker.engine.legacy_font_converter import (
+                                deduplicate_devanagari_marks,
+                            )
+                            page_text = deduplicate_devanagari_marks(page_text)
+
+                        words = page_text.split()
+                        is_scanned_page = len(words) < 20
+
+                        if is_scanned_page:
+                            can_ocr = has_api_key and (full_scan or ocr_pages_count < 5)
+                            vision_handled = False
+                            if can_ocr:
+                                if paced_vision and vision_calls_made > 0 and last_vision_at > 0:
+                                    gap = pace_delay_sec - (time.monotonic() - last_vision_at)
+                                    if gap > 0:
+                                        time.sleep(gap)
+
+                                last_vision_at = time.monotonic()
+                                vision_calls_made += 1
+                                ocr_text, v_figs, ocr_ok = cls._ocr_and_detect_diagrams_with_gemini(
+                                    page, page_num, inspection_id
+                                )
+                                if ocr_ok:
+                                    vision_handled = True
+                                    ocr_pages_count += 1
+                                    if ocr_text:
+                                        full_text_parts.append(f"--- [Page {page_num} OCR] ---\n{ocr_text}")
+                                        total_words += len(ocr_text.split())
+                                    elif page_text.strip():
+                                        full_text_parts.append(f"--- [Page {page_num}] ---\n{page_text.strip()}")
+                                        total_words += len(words)
+                                    for vf in v_figs:
+                                        detected_figures.append(
+                                            {
+                                                "figure_id": vf["figure_id"],
+                                                "page_number": page_num,
+                                                "width": vf["width"],
+                                                "height": vf["height"],
+                                                "caption": vf["caption"],
+                                                "thumbnail_b64": vf["thumbnail_b64"],
+                                                "mime_type": "image/png",
+                                            }
+                                        )
+                            if not vision_handled:
+                                if page_text.strip():
+                                    full_text_parts.append(f"--- [Page {page_num}] ---\n{page_text.strip()}")
+                                    total_words += len(words)
+                                cls._extract_local_figures_from_page(
+                                    doc,
+                                    page,
+                                    page_num,
+                                    page_text,
+                                    inspection_id,
+                                    detected_figures,
+                                    max_composite_figures=150 if full_scan else 30,
+                                )
+                        else:
+                            # Digital text page (0 Gemini calls for text!)
+                            total_words += len(words)
+                            full_text_parts.append(f"--- [Page {page_num}] ---\n{page_text.strip()}")
+
+                            has_images = len(page.get_images()) > 0
+                            has_caption = bool(
+                                re.search(
+                                    r"\b(?:fig|figure|diagram|chart|graph|problem|structure|scheme|reaction|चित्र|आकृति|सारणी|उदाहरण|प्रश्न|تصویر|شکل|خاکہ)\b",
+                                    page_text,
+                                    re.I,
+                                )
+                            )
+                            has_drawings = False
+                            if not (has_caption or has_images) and (full_scan or page_num <= 20):
+                                try:
+                                    d_list = page.get_drawings()
+                                    has_drawings = 10 < len(d_list) <= 300
+                                    del d_list
+                                except Exception:
+                                    has_drawings = False
+
+                            vision_handled = False
+                            is_diagram_candidate = has_caption or has_images or has_drawings
+                            if is_diagram_candidate and has_api_key and (full_scan or vision_calls_made < 5):
+                                if paced_vision and vision_calls_made > 0 and last_vision_at > 0:
+                                    gap = pace_delay_sec - (time.monotonic() - last_vision_at)
+                                    if gap > 0:
+                                        time.sleep(gap)
+                                last_vision_at = time.monotonic()
+                                vision_calls_made += 1
+                                v_figs = cls._detect_diagrams_with_vision(page, page_num, inspection_id)
+                                if v_figs:
+                                    vision_handled = True
+                                    for vf in v_figs:
+                                        detected_figures.append(
+                                            {
+                                                "figure_id": vf["figure_id"],
+                                                "page_number": page_num,
+                                                "width": vf["width"],
+                                                "height": vf["height"],
+                                                "caption": vf["caption"],
+                                                "thumbnail_b64": vf["thumbnail_b64"],
+                                                "mime_type": "image/png",
+                                            }
+                                        )
+
+                            if not vision_handled:
+                                cls._extract_local_figures_from_page(
+                                    doc,
+                                    page,
+                                    page_num,
+                                    page_text,
+                                    inspection_id,
+                                    detected_figures,
+                                    max_composite_figures=150 if full_scan else 30,
+                                )
+                    finally:
+                        page = None
+                        cls._shrink_mupdf_store()
+
+                    if progress_callback:
+                        try:
+                            rem_pages = max(0, page_count - page_num)
+                            # Realistic per-page remaining estimate based on scanned vs digital pace
+                            avg_sec = 4.8 if ocr_pages_count > 0 else 0.6
+                            progress_callback(
+                                {
+                                    "processed_pages": page_num,
+                                    "total_pages": page_count,
+                                    "figures_found": len(detected_figures),
+                                    "ocr_pages_count": ocr_pages_count,
+                                    "stage": (
+                                        f"Scanning Page {page_num} of {page_count} "
+                                        f"({'Handwritten OCR + Diagrams' if ocr_pages_count > 0 else 'Text & Diagrams'})..."
+                                    ),
+                                    "eta_seconds": int(rem_pages * avg_sec),
+                                }
+                            )
+                        except Exception:
+                            pass
 
                 extracted_full_text = "\n\n".join(full_text_parts)
-
-                # Deduce academic subject and refined chapter title from document text
                 detected_subject, detected_title = cls._detect_subject_and_title(
                     extracted_full_text, filename
                 )
 
-                # Cache the inspection bundle (High-Res image bytes EXCLUDED from RAM, stored on disk!)
-                cache_bundle = {
-                    "inspection_id": inspection_id,
-                    "filename": filename,
-                    "detected_title": detected_title,
-                    "detected_subject": detected_subject,
-                    "page_count": page_count,
-                    "word_count": total_words,
-                    "full_text": extracted_full_text,
-                    "detected_figures": detected_figures,
-                    "high_res_images": {},
-                    "scratch_dir": scratch_dir,
-                }
-                cls._inspection_cache[inspection_id] = cache_bundle
-                cache.set(f"pdf_inspection_{inspection_id}", cache_bundle, timeout=CACHE_TTL_SECONDS)
-
-                # Return client-safe summary (thumbnails included, high-res bytes excluded)
-                return {
+                summary_payload = {
                     "inspection_id": inspection_id,
                     "filename": filename,
                     "detected_title": detected_title,
@@ -805,12 +898,28 @@ class PdfInspectionService:
                     ],
                     "detected_figures": detected_figures,
                 }
+
+                cache_bundle = {
+                    **summary_payload,
+                    "high_res_images": {},
+                    "scratch_dir": scratch_dir,
+                }
+                cls._inspection_cache[inspection_id] = cache_bundle
+                cache.set(f"pdf_inspection_{inspection_id}", cache_bundle, timeout=CACHE_TTL_SECONDS)
+
+                try:
+                    with open(os.path.join(scratch_dir, "metadata.json"), "w", encoding="utf-8") as mf:
+                        json.dump(summary_payload, mf)
+                except Exception:
+                    pass
+
+                return summary_payload
             finally:
                 try:
                     doc.close()
                 except Exception:
                     pass
-                gc.collect()
+                cls._shrink_mupdf_store()
 
     @classmethod
     def get_figure_bytes(cls, figure_id: str, inspection_id: Optional[str] = None) -> Optional[bytes]:
@@ -859,10 +968,31 @@ class PdfInspectionService:
 
     @classmethod
     def get_inspection_data(cls, inspection_id: str) -> Optional[Dict[str, Any]]:
-        """Retrieves cached inspection bundle by ID."""
+        """Retrieves cached inspection bundle by ID from RAM, Django cache, disk, or DB."""
         if inspection_id in cls._inspection_cache:
             return cls._inspection_cache[inspection_id]
-        return cache.get(f"pdf_inspection_{inspection_id}")
+        cached = cache.get(f"pdf_inspection_{inspection_id}")
+        if cached:
+            return cached
+
+        meta_path = os.path.join(cls._get_inspection_scratch_dir(inspection_id), "metadata.json")
+        if os.path.exists(meta_path):
+            try:
+                with open(meta_path, "r", encoding="utf-8") as mf:
+                    return json.load(mf)
+            except Exception:
+                pass
+
+        try:
+            from papers.models import PdfInspectionJob
+            job = PdfInspectionJob.objects.filter(
+                result_payload__inspection_id=inspection_id
+            ).first()
+            if job and isinstance(job.result_payload, dict) and job.result_payload:
+                return job.result_payload
+        except Exception:
+            pass
+        return None
 
     @classmethod
     def upload_selected_figures_to_drive(

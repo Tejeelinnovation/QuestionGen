@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { contentApi } from '../../../api/content';
 import { papersApi } from '../../../api/papers';
@@ -8,6 +8,8 @@ import { PaperWorkflowNavMobile } from './components/PaperWorkflowNavMobile';
 import { FigurePickerGallery } from '../../papers/components/FigurePickerGallery';
 import { DetectedSubjectEditor } from '../../papers/components/DetectedSubjectEditor';
 import { LargePdfPacedNotice } from '../../papers/components/LargePdfPacedNotice';
+import { PdfInspectionProgress } from '../../papers/components/PdfInspectionProgress';
+import { useAsyncPdfInspection } from '../../../hooks/useAsyncPdfInspection';
 import { useToast } from '../../../context/ToastContext';
 import { extractApiErrorMessage } from '../../../utils/errorUtils';
 import {
@@ -46,14 +48,8 @@ export const PaperSetupPageMobile: React.FC = () => {
 
   // Multimodal PDF State
   const [sourceMode, setSourceMode] = useState<'curriculum' | 'pdf'>('curriculum');
-  const [isInspectingPdf, setIsInspectingPdf] = useState(false);
+  const [isUploadingPdf, setIsUploadingPdf] = useState(false);
   const [inspectionResult, setInspectionResult] = useState<PdfInspectionResult | null>(null);
-  const [inspectionProgress, setInspectionProgress] = useState<{
-    step: number;
-    total: number;
-    label: string;
-    sublabel: string;
-  } | null>(null);
   const [inspectionError, setInspectionError] = useState<string | null>(null);
   const [selectedFigureIds, setSelectedFigureIds] = useState<string[]>([]);
   const [contributeToBank, setContributeToBank] = useState(true);
@@ -61,6 +57,59 @@ export const PaperSetupPageMobile: React.FC = () => {
   const [pdfSubject, setPdfSubject] = useState<string>('');
   const [isSubjectCustomized, setIsSubjectCustomized] = useState<boolean>(false);
   const [syncTitleWithSubject, setSyncTitleWithSubject] = useState<boolean>(true);
+
+  const handleInspectionComplete = useCallback(
+    (result: PdfInspectionResult) => {
+      setInspectionResult(result);
+      setSelectedFigureIds([]);
+
+      const detSubject = result.detected_subject || '';
+      const autoTitle = result.detected_title || (detSubject ? `${detSubject} Exam Paper` : '');
+      const rawCleanTitle = (result.filename || 'Document')
+        .replace(/\.[^/.]+$/, '')
+        .replace(/[_-]/g, ' ');
+
+      setPdfSubject(detSubject);
+      setIsSubjectCustomized(false);
+
+      setTitle((prev) => {
+        if (
+          !prev.trim() ||
+          prev.toLowerCase().includes(rawCleanTitle.toLowerCase()) ||
+          prev.includes('---') ||
+          /\[page\s*\d+\]/i.test(prev)
+        ) {
+          return autoTitle || `${detSubject || rawCleanTitle} Exam Paper`;
+        }
+        return prev;
+      });
+      toast.success(
+        `PDF analyzed: ${result.page_count} pages, ${result.figure_count} diagrams found.`
+      );
+    },
+    [toast]
+  );
+
+  const handleInspectionError = useCallback(
+    (errMsg: string) => {
+      setInspectionError(errMsg);
+      setUploadedFileName(''); // Clear false positive
+      toast.error(errMsg);
+    },
+    [toast]
+  );
+
+  const {
+    inspectJob,
+    isScanningAsync,
+    startInspection,
+    resetInspectionJob,
+  } = useAsyncPdfInspection({
+    onCompleted: handleInspectionComplete,
+    onError: handleInspectionError,
+  });
+
+  const isInspectingPdf = isUploadingPdf || isScanningAsync;
 
   const [isLoadingChapters, setIsLoadingChapters] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -102,70 +151,15 @@ export const PaperSetupPageMobile: React.FC = () => {
     }
 
     setUploadedFileName(file.name);
-    setIsInspectingPdf(true);
+    setIsUploadingPdf(true);
     setInspectionResult(null);
     setInspectionError(null);
-    setInspectionProgress({
-      step: 1,
-      total: 3,
-      label: 'Reading chapter pages & text...',
-      sublabel: `Analyzing ${file.name} for text and typography...`,
-    });
-
-    const timer1 = setTimeout(() => {
-      setInspectionProgress({
-        step: 2,
-        total: 3,
-        label: 'Scanning figures & diagrams...',
-        sublabel: 'Harvesting educational charts and diagrams in parallel...',
-      });
-    }, 1800);
-
-    const timer2 = setTimeout(() => {
-      setInspectionProgress({
-        step: 3,
-        total: 3,
-        label: 'Structuring blueprint...',
-        sublabel: 'Finalizing page inspection cache...',
-      });
-    }, 5500);
+    resetInspectionJob();
 
     try {
-      const result = await papersApi.inspectPdf(file);
-      clearTimeout(timer1);
-      clearTimeout(timer2);
-      setInspectionResult(result);
-      setInspectionProgress(null);
-      setSelectedFigureIds([]);
-
-      const detSubject = result.detected_subject || '';
-      const autoTitle = result.detected_title || (detSubject ? `${detSubject} Exam Paper` : '');
-      const rawCleanTitle = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]/g, ' ');
-
-      setPdfSubject(detSubject);
-      setIsSubjectCustomized(false);
-
-      if (
-        !title.trim() ||
-        title.toLowerCase().includes(rawCleanTitle.toLowerCase()) ||
-        title.includes('---') ||
-        /\[page\s*\d+\]/i.test(title)
-      ) {
-        setTitle(autoTitle || `${detSubject || rawCleanTitle} Exam Paper`);
-      }
-      toast.success(
-        `PDF analyzed: ${result.page_count} pages, ${result.figure_count} diagrams found.`
-      );
-    } catch (err: any) {
-      clearTimeout(timer1);
-      clearTimeout(timer2);
-      const errMsg = extractApiErrorMessage(err, 'Failed to inspect PDF document.');
-      setInspectionError(errMsg);
-      setInspectionProgress(null);
-      setUploadedFileName(''); // Clear false positive
-      toast.error(errMsg);
+      await startInspection(file);
     } finally {
-      setIsInspectingPdf(false);
+      setIsUploadingPdf(false);
     }
   };
 
@@ -347,29 +341,21 @@ export const PaperSetupPageMobile: React.FC = () => {
                     disabled={isInspectingPdf || isSubmitting}
                     className="absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-not-allowed"
                   />
-                  {isInspectingPdf && inspectionProgress ? (
+                  {isScanningAsync && inspectJob ? (
+                    <div className="pointer-events-none">
+                      <PdfInspectionProgress job={inspectJob} />
+                    </div>
+                  ) : isUploadingPdf ? (
                     <div className="flex flex-col items-center justify-center space-y-2 pointer-events-none py-1 w-full max-w-xs mx-auto">
                       <div className="w-9 h-9 rounded-full bg-forest/10 text-forest flex items-center justify-center">
                         <Loader2 className="w-5 h-5 animate-spin text-forest" />
                       </div>
-                      <div className="space-y-1 text-center w-full">
-                        <div className="flex items-center justify-between text-[10px] font-mono text-ink/60 px-0.5">
-                          <span className="font-heading font-semibold text-forest">
-                            Step {inspectionProgress.step}/{inspectionProgress.total}
-                          </span>
-                          <span>{Math.round((inspectionProgress.step / inspectionProgress.total) * 100)}%</span>
-                        </div>
-                        <div className="w-full bg-border/60 rounded-full h-1 overflow-hidden">
-                          <div
-                            className="bg-forest h-1 rounded-full transition-all duration-500 ease-out"
-                            style={{ width: `${(inspectionProgress.step / inspectionProgress.total) * 100}%` }}
-                          />
-                        </div>
+                      <div className="space-y-0.5 text-center w-full">
                         <p className="font-heading font-semibold text-xs text-ink pt-0.5">
-                          {inspectionProgress.label}
+                          Uploading PDF...
                         </p>
                         <p className="font-mono text-[9px] text-ink/50 leading-tight">
-                          {inspectionProgress.sublabel}
+                          Queuing {uploadedFileName} for full scan
                         </p>
                       </div>
                     </div>
@@ -415,7 +401,7 @@ export const PaperSetupPageMobile: React.FC = () => {
                           Tap to select chapter PDF
                         </p>
                         <p className="font-mono text-[9px] text-ink/50">
-                          Supports textbooks up to 100 pages
+                          Supports digital & handwritten PDFs (100+ pages)
                         </p>
                       </div>
                     </div>

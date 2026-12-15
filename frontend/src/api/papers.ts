@@ -60,6 +60,20 @@ export interface DeliverVersionInput {
   available_until?: string | null;
 }
 
+export interface AsyncPdfInspectionJob {
+  job_id: string;
+  filename: string;
+  status: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED';
+  total_pages: number;
+  processed_pages: number;
+  figures_found: number;
+  ocr_pages_count: number;
+  current_stage: string;
+  eta_seconds: number;
+  error_message?: string;
+  result?: PdfInspectionResult;
+}
+
 export interface AsyncGenerationJob {
   job_id: string;
   paper_id: number;
@@ -137,6 +151,22 @@ export const papersApi = {
         'Content-Type': 'multipart/form-data',
       },
     });
+    return response.data;
+  },
+
+  inspectPdfAsync: async (file: File): Promise<AsyncPdfInspectionJob> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const response = await apiClient.post<AsyncPdfInspectionJob>('/api/papers/inspect-pdf-async/', formData, {
+      headers: {
+        'Content-Type': 'multipart/form-data',
+      },
+    });
+    return response.data;
+  },
+
+  getInspectionJobStatus: async (jobId: string): Promise<AsyncPdfInspectionJob> => {
+    const response = await apiClient.get<AsyncPdfInspectionJob>(`/api/papers/inspect-jobs/${jobId}/`);
     return response.data;
   },
 

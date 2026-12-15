@@ -1611,5 +1611,75 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
         other_res = client.get(f"/api/papers/{paper.id}/generation-jobs/{job_id}/")
         self.assertEqual(other_res.status_code, status.HTTP_404_NOT_FOUND)
 
+    def test_async_full_scan_handwritten_pdf_ocr_and_diagrams(self):
+        """Verify 10+ page scanned/handwritten PDF processes all pages with combined OCR+Diagram Vision."""
+        import os
+        from unittest.mock import patch
+        import pymupdf
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from rest_framework.test import APIClient
+        from papers.models import GenerationJobStatus
+        from papers.services.async_inspector import AsyncPdfInspectionRunner
+
+        # Build a 12-page raster-only scanned PDF (0 digital words per page)
+        doc = pymupdf.open()
+        for idx in range(12):
+            page = doc.new_page()
+            # Draw geometric shapes on pages 1 and 7 so diagram crops are valid non-blank images
+            page.draw_rect(pymupdf.Rect(80, 120, 320, 320), color=(0, 0, 1), width=2)
+            page.draw_circle(pymupdf.Point(200, 220), 60, color=(1, 0, 0), width=2)
+        pdf_bytes = doc.tobytes()
+        doc.close()
+
+        client = APIClient()
+        client.force_authenticate(user=self.teacher)
+        upload = SimpleUploadedFile(
+            "handwritten_notes_12p.pdf", pdf_bytes, content_type="application/pdf"
+        )
+
+        with patch("papers.services.async_inspector.threading.Thread") as mock_thread:
+            mock_thread.return_value.start.return_value = None
+            res = client.post("/api/papers/inspect-pdf-async/", {"file": upload}, format="multipart")
+            self.assertEqual(res.status_code, status.HTTP_202_ACCEPTED)
+            job_id = res.data["job_id"]
+            self.assertEqual(res.data["total_pages"], 12)
+            temp_path = mock_thread.call_args.kwargs.get("args", mock_thread.call_args[1].get("args"))[1]
+
+        def fake_vision_json(**kwargs):
+            return {
+                "text": "Linear Algebra Note: $Ax = \\lambda x$ determinant trace proof.",
+                "diagrams": [
+                    {
+                        "caption": "Fig 1.1: Matrix Transformation",
+                        "diagram_type": "GRAPH",
+                        "box_2d": [120, 100, 500, 650],
+                    }
+                ],
+            }
+
+        with patch(
+            "papers.services.pdf_harvester.PdfInspectionService._get_gemini_api_key",
+            return_value="fake-key-for-test",
+        ), patch(
+            "papers.services.pdf_harvester.PdfInspectionService._invoke_vision_gemini_json",
+            side_effect=fake_vision_json,
+        ):
+            AsyncPdfInspectionRunner.execute_job(job_id, temp_path)
+
+        self.assertFalse(os.path.exists(temp_path))
+        status_res = client.get(f"/api/papers/inspect-jobs/{job_id}/")
+        self.assertEqual(status_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(status_res.data["status"], GenerationJobStatus.COMPLETED)
+        self.assertEqual(status_res.data["processed_pages"], 12)
+        self.assertEqual(status_res.data["ocr_pages_count"], 12)
+        self.assertEqual(status_res.data["figures_found"], 12)
+        self.assertIn("Page 12 OCR", status_res.data["result"]["full_text"])
+
+        # Other teacher cannot poll this inspection job
+        client.force_authenticate(user=self.other_teacher)
+        other_res = client.get(f"/api/papers/inspect-jobs/{job_id}/")
+        self.assertEqual(other_res.status_code, status.HTTP_404_NOT_FOUND)
+
+
 
 
