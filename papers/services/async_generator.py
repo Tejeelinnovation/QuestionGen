@@ -67,9 +67,11 @@ def serialize_generation_job(job: PaperGenerationJob, *, include_questions: bool
             job.eta_seconds = 0
             job.save(update_fields=["status", "error_message", "completed_at", "eta_seconds", "updated_at"])
 
+    constraints_cfg = job.constraints if isinstance(job.constraints, dict) else {}
     payload: Dict[str, Any] = {
         "job_id": str(job.id),
         "paper_id": job.paper_id,
+        "mode": constraints_cfg.get("mode", "single"),
         "status": job.status,
         "total_pages": job.total_pages,
         "total_chunks": job.total_chunks,
@@ -78,6 +80,7 @@ def serialize_generation_job(job: PaperGenerationJob, *, include_questions: bool
         "current_page_range": job.current_page_range,
         "eta_seconds": job.eta_seconds,
         "questions_drafted": job.questions_drafted,
+        "tier_summary": constraints_cfg.get("created_versions_summary", []),
         "error_message": job.error_message,
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "completed_at": job.completed_at.isoformat() if job.completed_at else None,

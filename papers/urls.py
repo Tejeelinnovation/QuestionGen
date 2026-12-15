@@ -24,6 +24,8 @@ from .views import (
     PaperDiagramAssetView,
     PaperAsyncGenerateView,
     PaperGenerationJobStatusView,
+    PaperTieredAsyncGenerateView,
+    PaperFinalizeAllVersionsView,
 )
 
 urlpatterns = [
@@ -45,6 +47,10 @@ urlpatterns = [
     path("papers/<int:pk>/generate-async/", PaperAsyncGenerateView.as_view(), name="paper-generate-async"),
     # Poll async generation progress: GET /api/papers/{id}/generation-jobs/{job_id}/
     path("papers/<int:pk>/generation-jobs/<uuid:job_id>/", PaperGenerationJobStatusView.as_view(), name="paper-generation-job-status"),
+    # Multi-tier + custom paraphrased sets async generator: POST /api/papers/{id}/generate-tiered-async/
+    path("papers/<int:pk>/generate-tiered-async/", PaperTieredAsyncGenerateView.as_view(), name="paper-generate-tiered-async"),
+    # Bulk finalize all draft versions: POST /api/papers/{id}/finalize-all/
+    path("papers/<int:pk>/finalize-all/", PaperFinalizeAllVersionsView.as_view(), name="paper-finalize-all"),
     # Paper versions: GET /api/papers/{id}/versions/, POST /api/papers/{id}/versions/
     path("papers/<int:pk>/versions/", PaperVersionListCreateView.as_view(), name="paper-version-list-create"),
     # Version detail: GET /api/papers/{id}/versions/{version_id}/

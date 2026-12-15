@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { contentApi } from '../../api/content';
-import { papersApi, type SelectQuestionsConstraints } from '../../api/papers';
+import { papersApi, type AsyncGenerationJob, type SelectQuestionsConstraints, type TierGenerationConfig } from '../../api/papers';
 import type { Paper, Topic, QuestionPreview } from '../../types';
 import { PaperWorkflowNav } from './components/PaperWorkflowNav';
 import { useToast } from '../../context/ToastContext';
@@ -11,6 +11,7 @@ import { extractApiErrorMessage } from '../../utils/errorUtils';
 import { PaperConfigurePageTablet } from '../tablet/papers/PaperConfigurePageTablet';
 import { PaperConfigurePageMobile } from '../mobile/papers/PaperConfigurePageMobile';
 import { PacedGenerationProgress } from './components/PacedGenerationProgress';
+import { TieredPaperConfigSection } from './components/TieredPaperConfigSection';
 import { SkeletonPaperDetail } from '../../components/ui/skeleton';
 import { MOTION } from '../../lib/motion';
 import { Clock, CheckCircle2, Plus, Trash2, Sliders, Loader2, Edit3 } from 'lucide-react';
@@ -64,6 +65,14 @@ const PaperConfigurePageDesktop: React.FC = () => {
   const [useDistributionRubric, setUseDistributionRubric] = useState<boolean>(true);
   const [markTiers, setMarkTiers] = useState<MarkTierConfig[]>(DEFAULT_TIERS);
 
+  // Phase 3: Multi-tier + Paraphrased Sets state
+  const [isTieredMode, setIsTieredMode] = useState<boolean>(false);
+  const [tierConfigs, setTierConfigs] = useState<TierGenerationConfig[]>([
+    { tier: 2, variant_count: 3 },
+    { tier: 5, variant_count: 3 },
+  ]);
+  const [autoFinalizeTiered, setAutoFinalizeTiered] = useState<boolean>(true);
+
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -81,6 +90,18 @@ const PaperConfigurePageDesktop: React.FC = () => {
     [paperId, navigate, toast]
   );
 
+  const handleTieredCompleted = useCallback(
+    (job: AsyncGenerationJob) => {
+      const tiersDone = job.tier_summary?.length || 0;
+      const setsDone = job.questions_drafted || 0;
+      toast.success(
+        `Generated ${tiersDone} tier${tiersDone === 1 ? '' : 's'} with ${setsDone} paraphrased set${setsDone === 1 ? '' : 's'}.`
+      );
+      navigate(`/papers/${paperId}`);
+    },
+    [paperId, navigate, toast]
+  );
+
   const handleAsyncError = useCallback(
     (msg: string) => {
       toast.error(msg);
@@ -92,11 +113,13 @@ const PaperConfigurePageDesktop: React.FC = () => {
     activeJob,
     isRunningAsync,
     startGeneration,
+    startTieredGeneration,
     retryGeneration,
     dismissJob,
   } = useAsyncPaperGeneration({
     paperId,
     onCompleted: handleAsyncCompleted,
+    onTieredCompleted: handleTieredCompleted,
     onError: handleAsyncError,
   });
 
@@ -216,6 +239,11 @@ const PaperConfigurePageDesktop: React.FC = () => {
       }
     }
 
+    if (isTieredMode && tierConfigs.length === 0) {
+      toast.warning('Select at least 1 proficiency tier for Multi-Tier Set generation.');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       if (durationMinutes && durationMinutes !== paper?.duration_minutes) {
@@ -241,6 +269,15 @@ const PaperConfigurePageDesktop: React.FC = () => {
             }))
           : undefined,
       };
+
+      if (isTieredMode) {
+        await startTieredGeneration({
+          tier_configs: tierConfigs,
+          auto_finalize: autoFinalizeTiered,
+          constraints,
+        });
+        return;
+      }
 
       if (paper?.specifications?.source_mode === 'pdf') {
         await startGeneration(constraints);
@@ -946,6 +983,18 @@ const PaperConfigurePageDesktop: React.FC = () => {
           </div>
         </div>
 
+        {/* ── SECTION: Multi-Tier & Paraphrased Sets Config ── */}
+        <TieredPaperConfigSection
+          isTieredMode={isTieredMode}
+          onToggleTieredMode={setIsTieredMode}
+          tierConfigs={tierConfigs}
+          onChangeTierConfigs={setTierConfigs}
+          autoFinalize={autoFinalizeTiered}
+          onChangeAutoFinalize={setAutoFinalizeTiered}
+          disabled={isSubmitting || isRunningAsync}
+          isPdfSource={paper?.specifications?.source_mode === 'pdf'}
+        />
+
         {/* ── Action Toolbar & Submission Bar ── */}
         <div className="bg-surface border border-border rounded-card p-5 shadow-card flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
@@ -999,14 +1048,18 @@ const PaperConfigurePageDesktop: React.FC = () => {
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   <span>
-                    {paper?.specifications?.source_mode === 'pdf'
+                    {isTieredMode || paper?.specifications?.source_mode === 'pdf'
                       ? 'Generating Exam...'
                       : 'Selecting Questions...'}
                   </span>
                 </>
               ) : (
                 <>
-                  <span>Select & Review Questions</span>
+                  <span>
+                    {isTieredMode
+                      ? `Generate ${tierConfigs.length} Tier${tierConfigs.length === 1 ? '' : 's'} (${tierConfigs.reduce((a, c) => a + c.variant_count, 0)} Sets)`
+                      : 'Select & Review Questions'}
+                  </span>
                   <span>→</span>
                 </>
               )}

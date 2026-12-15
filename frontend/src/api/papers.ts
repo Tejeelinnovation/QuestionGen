@@ -74,9 +74,22 @@ export interface AsyncPdfInspectionJob {
   result?: PdfInspectionResult;
 }
 
+export interface TierGenerationConfig {
+  tier: number;
+  variant_count: number;
+}
+
+export interface TierGenerationSummaryItem {
+  tier: number;
+  label: string;
+  variant_count: number;
+  version_ids: number[];
+}
+
 export interface AsyncGenerationJob {
   job_id: string;
   paper_id: number;
+  mode?: 'single' | 'tiered';
   status: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED';
   total_pages: number;
   total_chunks: number;
@@ -85,6 +98,7 @@ export interface AsyncGenerationJob {
   current_page_range: string;
   eta_seconds: number;
   questions_drafted: number;
+  tier_summary?: TierGenerationSummaryItem[];
   error_message?: string;
   questions?: QuestionPreview[];
   count?: number;
@@ -238,6 +252,41 @@ export const papersApi = {
     const response = await apiClient.post<PaperVersion>(
       `/api/papers/${paperId}/versions/${versionId}/finalize/`
     );
+    return response.data;
+  },
+
+  startTieredGeneration: async (
+    paperId: number,
+    payload: {
+      tier_configs: TierGenerationConfig[];
+      auto_finalize?: boolean;
+      constraints: SelectQuestionsConstraints;
+    }
+  ): Promise<AsyncGenerationJob> => {
+    const response = await apiClient.post<AsyncGenerationJob>(
+      `/api/papers/${paperId}/generate-tiered-async/`,
+      {
+        tier_configs: payload.tier_configs,
+        auto_finalize: payload.auto_finalize ?? true,
+        constraints: buildSelectQuestionsPayload(payload.constraints),
+      }
+    );
+    return response.data;
+  },
+
+  finalizeAllVersions: async (
+    paperId: number,
+    proficiencyTier?: number | null
+  ): Promise<{ paper_id: number; finalized_count: number; paper: Paper }> => {
+    const body =
+      proficiencyTier !== undefined && proficiencyTier !== null
+        ? { proficiency_tier: proficiencyTier }
+        : {};
+    const response = await apiClient.post<{
+      paper_id: number;
+      finalized_count: number;
+      paper: Paper;
+    }>(`/api/papers/${paperId}/finalize-all/`, body);
     return response.data;
   },
 

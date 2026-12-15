@@ -8,8 +8,8 @@ import { useBreakpoint } from '../../hooks/useBreakpoint';
 import { PaperDetailPageTablet } from '../tablet/papers/PaperDetailPageTablet';
 import { PaperDetailPageMobile } from '../mobile/papers/PaperDetailPageMobile';
 import { SkeletonPaperDetail } from '../../components/ui/skeleton';
-import { getStaggerDelay, MOTION } from '../../lib/motion';
 import { EditPaperTitleSubjectModal } from './components/EditPaperTitleSubjectModal';
+import { TieredVersionsBrowser } from './components/TieredVersionsBrowser';
 import { Edit3 } from 'lucide-react';
 
 const PaperDetailPageDesktop: React.FC = () => {
@@ -156,103 +156,14 @@ const PaperDetailPageDesktop: React.FC = () => {
           </div>
         </div>
 
-        {/* Right Column: Stacked Version Cards (Ref: 09_blog_cards.jpg - 8 cols) */}
-        <div className="lg:col-span-8 space-y-4 min-w-0">
-          <div className="flex items-center justify-between border-b border-border/80 pb-3">
-            <div>
-              <h2 className="font-heading font-bold text-xl text-ink">
-                Generated Version Blueprints
-              </h2>
-              <p className="text-xs text-ink/60">
-                Distinct question sets, difficulty calibrations & examination shifts
-              </p>
-            </div>
-            <span className="pill pill-forest text-xs">
-              {versions.length} {versions.length === 1 ? 'Version' : 'Versions'}
-            </span>
-          </div>
-
-          <div className="space-y-3">
-            {versions.map((v, idx) => {
-              const isFinal = v.status === 'FINALIZED';
-
-              return (
-                <div
-                  key={v.id}
-                  style={getStaggerDelay(idx)}
-                  className={`animate-card-enter bg-surface border border-border rounded-card p-5 shadow-card hover:border-forest flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${MOTION.hoverLift.className} ${MOTION.touch.card.className}`}
-                >
-                  <div className="space-y-2 min-w-0">
-                    <div className="flex items-center gap-2.5">
-                      <span className="font-heading font-bold text-lg text-ink">
-                        Version {v.version_label}
-                      </span>
-                      <span
-                        className={`pill text-[10px] ${
-                          isFinal ? 'pill-forest' : 'pill-ember'
-                        }`}
-                      >
-                        {v.status}
-                      </span>
-                      <span className="font-mono text-[11px] text-ink/40">
-                        #{v.id}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-4 text-xs text-ink/70 font-mono">
-                      <div>
-                        Total Marks: <span className="font-bold text-forest">{v.total_marks}</span>
-                      </div>
-                      <div>•</div>
-                      <div>
-                        Questions: <span className="font-bold text-ink">{v.question_count}</span>
-                      </div>
-                      <div>•</div>
-                      <div className="text-ink/50">
-                        {new Date(v.created_at).toLocaleDateString()}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 self-end sm:self-auto">
-                    {isFinal && (
-                      <Link
-                        to={`/papers/${paperId}/versions/${v.id}/deliver`}
-                        className="px-3.5 py-1.5 rounded-pill bg-ember text-white font-heading font-semibold text-xs hover:bg-ember/90 transition-colors"
-                      >
-                        Deliver →
-                      </Link>
-                    )}
-
-                    <Link
-                      to={`/papers/${paperId}/versions/${v.id}`}
-                      className="px-3.5 py-1.5 rounded-pill bg-surface-muted border border-border text-ink font-heading font-semibold text-xs hover:bg-forest hover:text-white hover:border-forest transition-colors"
-                    >
-                      Open Version →
-                    </Link>
-                  </div>
-                </div>
-              );
-            })}
-
-            {versions.length === 0 && (
-              <div className="bg-surface border-2 border-dashed border-border rounded-card p-10 text-center space-y-3">
-                <span className="pill pill-forest text-xs">Awaiting First Version</span>
-                <h3 className="font-heading font-bold text-lg text-ink">
-                  No versions created yet for this paper
-                </h3>
-                <p className="text-xs text-ink/70 max-w-sm mx-auto">
-                  Filter questions from the chapter question bank and freeze your first exam version.
-                </p>
-                <Link
-                  to={`/papers/${paperId}/configure`}
-                  className="inline-block mt-2 px-5 py-2 text-xs font-heading font-semibold rounded-pill bg-forest text-white hover:bg-forest/90"
-                >
-                  Configure Questions Now →
-                </Link>
-              </div>
-            )}
-          </div>
+        {/* Right Column: Stacked Version Cards with Tier & Variant Filtering (8 cols) */}
+        <div className="lg:col-span-8 min-w-0">
+          <TieredVersionsBrowser
+            paperId={paperId}
+            versions={versions}
+            canCreatePaper={canCreatePaper}
+            onPaperUpdated={(updated) => setPaper(updated)}
+          />
         </div>
 
       </div>

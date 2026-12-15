@@ -1,0 +1,297 @@
+import React from 'react';
+import { Check, Layers, Shuffle, Sparkles } from 'lucide-react';
+import type { TierGenerationConfig } from '../../../api/papers';
+import { useBreakpoint } from '../../../hooks/useBreakpoint';
+import { PROFICIENCY_TIERS } from '../../../constants/proficiencyTiers';
+import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
+
+interface TieredPaperConfigSectionProps {
+  isTieredMode: boolean;
+  onToggleTieredMode: (enabled: boolean) => void;
+  tierConfigs: TierGenerationConfig[];
+  onChangeTierConfigs: (configs: TierGenerationConfig[]) => void;
+  autoFinalize: boolean;
+  onChangeAutoFinalize: (val: boolean) => void;
+  disabled?: boolean;
+  isPdfSource?: boolean;
+}
+
+const PRESET_QUICK_SETS = [1, 3, 5, 10];
+
+export const TieredPaperConfigSection: React.FC<TieredPaperConfigSectionProps> = ({
+  isTieredMode,
+  onToggleTieredMode,
+  tierConfigs,
+  onChangeTierConfigs,
+  autoFinalize,
+  onChangeAutoFinalize,
+  disabled = false,
+  isPdfSource = false,
+}) => {
+  const breakpoint = useBreakpoint();
+  const selectedMap = new Map<number, number>(tierConfigs.map((c) => [c.tier, c.variant_count]));
+  const totalSets = tierConfigs.reduce((acc, c) => acc + c.variant_count, 0);
+
+  const toggleTier = (tierNum: number) => {
+    if (disabled) return;
+    if (selectedMap.has(tierNum)) {
+      const next = tierConfigs.filter((c) => c.tier !== tierNum);
+      onChangeTierConfigs(next);
+    } else {
+      const next = [...tierConfigs, { tier: tierNum, variant_count: 1 }].sort(
+        (a, b) => a.tier - b.tier
+      );
+      onChangeTierConfigs(next);
+    }
+  };
+
+  const updateVariantCount = (tierNum: number, count: number) => {
+    const safeCount = Math.max(1, Math.min(200, Math.round(count || 1)));
+    onChangeTierConfigs(
+      tierConfigs.map((c) => (c.tier === tierNum ? { ...c, variant_count: safeCount } : c))
+    );
+  };
+
+  const applyPreset = (tiersList: number[]) => {
+    if (disabled) return;
+    const next = tiersList
+      .sort((a, b) => a - b)
+      .map((t) => ({
+        tier: t,
+        variant_count: selectedMap.get(t) || 3,
+      }));
+    onChangeTierConfigs(next);
+  };
+
+  return (
+    <div
+      className={`bg-surface border border-border rounded-card shadow-card space-y-4 ${
+        breakpoint === 'mobile' ? 'p-4' : 'p-6'
+      }`}
+    >
+      {/* Header & Mode Switch */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border/80 pb-3.5">
+        <div className="space-y-0.5">
+          <div className="flex items-center gap-2">
+            <Layers className="w-4 h-4 text-forest shrink-0" />
+            <h2 className="font-heading font-bold text-sm sm:text-base text-ink">
+              Differentiated Tiers &amp; Paraphrased Sets
+            </h2>
+          </div>
+          <p className="text-[11px] sm:text-xs text-ink/60">
+            Create tailored difficulty papers (1–10) with customizable paraphrased sets per tier.
+          </p>
+        </div>
+
+        <div className="inline-flex rounded-pill bg-bg p-1 border border-border self-start sm:self-auto shrink-0">
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onToggleTieredMode(false)}
+            className={`px-3 py-1.5 rounded-pill text-xs font-heading font-semibold transition-all cursor-pointer ${
+              !isTieredMode
+                ? 'bg-forest text-white shadow-2xs'
+                : 'text-ink/70 hover:text-ink'
+            }`}
+          >
+            Single Paper
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onToggleTieredMode(true)}
+            className={`px-3 py-1.5 rounded-pill text-xs font-heading font-semibold transition-all inline-flex items-center gap-1 cursor-pointer ${
+              isTieredMode
+                ? 'bg-forest text-white shadow-2xs'
+                : 'text-ink/70 hover:text-ink'
+            }`}
+          >
+            <Shuffle className="w-3 h-3" />
+            <span>Multi-Tier Sets</span>
+          </button>
+        </div>
+      </div>
+
+      {!isTieredMode ? (
+        <div className="text-[11px] text-ink/60 flex items-center gap-2 bg-bg/70 border border-border/60 rounded-card px-3 py-2">
+          <Sparkles className="w-3.5 h-3.5 text-forest shrink-0" />
+          <span>
+            Standard mode generates one question paper for manual review. Switch to{' '}
+            <strong className="text-ink">Multi-Tier Sets</strong> to target student proficiency tiers
+            with paraphrased anti-copy sets.
+          </span>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {/* Preset Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-mono uppercase text-ink/60">
+              Select Target Tiers (Exact difficulty order preserved)
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => applyPreset([2, 5, 6, 10])}
+                className="px-2.5 py-1 rounded-pill border border-border bg-bg text-[11px] font-heading font-semibold text-ink/80 hover:border-forest hover:text-forest cursor-pointer"
+              >
+                Sample 4 (2, 5, 6, 10)
+              </button>
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => applyPreset([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])}
+                className="px-2.5 py-1 rounded-pill border border-border bg-bg text-[11px] font-heading font-semibold text-ink/80 hover:border-forest hover:text-forest cursor-pointer"
+              >
+                All 10 Tiers
+              </button>
+              {tierConfigs.length > 0 && (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => onChangeTierConfigs([])}
+                  className="px-2.5 py-1 rounded-pill border border-border bg-bg text-[11px] font-heading font-semibold text-ember hover:bg-ember/10 cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* 10 Clickable Tier Pills */}
+          <div
+            className={`grid gap-2 ${
+              breakpoint === 'mobile'
+                ? 'grid-cols-2'
+                : breakpoint === 'tablet'
+                ? 'grid-cols-5'
+                : 'grid-cols-5'
+            }`}
+          >
+            {PROFICIENCY_TIERS.map((t) => {
+              const isSelected = selectedMap.has(t.tier);
+              return (
+                <button
+                  key={t.tier}
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => toggleTier(t.tier)}
+                  className={`px-3 py-2 rounded-card border text-left transition-all flex items-center justify-between gap-1.5 cursor-pointer min-h-[42px] ${
+                    isSelected
+                      ? 'bg-forest text-white border-forest shadow-xs'
+                      : 'bg-bg border-border text-ink hover:border-forest/50'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div
+                      className={`font-mono text-[10px] ${
+                        isSelected ? 'text-lime' : 'text-ink/50'
+                      }`}
+                    >
+                      #{t.tier}
+                    </div>
+                    <div className="font-heading font-semibold text-xs truncate">
+                      {t.label}
+                    </div>
+                  </div>
+                  {isSelected && <Check className="w-3.5 h-3.5 text-lime shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Selected Tiers Variant Customization */}
+          {tierConfigs.length === 0 ? (
+            <div className="p-4 rounded-card border border-dashed border-ember/40 bg-ember/5 text-center text-xs text-ember font-medium">
+              Select at least 1 proficiency tier above to configure paraphrased set counts.
+            </div>
+          ) : (
+            <div className="space-y-2.5 pt-1">
+              <div className="flex items-center justify-between text-[11px] font-mono text-ink/60">
+                <span>PARAPHRASED SETS PER TIER</span>
+                <span className="font-bold text-forest">
+                  {tierConfigs.length} tier{tierConfigs.length === 1 ? '' : 's'} • {totalSets} total set
+                  {totalSets === 1 ? '' : 's'}
+                </span>
+              </div>
+
+              <div className="divide-y divide-border/70 border border-border rounded-card bg-bg/40">
+                {tierConfigs.map((cfg) => (
+                  <div
+                    key={cfg.tier}
+                    className={`p-3 flex ${
+                      breakpoint === 'mobile'
+                        ? 'flex-col gap-2.5'
+                        : 'flex-row items-center justify-between gap-3'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <ProficiencyBadge tier={cfg.tier} showOrder />
+                      <span className="text-[11px] text-ink/65 truncate">
+                        {cfg.variant_count === 1
+                          ? '1 Master set'
+                          : `1 Master + ${cfg.variant_count - 1} paraphrased/inverted set${
+                              cfg.variant_count - 1 === 1 ? '' : 's'
+                            }`}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                      {PRESET_QUICK_SETS.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => updateVariantCount(cfg.tier, preset)}
+                          className={`px-2 py-1 rounded-pill text-[11px] font-mono border cursor-pointer transition-colors ${
+                            cfg.variant_count === preset
+                              ? 'bg-forest text-white border-forest font-bold'
+                              : 'bg-surface border-border text-ink/70 hover:border-forest'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                      <input
+                        type="number"
+                        min={1}
+                        max={200}
+                        disabled={disabled}
+                        value={cfg.variant_count}
+                        onChange={(e) => updateVariantCount(cfg.tier, Number(e.target.value))}
+                        aria-label={`Paraphrased sets count for tier ${cfg.tier}`}
+                        className="w-16 px-2 py-1 rounded-card border border-border bg-surface text-xs font-mono font-bold text-ink text-center focus:border-forest focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Auto-Finalize Toggle & Info Note */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+            <label className="inline-flex items-center gap-2 text-xs text-ink cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={autoFinalize}
+                disabled={disabled}
+                onChange={(e) => onChangeAutoFinalize(e.target.checked)}
+                className="h-4 w-4 rounded border-border accent-forest cursor-pointer"
+              />
+              <span className="font-heading font-semibold">
+                Approve &amp; finalize all generated sets immediately
+              </span>
+            </label>
+
+            <span className="text-[10px] font-mono text-ink/55">
+              {isPdfSource
+                ? 'Saved PDF text reused (0 PDF re-scans)'
+                : 'Draws calibrated sets from Curriculum Bank + Paraphraser'}
+            </span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

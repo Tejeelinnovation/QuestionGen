@@ -3,22 +3,30 @@ import {
   papersApi,
   type AsyncGenerationJob,
   type SelectQuestionsConstraints,
+  type TierGenerationConfig,
 } from '../api/papers';
 import type { QuestionPreview } from '../types';
 
 interface UseAsyncPaperGenerationOptions {
   paperId: number;
   onCompleted: (questions: QuestionPreview[], constraints: SelectQuestionsConstraints) => void;
+  onTieredCompleted?: (job: AsyncGenerationJob) => void;
   onError: (message: string) => void;
 }
 
 export function useAsyncPaperGeneration({
   paperId,
   onCompleted,
+  onTieredCompleted,
   onError,
 }: UseAsyncPaperGenerationOptions) {
   const [activeJob, setActiveJob] = useState<AsyncGenerationJob | null>(null);
   const lastConstraintsRef = useRef<SelectQuestionsConstraints | null>(null);
+  const lastTieredRef = useRef<{
+    tier_configs: TierGenerationConfig[];
+    auto_finalize: boolean;
+    constraints: SelectQuestionsConstraints;
+  } | null>(null);
   const pollTimerRef = useRef<number | null>(null);
   const mountedRef = useRef<boolean>(true);
 
@@ -46,6 +54,10 @@ export function useAsyncPaperGeneration({
 
         if (job.status === 'COMPLETED') {
           stopPolling();
+          if (job.mode === 'tiered') {
+            onTieredCompleted?.(job);
+            return;
+          }
           const questions = job.questions || [];
           if (questions.length === 0) {
             setActiveJob({
@@ -64,7 +76,6 @@ export function useAsyncPaperGeneration({
         }
       } catch (err: any) {
         if (!mountedRef.current) return;
-        // Keep polling across transient hiccups unless 404/403
         const status = err?.response?.status;
         if (status === 404 || status === 403 || status === 401) {
           stopPolling();
@@ -74,12 +85,13 @@ export function useAsyncPaperGeneration({
         }
       }
     },
-    [paperId, onCompleted, onError, stopPolling]
+    [paperId, onCompleted, onTieredCompleted, onError, stopPolling]
   );
 
   const startGeneration = useCallback(
     async (constraints: SelectQuestionsConstraints) => {
       stopPolling();
+      lastTieredRef.current = null;
       lastConstraintsRef.current = constraints;
       const job = await papersApi.startAsyncGeneration(paperId, constraints);
       if (!mountedRef.current) return;
@@ -97,15 +109,47 @@ export function useAsyncPaperGeneration({
     [paperId, pollStatus, stopPolling, onCompleted]
   );
 
+  const startTieredGeneration = useCallback(
+    async (payload: {
+      tier_configs: TierGenerationConfig[];
+      auto_finalize?: boolean;
+      constraints: SelectQuestionsConstraints;
+    }) => {
+      stopPolling();
+      lastConstraintsRef.current = null;
+      lastTieredRef.current = {
+        tier_configs: payload.tier_configs,
+        auto_finalize: payload.auto_finalize ?? true,
+        constraints: payload.constraints,
+      };
+      const job = await papersApi.startTieredGeneration(paperId, payload);
+      if (!mountedRef.current) return;
+      setActiveJob(job);
+
+      if (job.status === 'COMPLETED') {
+        onTieredCompleted?.(job);
+        return;
+      }
+
+      pollTimerRef.current = window.setInterval(() => {
+        void pollStatus(job.job_id);
+      }, 4500);
+    },
+    [paperId, pollStatus, stopPolling, onTieredCompleted]
+  );
+
   const retryGeneration = useCallback(async () => {
-    if (!lastConstraintsRef.current) return;
     try {
-      await startGeneration(lastConstraintsRef.current);
+      if (lastTieredRef.current) {
+        await startTieredGeneration(lastTieredRef.current);
+      } else if (lastConstraintsRef.current) {
+        await startGeneration(lastConstraintsRef.current);
+      }
     } catch (err: any) {
       const msg = err?.response?.data?.detail || 'Could not restart generation.';
       onError(msg);
     }
-  }, [startGeneration, onError]);
+  }, [startGeneration, startTieredGeneration, onError]);
 
   const dismissJob = useCallback(() => {
     stopPolling();
@@ -118,6 +162,7 @@ export function useAsyncPaperGeneration({
       activeJob && (activeJob.status === 'QUEUED' || activeJob.status === 'RUNNING')
     ),
     startGeneration,
+    startTieredGeneration,
     retryGeneration,
     dismissJob,
   };

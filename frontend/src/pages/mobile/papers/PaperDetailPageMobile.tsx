@@ -3,10 +3,10 @@ import { useParams, Link } from 'react-router-dom';
 import { papersApi } from '../../../api/papers';
 import { useAuth } from '../../../auth/AuthContext';
 import type { Paper } from '../../../types';
-import { getStaggerDelay, MOTION } from '../../../lib/motion';
 import { PaperWorkflowNavMobile } from './components/PaperWorkflowNavMobile';
-import { FilePlus, ChevronRight, Edit3 } from 'lucide-react';
+import { FilePlus, Edit3 } from 'lucide-react';
 import { EditPaperTitleSubjectModal } from '../../papers/components/EditPaperTitleSubjectModal';
+import { TieredVersionsBrowser } from '../../papers/components/TieredVersionsBrowser';
 import { SkeletonPaperDetail } from '../../../components/ui/skeleton';
 
 export const PaperDetailPageMobile: React.FC = () => {
@@ -120,56 +120,12 @@ export const PaperDetailPageMobile: React.FC = () => {
       )}
 
       {/* Versions List Feed */}
-      <div className="space-y-2.5 pt-1">
-        <div className="flex items-center justify-between text-xs text-ink/60 px-1 font-mono">
-          <span>GENERATED VERSIONS ({paper.versions?.length || 0})</span>
-        </div>
-
-        {(!paper.versions || paper.versions.length === 0) ? (
-          <div className="p-6 text-center text-xs text-ink/60 bg-surface border border-border rounded-card space-y-2">
-            <p>No versions generated for this paper yet.</p>
-            <Link
-              to={`/papers/${paperId}/configure`}
-              className="text-xs font-heading font-semibold text-forest hover:underline"
-            >
-              Generate Version 1 →
-            </Link>
-          </div>
-        ) : (
-          paper.versions.map((v, idx) => {
-            const isFinal = v.status === 'FINALIZED';
-            return (
-              <Link
-                key={v.id}
-                to={`/papers/${paperId}/versions/${v.id}`}
-                style={getStaggerDelay(idx, true)}
-                className={`animate-card-enter block p-3.5 rounded-card bg-surface border border-border shadow-xs space-y-2 ${MOTION.touch.card.className}`}
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="font-heading font-bold text-sm text-ink">
-                      Version {v.version_label}
-                    </span>
-                    <span
-                      className={`pill text-[10px] py-0.5 px-2 ${
-                        isFinal ? 'pill-forest' : 'pill-muted'
-                      }`}
-                    >
-                      {isFinal ? 'Locked' : 'Draft'}
-                    </span>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-ink/40" />
-                </div>
-
-                <div className="flex items-center justify-between text-[11px] text-ink/60 font-mono pt-1 border-t border-border/40">
-                  <span>{v.question_count || 0} Questions</span>
-                  <span>{v.total_marks || 0} Marks</span>
-                </div>
-              </Link>
-            );
-          })
-        )}
-      </div>
+      <TieredVersionsBrowser
+        paperId={paperId}
+        versions={paper.versions || []}
+        canCreatePaper={hasCapability('CREATE_PAPER')}
+        onPaperUpdated={(updated) => setPaper(updated)}
+      />
       {paper && (
         <EditPaperTitleSubjectModal
           isOpen={isEditModalOpen}

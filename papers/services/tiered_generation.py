@@ -1,0 +1,509 @@
+"""
+Tiered Multi-Variant Paper Generation Service (Phase 3).
+
+Generates exact difficulty-calibrated question sets for any teacher-selected
+subset of proficiency tiers (e.g., Tiers [2, 5, 6, 10] kept strictly as
+2, 5, 6, 10) from BOTH:
+1. Already-scanned PDF text (`Paper.specifications['extracted_text']`) -> 0 PDF re-scans
+2. Curriculum Syllabus question banks (`Question` model)
+
+For each tier, generates 1 master set + N customizable paraphrased /
+selectively Q<->A-inverted PaperVersion records using `tier_variant_engine`
+with ~0 MB extra RAM and live PostgreSQL progress updates.
+"""
+
+from __future__ import annotations
+
+import copy
+import gc
+import logging
+import re
+import threading
+from typing import Any, Callable, Dict, List, Optional
+
+from django.db import close_old_connections, transaction
+from django.db.models import Q
+from django.utils import timezone
+
+from core.audit import log_action
+from generation.services.llm_generation import LLMQuestionGenerationService
+from generation.services.tier_variant_engine import (
+    ParaphraseAndInversionService,
+    VariantPaperBuilder,
+    build_tier_constraints,
+)
+from papers.models import (
+    GenerationJobStatus,
+    Paper,
+    PaperGenerationJob,
+    PaperVersion,
+    VersionStatus,
+    get_next_version_label,
+)
+from papers.services.async_generator import _GENERATION_SEMAPHORE, format_drafts_for_review
+from papers.services.job_utils import start_job_heartbeat
+from users.tiers import get_proficiency_label
+
+logger = logging.getLogger(__name__)
+
+
+def _clean_constraints_for_storage(constraints: Dict[str, Any]) -> Dict[str, Any]:
+    """Strip large `source_text` and normalize Decimals before saving to JSONField."""
+    clean = copy.deepcopy(constraints or {})
+    clean.pop("source_text", None)
+    if clean.get("marks_per_question") is not None:
+        clean["marks_per_question"] = float(clean["marks_per_question"])
+    return clean
+
+
+def _select_bank_questions_for_tier(
+    *,
+    paper: Paper,
+    tier_constraints: Dict[str, Any],
+    user: Any,
+) -> List[Dict[str, Any]]:
+    """
+    Select curriculum bank questions calibrated toward `tier_constraints`.
+    Falls back smoothly from exact (difficulty + learner_level) -> difficulty-only
+    -> full chapter pool so any selected tier succeeds if questions exist.
+    """
+    from content.filters import filter_questions
+    from content.models import Question
+    from papers.selection import select_questions_for_specification
+    from papers.serializers import QuestionPreviewSerializer
+
+    target_school = paper.school or getattr(user, "school", None)
+    target_school_id = target_school.id if target_school else None
+    scope_filter = Q(bank_source="GLOBAL")
+    if target_school_id:
+        scope_filter |= Q(school_id=target_school_id)
+
+    qs = (
+        Question.objects.select_related("topic", "topic__chapter", "topic__chapter__book")
+        .prefetch_related("variants", "topics")
+        .filter(scope_filter, is_active=True)
+    )
+    if target_school and getattr(target_school, "validation_workflow_enabled", False):
+        qs = qs.filter(validation_status="APPROVED")
+
+    chapter_ids = tier_constraints.get("chapter_ids")
+    if chapter_ids:
+        qs = qs.filter(topic__chapter_id__in=chapter_ids)
+    elif paper.chapter_id:
+        qs = qs.filter(topic__chapter=paper.chapter)
+
+    subjects_filter = tier_constraints.get("subjects") or paper.subjects
+    if subjects_filter:
+        qs = qs.filter(topic__chapter__book__subject__in=subjects_filter)
+
+    topic_ids = tier_constraints.get("topic_ids")
+    if topic_ids:
+        qs = qs.filter(topic_id__in=topic_ids)
+
+    base_spec = dict(tier_constraints)
+    if paper.specifications:
+        for k, v in paper.specifications.items():
+            if k not in ("extracted_text", "tiered_base_constraints") and (k not in base_spec or base_spec[k] is None):
+                base_spec[k] = v
+    if paper.total_question_count and not base_spec.get("total_question_count") and not base_spec.get("quantity"):
+        base_spec["total_question_count"] = paper.total_question_count
+
+    # Try progressive filter relaxation so strict tier difficulty/level works cleanly
+    # while partial banks still assemble a complete exam.
+    attempts: List[Dict[str, Any]] = []
+    strict_filter: Dict[str, Any] = {}
+    if tier_constraints.get("difficulty"):
+        strict_filter["difficulty"] = tier_constraints["difficulty"]
+    if tier_constraints.get("question_type"):
+        strict_filter["question_type"] = tier_constraints["question_type"]
+    if tier_constraints.get("learner_level"):
+        strict_filter["learner_level"] = tier_constraints["learner_level"]
+    if tier_constraints.get("marks_per_question") is not None:
+        strict_filter["marks"] = tier_constraints["marks_per_question"]
+
+    attempts.append(strict_filter)
+    if "learner_level" in strict_filter:
+        f2 = dict(strict_filter)
+        f2.pop("learner_level", None)
+        attempts.append(f2)
+    if "difficulty" in strict_filter:
+        f3 = {k: v for k, v in strict_filter.items() if k not in ("difficulty", "learner_level")}
+        attempts.append(f3)
+
+    last_err = "No matching questions found in the curriculum question bank."
+    for f_params in attempts:
+        filtered_qs = filter_questions(qs, f_params).order_by("topic_id", "difficulty", "id")
+        pool = list(filtered_qs)
+        selected, err_msg = select_questions_for_specification(pool, base_spec)
+        if not err_msg and selected:
+            return list(QuestionPreviewSerializer(selected, many=True).data)
+        if err_msg:
+            last_err = err_msg
+
+    raise ValueError(last_err)
+
+
+def generate_tier_versions_for_paper(
+    *,
+    paper: Paper,
+    tier: int,
+    variant_count: int,
+    base_constraints: Dict[str, Any],
+    user: Any,
+    auto_finalize: bool = False,
+    extracted_text: str = "",
+) -> Dict[str, Any]:
+    """
+    Generate 1 master + `variant_count` paraphrased/inverted PaperVersion records
+    for a single exact `tier` (1..10). Uses saved PDF text if present, else Syllabus QBM.
+    """
+    tier = max(1, min(10, int(tier)))
+    variant_count = max(1, min(200, int(variant_count)))
+    tier_constraints = build_tier_constraints(base_constraints, tier)
+
+    is_pdf_mode = bool(
+        (paper.specifications or {}).get("source_mode") == "pdf" or (extracted_text or "").strip()
+    )
+
+    if is_pdf_mode:
+        llm = LLMQuestionGenerationService()
+        mark_dist = tier_constraints.get("mark_distribution") or []
+        target_qty = (
+            tier_constraints.get("total_question_count")
+            or tier_constraints.get("quantity")
+            or paper.total_question_count
+            or 5
+        )
+        if mark_dist:
+            target_qty = sum(int(t.get("count", 0)) for t in mark_dist)
+
+        llm_constraints = {
+            "source_text": extracted_text,
+            "inspection_id": (paper.specifications or {}).get("inspection_id"),
+            "attached_figures": (paper.specifications or {}).get("attached_diagrams", []),
+            "difficulty": tier_constraints["difficulty"],
+            "question_type": tier_constraints.get("question_type") or "ANY",
+            "learner_level": tier_constraints["learner_level"],
+            "bloom_level": tier_constraints["bloom_level"],
+            "extra_instructions": tier_constraints.get("extra_instructions", ""),
+            "marks_per_question": tier_constraints.get("marks_per_question") or 2.0,
+            "quantity": int(target_qty),
+            "total_marks": tier_constraints.get("total_marks"),
+            "mark_distribution": mark_dist,
+            "difficulty_distribution": tier_constraints.get("difficulty_distribution") or {},
+        }
+        drafts = llm.generate_questions(
+            chapter=paper.chapter,
+            constraints=llm_constraints,
+            paced=True,
+            paced_delay_sec=4.2,
+        )
+        master_questions = format_drafts_for_review(drafts, paper)
+    else:
+        master_questions = _select_bank_questions_for_tier(
+            paper=paper,
+            tier_constraints=tier_constraints,
+            user=user,
+        )
+
+    if not master_questions:
+        raise ValueError(f"Could not assemble questions for {get_proficiency_label(tier)} (Tier {tier}).")
+
+    # Ensure clean JSON-serializable dicts matching PaperVersion.question_snapshot
+    sanitized_master: List[Dict[str, Any]] = []
+    for idx, q in enumerate(master_questions):
+        sanitized_master.append(
+            {
+                "question_id": q.get("question_id") or q.get("id") or (idx + 1),
+                "question_text": str(q.get("question_text") or "").strip(),
+                "question_type": q.get("question_type") or "SHORT_ANSWER",
+                "marks": float(q.get("marks") or 1.0),
+                "difficulty": q.get("difficulty") or tier_constraints["difficulty"],
+                "learner_level": q.get("learner_level") or tier_constraints["learner_level"],
+                "options": copy.deepcopy(q.get("options")),
+                "correct_answer": q.get("correct_answer") or "",
+                "explanation": q.get("explanation") or "",
+                "source_reference": q.get("source_reference") or "",
+                "diagram": copy.deepcopy(q.get("diagram")),
+                "topic_name": q.get("topic_name") or paper.title,
+                "chapter_title": q.get("chapter_title") or "",
+                "subject": q.get("subject") or "",
+            }
+        )
+
+    if variant_count > 1:
+        variants_per_q = min(4, max(2, variant_count - 1))
+        variants_map = ParaphraseAndInversionService.generate_question_variants_map(
+            sanitized_master,
+            variants_per_question=variants_per_q,
+            paced_delay_sec=4.2,
+        )
+        bundles = VariantPaperBuilder.build_paper_variants(
+            sanitized_master,
+            variant_count=variant_count,
+            variants_map=variants_map,
+            proficiency_tier=tier,
+        )
+    else:
+        bundles = [{"variant_index": 1, "proficiency_tier": tier, "questions": sanitized_master}]
+
+    target_status = VersionStatus.FINALIZED if auto_finalize else VersionStatus.DRAFT
+    stored_constraints = _clean_constraints_for_storage(tier_constraints)
+
+    created_versions: List[Dict[str, Any]] = []
+    with transaction.atomic():
+        master_ver: Optional[PaperVersion] = None
+        for b in bundles:
+            v_idx = int(b["variant_index"])
+            v_label = get_next_version_label(paper, proficiency_tier=tier, variant_index=v_idx)
+            ver = PaperVersion(
+                paper=paper,
+                version_label=v_label,
+                proficiency_tier=tier,
+                variant_index=v_idx,
+                master_version=None if v_idx == 1 else master_ver,
+                question_snapshot=b["questions"],
+                constraints_used=stored_constraints,
+                status=target_status,
+            )
+            ver.save()
+            if v_idx == 1:
+                master_ver = ver
+            created_versions.append(
+                {
+                    "id": ver.id,
+                    "version_label": ver.version_label,
+                    "proficiency_tier": tier,
+                    "proficiency_label": get_proficiency_label(tier),
+                    "variant_index": v_idx,
+                    "status": ver.status,
+                    "total_marks": ver.total_marks,
+                    "question_count": len(ver.question_snapshot),
+                }
+            )
+
+    if created_versions:
+        log_action(
+            user=user,
+            action="paper.tiered_versions_generated",
+            target=paper,
+            metadata={
+                "paper_id": paper.id,
+                "proficiency_tier": tier,
+                "variant_count": len(created_versions),
+                "auto_finalize": auto_finalize,
+            },
+        )
+
+    gc.collect()
+    return {
+        "tier": tier,
+        "label": get_proficiency_label(tier),
+        "variant_count": len(created_versions),
+        "versions": created_versions,
+        "master_questions": sanitized_master,
+    }
+
+
+class AsyncTieredGenerationRunner:
+    """
+    Executes multi-tier + multi-variant paper generation in a background worker thread
+    backed by `PaperGenerationJob` for live UI progress on Render 512 MB RAM.
+    """
+
+    @classmethod
+    def start_job(
+        cls,
+        *,
+        paper: Paper,
+        user: Any,
+        tier_configs: List[Dict[str, int]],
+        constraints_data: Dict[str, Any],
+        auto_finalize: bool = False,
+        spawn_thread: bool = True,
+    ) -> PaperGenerationJob:
+        from papers.services.async_generator import AsyncPaperGenerationRunner
+
+        _, total_pages = AsyncPaperGenerationRunner._resolve_extracted_text(paper)
+
+        # Deduplicate & sort requested tiers cleanly without renumbering them
+        cleaned_configs: List[Dict[str, int]] = []
+        seen_tiers = set()
+        for item in sorted(tier_configs, key=lambda x: int(x["tier"])):
+            t = max(1, min(10, int(item["tier"])))
+            if t in seen_tiers:
+                continue
+            seen_tiers.add(t)
+            cleaned_configs.append(
+                {"tier": t, "variant_count": max(1, min(200, int(item.get("variant_count", 1))))}
+            )
+
+        sanitized_base = _clean_constraints_for_storage(constraints_data)
+
+        # Persist base constraints on paper specifications so Phase 4 missing-tier catch-up
+        # can generate additional tiers (e.g. 3 & 4) in 1 click without re-entering rubric.
+        specs = dict(paper.specifications or {})
+        specs["tiered_base_constraints"] = sanitized_base
+        paper.specifications = specs
+        paper.save(update_fields=["specifications"])
+
+        total_tiers = max(1, len(cleaned_configs))
+        first_tier_label = get_proficiency_label(cleaned_configs[0]["tier"]) if cleaned_configs else "Tier"
+        est_eta = total_tiers * (14 if (specs.get("source_mode") == "pdf" or specs.get("extracted_text")) else 5)
+
+        job = PaperGenerationJob.objects.create(
+            paper=paper,
+            created_by=user if getattr(user, "is_authenticated", False) else None,
+            status=GenerationJobStatus.QUEUED,
+            constraints={
+                "mode": "tiered",
+                "tier_configs": cleaned_configs,
+                "auto_finalize": bool(auto_finalize),
+                "base_constraints": sanitized_base,
+                "created_versions_summary": [],
+            },
+            total_pages=total_pages,
+            total_chunks=total_tiers,
+            completed_chunks=0,
+            current_stage=f"Queued {total_tiers} tier(s), starting with {first_tier_label}...",
+            current_page_range=f"{total_tiers} Tier(s)",
+            eta_seconds=est_eta,
+        )
+
+        if spawn_thread:
+            worker = threading.Thread(
+                target=cls.execute_job,
+                args=(str(job.id),),
+                daemon=True,
+                name=f"AsyncTierGen-{str(job.id)[:8]}",
+            )
+            worker.start()
+
+        return job
+
+    @classmethod
+    def execute_job(cls, job_id: str) -> None:
+        from papers.services.async_generator import AsyncPaperGenerationRunner
+
+        close_old_connections()
+        acquired = False
+        heartbeat_stop: Optional[threading.Event] = None
+        try:
+            _GENERATION_SEMAPHORE.acquire()
+            acquired = True
+
+            job = (
+                PaperGenerationJob.objects.select_related("paper", "paper__chapter", "created_by")
+                .filter(pk=job_id)
+                .first()
+            )
+            if not job:
+                return
+
+            paper = job.paper
+            cfg = dict(job.constraints or {})
+            tier_configs = cfg.get("tier_configs") or []
+            auto_finalize = bool(cfg.get("auto_finalize", False))
+            base_constraints = dict(cfg.get("base_constraints") or {})
+
+            extracted_text, total_pages = AsyncPaperGenerationRunner._resolve_extracted_text(paper)
+            job.status = GenerationJobStatus.RUNNING
+            job.started_at = timezone.now()
+            job.total_pages = total_pages or job.total_pages
+            job.total_chunks = max(1, len(tier_configs))
+            job.current_stage = "Calibrating selected proficiency tiers..."
+            job.save(
+                update_fields=["status", "started_at", "total_pages", "total_chunks", "current_stage", "updated_at"]
+            )
+            heartbeat_stop = start_job_heartbeat(
+                PaperGenerationJob,
+                job_id,
+                interval_sec=45.0,
+                thread_prefix="TierGenHB",
+            )
+
+            summary_list: List[Dict[str, Any]] = []
+            first_master_questions: List[Dict[str, Any]] = []
+            total_sets_created = 0
+
+            for idx, tc in enumerate(tier_configs):
+                t_num = int(tc["tier"])
+                v_cnt = int(tc.get("variant_count", 1))
+                t_label = get_proficiency_label(t_num)
+
+                PaperGenerationJob.objects.filter(pk=job.pk).update(
+                    completed_chunks=idx,
+                    current_page_range=f"{t_label} (#{t_num}) • {v_cnt} set{'s' if v_cnt > 1 else ''}",
+                    current_stage=(
+                        f"Generating {t_label} (Tier {t_num}/10) with {v_cnt} paraphrased set"
+                        f"{'s' if v_cnt > 1 else ''}..."
+                    ),
+                    updated_at=timezone.now(),
+                )
+
+                tier_res = generate_tier_versions_for_paper(
+                    paper=paper,
+                    tier=t_num,
+                    variant_count=v_cnt,
+                    base_constraints=base_constraints,
+                    user=job.created_by or paper.created_by,
+                    auto_finalize=auto_finalize,
+                    extracted_text=extracted_text,
+                )
+                total_sets_created += tier_res["variant_count"]
+                if not first_master_questions:
+                    first_master_questions = tier_res.get("master_questions") or []
+
+                summary_list.append(
+                    {
+                        "tier": tier_res["tier"],
+                        "label": tier_res["label"],
+                        "variant_count": tier_res["variant_count"],
+                        "version_ids": [v["id"] for v in tier_res["versions"]],
+                    }
+                )
+
+                rem_tiers = max(0, len(tier_configs) - (idx + 1))
+                PaperGenerationJob.objects.filter(pk=job.pk).update(
+                    completed_chunks=idx + 1,
+                    questions_drafted=total_sets_created,
+                    eta_seconds=rem_tiers * 10,
+                    current_stage=f"Completed {t_label}: created {tier_res['variant_count']} set(s).",
+                    updated_at=timezone.now(),
+                )
+
+            job.refresh_from_db()
+            final_cfg = dict(job.constraints or {})
+            final_cfg["created_versions_summary"] = summary_list
+            job.constraints = final_cfg
+            job.status = GenerationJobStatus.COMPLETED
+            job.completed_chunks = max(1, len(tier_configs))
+            job.questions_drafted = total_sets_created
+            job.result_questions = first_master_questions
+            job.current_stage = (
+                f"Completed {len(summary_list)} tier(s) & {total_sets_created} paraphrased set(s)."
+            )
+            job.current_page_range = f"{len(summary_list)} Tier(s)"
+            job.eta_seconds = 0
+            job.completed_at = timezone.now()
+            job.save()
+        except Exception as exc:
+            logger.error("Async tiered generation job %s failed: %s", job_id, exc, exc_info=True)
+            try:
+                PaperGenerationJob.objects.filter(pk=job_id).update(
+                    status=GenerationJobStatus.FAILED,
+                    error_message=str(exc)[:500],
+                    current_stage="Tiered generation failed.",
+                    eta_seconds=0,
+                    completed_at=timezone.now(),
+                    updated_at=timezone.now(),
+                )
+            except Exception:
+                pass
+        finally:
+            if heartbeat_stop is not None:
+                heartbeat_stop.set()
+            if acquired:
+                _GENERATION_SEMAPHORE.release()
+            gc.collect()
+            close_old_connections()

@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { contentApi } from '../../../api/content';
-import { papersApi, type SelectQuestionsConstraints } from '../../../api/papers';
+import { papersApi, type AsyncGenerationJob, type SelectQuestionsConstraints, type TierGenerationConfig } from '../../../api/papers';
 import type { Paper, Topic, QuestionPreview } from '../../../types';
 import { PaperWorkflowNavTablet } from './components/PaperWorkflowNavTablet';
 import { useToast } from '../../../context/ToastContext';
 import { useAsyncPaperGeneration } from '../../../hooks/useAsyncPaperGeneration';
 import { PacedGenerationProgress } from '../../papers/components/PacedGenerationProgress';
+import { TieredPaperConfigSection } from '../../papers/components/TieredPaperConfigSection';
 import { extractApiErrorMessage } from '../../../utils/errorUtils';
 import { SkeletonPaperDetail } from '../../../components/ui/skeleton';
 import {
@@ -67,6 +68,14 @@ export const PaperConfigurePageTablet: React.FC = () => {
   const [durationMinutes, setDurationMinutes] = useState<number>(60);
   const [quantity, setQuantity] = useState<string>('');
 
+  // Phase 3: Multi-tier + Paraphrased Sets state
+  const [isTieredMode, setIsTieredMode] = useState<boolean>(false);
+  const [tierConfigs, setTierConfigs] = useState<TierGenerationConfig[]>([
+    { tier: 2, variant_count: 3 },
+    { tier: 5, variant_count: 3 },
+  ]);
+  const [autoFinalizeTiered, setAutoFinalizeTiered] = useState<boolean>(true);
+
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -83,6 +92,18 @@ export const PaperConfigurePageTablet: React.FC = () => {
     [paperId, navigate, toast]
   );
 
+  const handleTieredCompleted = useCallback(
+    (job: AsyncGenerationJob) => {
+      const tiersDone = job.tier_summary?.length || 0;
+      const setsDone = job.questions_drafted || 0;
+      toast.success(
+        `Generated ${tiersDone} tier${tiersDone === 1 ? '' : 's'} with ${setsDone} paraphrased set${setsDone === 1 ? '' : 's'}.`
+      );
+      navigate(`/papers/${paperId}`);
+    },
+    [paperId, navigate, toast]
+  );
+
   const handleAsyncError = useCallback(
     (msg: string) => {
       toast.error(msg);
@@ -94,11 +115,13 @@ export const PaperConfigurePageTablet: React.FC = () => {
     activeJob,
     isRunningAsync,
     startGeneration,
+    startTieredGeneration,
     retryGeneration,
     dismissJob,
   } = useAsyncPaperGeneration({
     paperId,
     onCompleted: handleAsyncCompleted,
+    onTieredCompleted: handleTieredCompleted,
     onError: handleAsyncError,
   });
 
@@ -241,6 +264,21 @@ export const PaperConfigurePageTablet: React.FC = () => {
             }))
           : undefined,
       };
+
+      if (isTieredMode && tierConfigs.length === 0) {
+        toast.warning('Select at least 1 proficiency tier for Multi-Tier Set generation.');
+        setIsSubmitting(false);
+        return;
+      }
+
+      if (isTieredMode) {
+        await startTieredGeneration({
+          tier_configs: tierConfigs,
+          auto_finalize: autoFinalizeTiered,
+          constraints,
+        });
+        return;
+      }
 
       if (paper?.specifications?.source_mode === 'pdf') {
         await startGeneration(constraints);
@@ -828,6 +866,17 @@ export const PaperConfigurePageTablet: React.FC = () => {
           </div>
         </div>
 
+        <TieredPaperConfigSection
+          isTieredMode={isTieredMode}
+          onToggleTieredMode={setIsTieredMode}
+          tierConfigs={tierConfigs}
+          onChangeTierConfigs={setTierConfigs}
+          autoFinalize={autoFinalizeTiered}
+          onChangeAutoFinalize={setAutoFinalizeTiered}
+          disabled={isSubmitting || isRunningAsync}
+          isPdfSource={paper?.specifications?.source_mode === 'pdf'}
+        />
+
         {activeJob ? (
           <PacedGenerationProgress
             job={activeJob}
@@ -863,7 +912,7 @@ export const PaperConfigurePageTablet: React.FC = () => {
               <>
                 <Loader2 className="w-4 h-4 animate-spin text-white" />
                 <span>
-                  {paper?.specifications?.source_mode === 'pdf'
+                  {isTieredMode || paper?.specifications?.source_mode === 'pdf'
                     ? 'Generating Questions...'
                     : 'Querying Question Bank...'}
                 </span>
@@ -872,7 +921,10 @@ export const PaperConfigurePageTablet: React.FC = () => {
               <>
                 <Sparkles className="w-4 h-4" />
                 <span>
-                  Generate & Review Questions ({useDistributionRubric ? rubricTotalQuestions : totalMarks} Qs) &rarr;
+                  {isTieredMode
+                    ? `Generate ${tierConfigs.length} Tier${tierConfigs.length === 1 ? '' : 's'} (${tierConfigs.reduce((a, c) => a + c.variant_count, 0)} Sets)`
+                    : `Generate & Review Questions (${useDistributionRubric ? rubricTotalQuestions : totalMarks} Qs)`}{' '}
+                  &rarr;
                 </span>
               </>
             )}

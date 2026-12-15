@@ -304,6 +304,10 @@ export interface QuestionSnapshotItem {
 export interface PaperVersionSummary {
   id: number;
   version_label: string;
+  proficiency_tier?: number | null;
+  proficiency_label?: string;
+  variant_index?: number;
+  master_version_id?: number | null;
   total_marks: number;
   question_count: number;
   status: 'DRAFT' | 'FINALIZED';
@@ -338,6 +342,10 @@ export interface PaperVersion {
   paper: number;
   paper_title?: string;
   version_label: string;
+  proficiency_tier?: number | null;
+  proficiency_label?: string;
+  variant_index?: number;
+  master_version?: number | null;
   total_marks: number;
   question_count?: number;
   question_snapshot: QuestionSnapshotItem[];

@@ -30,6 +30,7 @@ from django.db import models, transaction
 from django.db.models import Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -64,6 +65,7 @@ from .serializers import (
     CreateVersionSerializer,
     DeliveryCreateSerializer,
     DeliverySerializer,
+    FinalizeAllVersionsSerializer,
     PaperCreateSerializer,
     PaperDetailSerializer,
     PaperListSerializer,
@@ -72,6 +74,7 @@ from .serializers import (
     PaperVersionListSerializer,
     QuestionPreviewSerializer,
     SelectQuestionsRequestSerializer,
+    TieredGenerateRequestSerializer,
 )
 
 
@@ -1481,6 +1484,107 @@ class PaperGenerationJobStatusView(APIView):
 
         return Response(
             serialize_generation_job(job, include_questions=True),
+            status=status.HTTP_200_OK,
+        )
+
+
+class PaperTieredAsyncGenerateView(APIView):
+    """
+    POST /api/papers/{id}/generate-tiered-async/
+
+    Starts a multi-tier, multi-variant paper generation background job for either
+    already-scanned PDFs or Curriculum Syllabus papers. Returns 202 with `job_id`.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        paper = get_scoped_papers(request.user).filter(pk=pk).first()
+        if not paper:
+            return Response({"detail": "Paper not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not request.user.has_capability("CREATE_PAPER") and not request.user.has_capability(
+            "GENERATE_SELECT_QUESTIONS"
+        ):
+            return Response(
+                {"detail": "You do not have permission to generate tiered papers."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        serializer = TieredGenerateRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        v_data = serializer.validated_data
+
+        from papers.services.async_generator import serialize_generation_job
+        from papers.services.tiered_generation import AsyncTieredGenerationRunner
+
+        job = AsyncTieredGenerationRunner.start_job(
+            paper=paper,
+            user=request.user,
+            tier_configs=v_data["tier_configs"],
+            constraints_data=v_data.get("constraints") or {},
+            auto_finalize=v_data.get("auto_finalize", True),
+        )
+        return Response(serialize_generation_job(job), status=status.HTTP_202_ACCEPTED)
+
+
+class PaperFinalizeAllVersionsView(APIView):
+    """
+    POST /api/papers/{id}/finalize-all/
+
+    Approves and finalizes all DRAFT PaperVersions on a Paper (or for one tier)
+    in a single action so large multi-variant sets can be delivered right away.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        paper = get_scoped_papers(request.user).filter(pk=pk).first()
+        if not paper:
+            return Response({"detail": "Paper not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not request.user.has_capability("CREATE_PAPER"):
+            return Response(
+                {"detail": "You do not have the 'CREATE_PAPER' capability required to finalize versions."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        serializer = FinalizeAllVersionsSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        target_tier = serializer.validated_data.get("proficiency_tier")
+
+        qs = paper.versions.filter(status=VersionStatus.DRAFT)
+        if target_tier is not None:
+            qs = qs.filter(proficiency_tier=target_tier)
+
+        updated_ids = list(qs.values_list("id", flat=True))
+        if updated_ids:
+            with transaction.atomic():
+                PaperVersion.objects.filter(pk__in=updated_ids).update(
+                    status=VersionStatus.FINALIZED,
+                    updated_at=timezone.now(),
+                )
+                if paper.status != PaperStatus.FINALIZED:
+                    paper.status = PaperStatus.FINALIZED
+                    paper.save(update_fields=["status", "updated_at"])
+
+                log_action(
+                    user=request.user,
+                    action="paper.versions_finalized_bulk",
+                    target=paper,
+                    metadata={
+                        "paper_id": paper.id,
+                        "proficiency_tier": target_tier,
+                        "finalized_count": len(updated_ids),
+                    },
+                )
+
+        return Response(
+            {
+                "paper_id": paper.id,
+                "finalized_count": len(updated_ids),
+                "paper": PaperDetailSerializer(paper).data,
+            },
             status=status.HTTP_200_OK,
         )
 

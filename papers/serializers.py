@@ -243,6 +243,40 @@ class SelectQuestionsRequestSerializer(serializers.Serializer):
     )
 
 
+class TierConfigItemSerializer(serializers.Serializer):
+    tier = serializers.IntegerField(min_value=1, max_value=10)
+    variant_count = serializers.IntegerField(min_value=1, max_value=200, default=1)
+
+
+class TieredGenerateRequestSerializer(serializers.Serializer):
+    tier_configs = serializers.ListField(
+        child=TierConfigItemSerializer(),
+        min_length=1,
+        max_length=10,
+        help_text="Selected tiers (1..10) with customizable paraphrased version count per tier.",
+    )
+    auto_finalize = serializers.BooleanField(required=False, default=True)
+    constraints = SelectQuestionsRequestSerializer(required=False, default=dict)
+
+    def validate_tier_configs(self, value):
+        seen = set()
+        for item in value:
+            t = int(item["tier"])
+            if t in seen:
+                raise serializers.ValidationError(f"Duplicate proficiency tier {t} in request.")
+            seen.add(t)
+        return value
+
+
+class FinalizeAllVersionsSerializer(serializers.Serializer):
+    proficiency_tier = serializers.IntegerField(
+        min_value=1,
+        max_value=10,
+        required=False,
+        allow_null=True,
+    )
+
+
 
 class QuestionPreviewSerializer(serializers.ModelSerializer):
     """

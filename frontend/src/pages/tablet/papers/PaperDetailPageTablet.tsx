@@ -3,10 +3,10 @@ import { useParams, Link } from 'react-router-dom';
 import { papersApi } from '../../../api/papers';
 import { useAuth } from '../../../auth/AuthContext';
 import type { Paper } from '../../../types';
-import { getStaggerDelay, MOTION } from '../../../lib/motion';
 import { PaperWorkflowNavTablet } from './components/PaperWorkflowNavTablet';
 import { SkeletonPaperDetail } from '../../../components/ui/skeleton';
 import { EditPaperTitleSubjectModal } from '../../papers/components/EditPaperTitleSubjectModal';
+import { TieredVersionsBrowser } from '../../papers/components/TieredVersionsBrowser';
 import { Edit3 } from 'lucide-react';
 
 export const PaperDetailPageTablet: React.FC = () => {
@@ -141,80 +141,14 @@ export const PaperDetailPageTablet: React.FC = () => {
           )}
         </div>
 
-        {/* Column 2: Stacked Version Cards */}
-        <div className="space-y-4 min-w-0">
-          <div className="flex items-center justify-between border-b border-border pb-2">
-            <h2 className="font-heading font-bold text-lg text-ink">
-              Generated Versions
-            </h2>
-            <span className="pill pill-forest text-xs">
-              {versions.length} {versions.length === 1 ? 'Version' : 'Versions'}
-            </span>
-          </div>
-
-          <div className="space-y-3">
-            {versions.map((v, idx) => {
-              const isFinal = v.status === 'FINALIZED';
-              return (
-                <div
-                  key={v.id}
-                  style={getStaggerDelay(idx)}
-                  className={`animate-card-enter bg-surface border border-border rounded-card p-4 shadow-card flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${MOTION.touch.card.className}`}
-                >
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-heading font-bold text-base text-ink">
-                        Version {v.version_label}
-                      </span>
-                      <span
-                        className={`pill text-[10px] ${
-                          isFinal ? 'pill-forest' : 'pill-ember'
-                        }`}
-                      >
-                        {v.status}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-2 text-xs text-ink/60 font-mono">
-                      <span>{v.total_marks} Marks</span>
-                      <span>•</span>
-                      <span>{v.question_count} Qs</span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 self-end sm:self-auto">
-                    {isFinal && (
-                      <Link
-                        to={`/papers/${paperId}/versions/${v.id}/deliver`}
-                        className="px-4 py-2 rounded-pill bg-ember text-white font-heading font-semibold text-xs hover:bg-ember/90 min-h-[40px] flex items-center"
-                      >
-                        Deliver →
-                      </Link>
-                    )}
-
-                    <Link
-                      to={`/papers/${paperId}/versions/${v.id}`}
-                      className="px-4 py-2 rounded-pill bg-surface-muted border border-border text-ink font-heading font-semibold text-xs hover:bg-forest hover:text-white min-h-[40px] flex items-center"
-                    >
-                      Open →
-                    </Link>
-                  </div>
-                </div>
-              );
-            })}
-
-            {versions.length === 0 && (
-              <div className="bg-surface border-2 border-dashed border-border rounded-card p-8 text-center space-y-2 text-xs text-ink/60">
-                <p>No versions created yet for this paper blueprint.</p>
-                <Link
-                  to={`/papers/${paperId}/configure`}
-                  className="inline-block mt-2 font-heading font-semibold text-forest underline"
-                >
-                  Configure first version now →
-                </Link>
-              </div>
-            )}
-          </div>
+        {/* Column 2: Tiered & Paraphrased Versions Browser */}
+        <div className="min-w-0">
+          <TieredVersionsBrowser
+            paperId={paperId}
+            versions={versions}
+            canCreatePaper={canCreatePaper}
+            onPaperUpdated={(updated) => setPaper(updated)}
+          />
         </div>
 
       </div>

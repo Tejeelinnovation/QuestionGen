@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { contentApi } from '../../../api/content';
-import { papersApi, type SelectQuestionsConstraints } from '../../../api/papers';
+import { papersApi, type AsyncGenerationJob, type SelectQuestionsConstraints, type TierGenerationConfig } from '../../../api/papers';
 import type { Paper, Topic, QuestionPreview } from '../../../types';
 import { PaperWorkflowNavMobile } from './components/PaperWorkflowNavMobile';
 import { useToast } from '../../../context/ToastContext';
 import { useAsyncPaperGeneration } from '../../../hooks/useAsyncPaperGeneration';
 import { PacedGenerationProgress } from '../../papers/components/PacedGenerationProgress';
+import { TieredPaperConfigSection } from '../../papers/components/TieredPaperConfigSection';
 import { extractApiErrorMessage } from '../../../utils/errorUtils';
 import { SkeletonPaperDetail } from '../../../components/ui/skeleton';
 import {
@@ -69,6 +70,14 @@ export const PaperConfigurePageMobile: React.FC = () => {
   const [quantity, setQuantity] = useState<string>('');
   const [showTopicsAccordion, setShowTopicsAccordion] = useState<boolean>(false);
 
+  // Phase 3: Multi-tier + Paraphrased Sets state
+  const [isTieredMode, setIsTieredMode] = useState<boolean>(false);
+  const [tierConfigs, setTierConfigs] = useState<TierGenerationConfig[]>([
+    { tier: 2, variant_count: 3 },
+    { tier: 5, variant_count: 3 },
+  ]);
+  const [autoFinalizeTiered, setAutoFinalizeTiered] = useState<boolean>(true);
+
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -85,6 +94,18 @@ export const PaperConfigurePageMobile: React.FC = () => {
     [paperId, navigate, toast]
   );
 
+  const handleTieredCompleted = useCallback(
+    (job: AsyncGenerationJob) => {
+      const tiersDone = job.tier_summary?.length || 0;
+      const setsDone = job.questions_drafted || 0;
+      toast.success(
+        `Generated ${tiersDone} tier${tiersDone === 1 ? '' : 's'} with ${setsDone} paraphrased set${setsDone === 1 ? '' : 's'}.`
+      );
+      navigate(`/papers/${paperId}`);
+    },
+    [paperId, navigate, toast]
+  );
+
   const handleAsyncError = useCallback(
     (msg: string) => {
       toast.error(msg);
@@ -96,11 +117,13 @@ export const PaperConfigurePageMobile: React.FC = () => {
     activeJob,
     isRunningAsync,
     startGeneration,
+    startTieredGeneration,
     retryGeneration,
     dismissJob,
   } = useAsyncPaperGeneration({
     paperId,
     onCompleted: handleAsyncCompleted,
+    onTieredCompleted: handleTieredCompleted,
     onError: handleAsyncError,
   });
 
@@ -243,6 +266,21 @@ export const PaperConfigurePageMobile: React.FC = () => {
             }))
           : undefined,
       };
+
+      if (isTieredMode && tierConfigs.length === 0) {
+        toast.warning('Select at least 1 proficiency tier for Multi-Tier Set generation.');
+        setIsSubmitting(false);
+        return;
+      }
+
+      if (isTieredMode) {
+        await startTieredGeneration({
+          tier_configs: tierConfigs,
+          auto_finalize: autoFinalizeTiered,
+          constraints,
+        });
+        return;
+      }
 
       if (paper?.specifications?.source_mode === 'pdf') {
         await startGeneration(constraints);
@@ -800,6 +838,17 @@ export const PaperConfigurePageMobile: React.FC = () => {
           )}
         </div>
 
+        <TieredPaperConfigSection
+          isTieredMode={isTieredMode}
+          onToggleTieredMode={setIsTieredMode}
+          tierConfigs={tierConfigs}
+          onChangeTierConfigs={setTierConfigs}
+          autoFinalize={autoFinalizeTiered}
+          onChangeAutoFinalize={setAutoFinalizeTiered}
+          disabled={isSubmitting || isRunningAsync}
+          isPdfSource={paper?.specifications?.source_mode === 'pdf'}
+        />
+
         {/* ── Docked Mobile Proceed Action Bar ── */}
         <div className="fixed bottom-14 left-0 right-0 z-30 bg-surface/95 backdrop-blur-md border-t border-border px-4 py-2.5 shadow-float print:hidden">
           <div className="max-w-lg mx-auto">
@@ -838,7 +887,7 @@ export const PaperConfigurePageMobile: React.FC = () => {
                 <>
                   <Loader2 className="w-4 h-4 animate-spin text-white" />
                   <span>
-                    {paper?.specifications?.source_mode === 'pdf'
+                    {isTieredMode || paper?.specifications?.source_mode === 'pdf'
                       ? 'Generating Exam Questions...'
                       : 'Selecting Questions...'}
                   </span>
@@ -847,7 +896,10 @@ export const PaperConfigurePageMobile: React.FC = () => {
                 <>
                   <Sparkles className="w-4 h-4 text-lime" />
                   <span>
-                    Generate Questions ({useDistributionRubric ? rubricTotalQuestions : totalMarks} Qs) &rarr;
+                    {isTieredMode
+                      ? `Generate ${tierConfigs.length} Tiers (${tierConfigs.reduce((a, c) => a + c.variant_count, 0)} Sets)`
+                      : `Generate Questions (${useDistributionRubric ? rubricTotalQuestions : totalMarks} Qs)`}{' '}
+                    &rarr;
                   </span>
                 </>
               )}

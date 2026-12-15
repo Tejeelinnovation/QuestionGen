@@ -1714,6 +1714,175 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
         data_after_idle = serialize_inspection_job(queued)
         self.assertEqual(data_after_idle["status"], GenerationJobStatus.FAILED)
 
+    def test_tiered_async_pdf_generation_and_bulk_finalize(self):
+        """Phase 3: Multi-tier generation preserves exact tiers (2,5,10) and variant counts."""
+        from unittest.mock import patch
+        from rest_framework.test import APIClient
+        from content.models import Book, Chapter
+        from generation.interfaces import QuestionDraft
+        from papers.models import GenerationJobStatus, Paper, PaperVersion, VersionStatus
+        from papers.services.tiered_generation import AsyncTieredGenerationRunner
+
+        book = Book.objects.create(title="Physics", subject="Physics", grade="11")
+        chapter = Chapter.objects.create(book=book, title="Motion", chapter_order=1)
+        paper = Paper.objects.create(
+            title="Physics Tiered Test",
+            created_by=self.teacher,
+            school=self.school,
+            chapter=chapter,
+            duration_minutes=60,
+            total_question_count=2,
+            specifications={
+                "source_mode": "pdf",
+                "extracted_text": "--- [Page 1] ---\nNewton laws of motion F=ma and momentum.\n--- [Page 2] ---\nWork energy theorem and power.",
+                "pdf_filename": "physics_ch1.pdf",
+                "pdf_page_count": 2,
+            },
+        )
+
+        client = APIClient()
+        client.force_authenticate(user=self.teacher)
+
+        payload = {
+            "tier_configs": [
+                {"tier": 2, "variant_count": 2},
+                {"tier": 5, "variant_count": 3},
+                {"tier": 10, "variant_count": 1},
+            ],
+            "auto_finalize": False,
+            "constraints": {
+                "total_marks": 3,
+                "mark_distribution": [
+                    {"marks": 1, "count": 1, "question_types": ["MCQ"]},
+                    {"marks": 2, "count": 1, "question_types": ["SHORT_ANSWER"]},
+                ],
+            },
+        }
+
+        with patch("papers.services.tiered_generation.threading.Thread") as mock_thread:
+            mock_thread.return_value.start.return_value = None
+            res = client.post(f"/api/papers/{paper.id}/generate-tiered-async/", payload, format="json")
+            self.assertEqual(res.status_code, status.HTTP_202_ACCEPTED)
+            job_id = res.data["job_id"]
+            self.assertEqual(res.data["mode"], "tiered")
+
+        fake_drafts = [
+            QuestionDraft(
+                question_text="What is the SI unit of force?",
+                question_type="MCQ",
+                marks=1.0,
+                difficulty="EASY",
+                learner_level="BEGINNER",
+                options={"A": "Joule", "B": "Newton", "C": "Watt", "D": "Ohm"},
+                correct_answer="B",
+            ),
+            QuestionDraft(
+                question_text="State Newton's second law of motion $F = ma$.",
+                question_type="SHORT_ANSWER",
+                marks=2.0,
+                difficulty="EASY",
+                learner_level="BEGINNER",
+                options=None,
+                correct_answer="Rate of change of momentum equals net external force.",
+            ),
+        ]
+
+        with patch(
+            "generation.services.llm_generation.LLMQuestionGenerationService.generate_questions",
+            return_value=fake_drafts,
+        ):
+            AsyncTieredGenerationRunner.execute_job(job_id)
+
+        poll = client.get(f"/api/papers/{paper.id}/generation-jobs/{job_id}/")
+        self.assertEqual(poll.status_code, status.HTTP_200_OK)
+        self.assertEqual(poll.data["status"], GenerationJobStatus.COMPLETED)
+        self.assertEqual(poll.data["mode"], "tiered")
+        self.assertEqual(len(poll.data["tier_summary"]), 3)
+
+        versions = list(PaperVersion.objects.filter(paper=paper).order_by("proficiency_tier", "variant_index"))
+        self.assertEqual(len(versions), 6)
+        labels_and_tiers = [(v.version_label, v.proficiency_tier, v.variant_index, v.status) for v in versions]
+        self.assertIn(("T2-S1", 2, 1, VersionStatus.DRAFT), labels_and_tiers)
+        self.assertIn(("T2-S2", 2, 2, VersionStatus.DRAFT), labels_and_tiers)
+        self.assertIn(("T5-S3", 5, 3, VersionStatus.DRAFT), labels_and_tiers)
+        self.assertIn(("T10-S1", 10, 1, VersionStatus.DRAFT), labels_and_tiers)
+
+        # Saved base constraints enable Phase 4 gap catch-up without re-entering rubric
+        paper.refresh_from_db()
+        self.assertIn("tiered_base_constraints", paper.specifications)
+        self.assertNotIn("source_text", paper.specifications["tiered_base_constraints"])
+
+        # Bulk finalize all drafts in 1 click
+        fin_res = client.post(f"/api/papers/{paper.id}/finalize-all/", {}, format="json")
+        self.assertEqual(fin_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(fin_res.data["finalized_count"], 6)
+        self.assertEqual(PaperVersion.objects.filter(paper=paper, status=VersionStatus.FINALIZED).count(), 6)
+
+    def test_tiered_curriculum_syllabus_bank_generation(self):
+        """Phase 3: Curriculum syllabus mode supports multi-tier generation + custom sets."""
+        from unittest.mock import patch
+        from rest_framework.test import APIClient
+        from content.models import Book, Chapter, Difficulty, LearnerLevel, Question, QuestionType, Topic
+        from papers.models import GenerationJobStatus, Paper, PaperVersion
+        from papers.services.tiered_generation import AsyncTieredGenerationRunner
+
+        book = Book.objects.create(title="Physics Bank", subject="Physics", grade="11")
+        chapter = Chapter.objects.create(book=book, title="Laws of Motion", chapter_order=1)
+        topic = Topic.objects.create(chapter=chapter, name="Laws of Motion")
+        Question.objects.create(
+            topic=topic,
+            question_text="Define inertia in one sentence.",
+            question_type=QuestionType.SHORT_ANSWER,
+            marks=2,
+            difficulty=Difficulty.EASY,
+            learner_level=LearnerLevel.BEGINNER,
+            correct_answer="Tendency of an object to resist change in state of motion.",
+            bank_source="GLOBAL",
+            validation_status="APPROVED",
+        )
+        Question.objects.create(
+            topic=topic,
+            question_text="Derive impulse-momentum theorem for variable force.",
+            question_type=QuestionType.SHORT_ANSWER,
+            marks=2,
+            difficulty=Difficulty.HARD,
+            learner_level=LearnerLevel.ADVANCED,
+            correct_answer="Integral of F dt equals change in momentum.",
+            bank_source="GLOBAL",
+            validation_status="APPROVED",
+        )
+
+        paper = Paper.objects.create(
+            title="Syllabus Tiered Quiz",
+            created_by=self.teacher,
+            school=self.school,
+            chapter=chapter,
+            duration_minutes=30,
+            total_question_count=1,
+        )
+
+        client = APIClient()
+        client.force_authenticate(user=self.teacher)
+        with patch("papers.services.tiered_generation.threading.Thread") as mock_thread:
+            mock_thread.return_value.start.return_value = None
+            res = client.post(
+                f"/api/papers/{paper.id}/generate-tiered-async/",
+                {
+                    "tier_configs": [{"tier": 3, "variant_count": 2}, {"tier": 9, "variant_count": 2}],
+                    "auto_finalize": True,
+                    "constraints": {"total_marks": 2, "quantity": 1},
+                },
+                format="json",
+            )
+            self.assertEqual(res.status_code, status.HTTP_202_ACCEPTED)
+            job_id = res.data["job_id"]
+
+        AsyncTieredGenerationRunner.execute_job(job_id)
+        poll = client.get(f"/api/papers/{paper.id}/generation-jobs/{job_id}/")
+        self.assertEqual(poll.data["status"], GenerationJobStatus.COMPLETED)
+        self.assertEqual(PaperVersion.objects.filter(paper=paper, proficiency_tier=3).count(), 2)
+        self.assertEqual(PaperVersion.objects.filter(paper=paper, proficiency_tier=9).count(), 2)
+
 
 
 
