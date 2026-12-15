@@ -134,6 +134,9 @@ export const TeacherDashboardMobile: React.FC = () => {
       const q = deliveriesSearch.toLowerCase();
       result = result.filter((d) =>
         (d.paper_title || '').toLowerCase().includes(q) ||
+        (d.version_label || '').toLowerCase().includes(q) ||
+        (d.proficiency_label || '').toLowerCase().includes(q) ||
+        (d.target_class_name || '').toLowerCase().includes(q) ||
         String(d.id).includes(q)
       );
     }
@@ -619,21 +622,38 @@ export const TeacherDashboardMobile: React.FC = () => {
               className={`animate-card-enter p-3.5 rounded-card bg-surface border border-border shadow-xs space-y-2 ${MOTION.touch.card.className}`}
             >
               <div className="flex items-start justify-between gap-2">
-                <div className="space-y-0.5">
-                  <span className="font-heading font-bold text-xs text-ink">
+                <div className="space-y-1 min-w-0">
+                  <span className="font-heading font-bold text-xs text-ink block truncate">
                     Delivery #{d.id} • {d.paper_title || 'Assessment'}
                   </span>
-                  <div className="text-[11px] text-ink/60 flex items-center gap-1">
+                  <div className="text-[11px] text-ink/60 flex flex-wrap items-center gap-1.5">
                     <Clock className="w-3 h-3 text-ink/40" />
-                    <span>Mode: {d.mode}</span>
+                    <span>{d.mode} • Set {d.version_label}</span>
+                    {d.proficiency_tier && (
+                      <ProficiencyBadge
+                        tier={d.proficiency_tier}
+                        label={d.proficiency_label}
+                        showOrder
+                        compact
+                      />
+                    )}
                   </div>
                 </div>
-                <Link
-                  to={`/deliveries/${d.id}/results`}
-                  className="px-2.5 py-1 rounded-pill bg-surface-muted border border-border text-[11px] font-heading font-semibold text-forest hover:bg-forest hover:text-white transition-colors"
-                >
-                  Results Roster →
-                </Link>
+                {d.mode === 'ONLINE' ? (
+                  <Link
+                    to={`/deliveries/${d.id}/results`}
+                    className="px-2.5 py-1 rounded-pill bg-surface-muted border border-border text-[11px] font-heading font-semibold text-forest hover:bg-forest hover:text-white transition-colors shrink-0"
+                  >
+                    Results Roster →
+                  </Link>
+                ) : d.paper_id ? (
+                  <Link
+                    to={`/papers/${d.paper_id}/versions/${d.paper_version}/print`}
+                    className="px-2.5 py-1 rounded-pill bg-forest text-white text-[11px] font-heading font-semibold hover:bg-forest/90 transition-colors shrink-0"
+                  >
+                    Print →
+                  </Link>
+                ) : null}
               </div>
             </div>
           ))

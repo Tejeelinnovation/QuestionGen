@@ -1705,3 +1705,221 @@ class PaperTieredDeliverView(APIView):
         )
 
 
+class PaperTieredZipExportView(APIView):
+    """
+    GET /api/papers/{id}/export-tiered-zip/
+
+    Bundles customizable multi-tier paraphrased PaperVersions into an organized ZIP
+    containing Microsoft Word (.docx) Question Papers and optional Answer Keys.
+    Query params:
+    - batch_id: optional UUID of a tiered Delivery batch
+    - version_ids: optional comma-separated PaperVersion IDs
+    - tiers: optional comma-separated tiers (e.g. '2,5,6,10')
+    - include_keys: '1' (default) or '0'
+    - lines_per_mark: integer (default 2)
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        import gc
+        import io
+        import zipfile
+        from django.http import HttpResponse
+        from users.tiers import get_proficiency_label
+        from .docx_export import ExamPaperDocxService
+
+        paper = get_scoped_papers(request.user).filter(pk=pk).first()
+        if not paper:
+            return Response({"detail": "Paper not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not request.user.has_capability("CREATE_PAPER") and not request.user.has_capability("ASSIGN_TEST"):
+            return Response(
+                {"detail": "You do not have permission to export tiered print packs."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        qs = paper.versions.order_by("proficiency_tier", "variant_index", "id")
+
+        batch_id = (request.query_params.get("batch_id") or "").strip()
+        if batch_id:
+            try:
+                batch_ver_ids = list(
+                    Delivery.objects.filter(
+                        paper_version__paper=paper,
+                        batch_id=batch_id,
+                    ).values_list("paper_version_id", flat=True)
+                )
+            except Exception:
+                return Response({"detail": "Invalid batch_id UUID."}, status=status.HTTP_400_BAD_REQUEST)
+            qs = qs.filter(id__in=batch_ver_ids)
+        else:
+            raw_vids = (request.query_params.get("version_ids") or "").strip()
+            if raw_vids:
+                vids = [int(x.strip()) for x in raw_vids.split(",") if x.strip().isdigit()]
+                qs = qs.filter(id__in=vids)
+            else:
+                qs = qs.filter(status=VersionStatus.FINALIZED)
+
+            raw_tiers = (request.query_params.get("tiers") or "").strip()
+            if raw_tiers:
+                tier_nums = [int(x.strip()) for x in raw_tiers.split(",") if x.strip().isdigit()]
+                if tier_nums:
+                    qs = qs.filter(proficiency_tier__in=tier_nums)
+
+        versions = list(qs[:60])
+        if not versions:
+            return Response(
+                {"detail": "No matching paper versions found for ZIP print pack export."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        include_keys = str(request.query_params.get("include_keys", "1")).lower() not in ("0", "false", "no")
+        try:
+            lines_per_mark = max(0, min(6, int(request.query_params.get("lines_per_mark", 2))))
+        except (TypeError, ValueError):
+            lines_per_mark = 2
+
+        service = ExamPaperDocxService()
+        clean_title = service.clean_paper_title(paper.title, subjects=paper.subjects)
+        safe_title = re.sub(r"[^a-zA-Z0-9_\-]+", "_", clean_title).strip("_")
+        safe_title = re.sub(r"_+", "_", safe_title) or "Exam"
+
+        zip_buf = io.BytesIO()
+        with zipfile.ZipFile(zip_buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for ver in versions:
+                if ver.proficiency_tier is not None:
+                    safe_label = re.sub(r"[^a-zA-Z0-9]+", "_", get_proficiency_label(ver.proficiency_tier)).strip("_")
+                    folder = f"Tier_{int(ver.proficiency_tier):02d}_{safe_label}"
+                else:
+                    folder = "Standard_Versions"
+
+                paper_buf = service.generate_student_paper(
+                    version=ver,
+                    lines_per_mark=lines_per_mark,
+                )
+                zf.writestr(
+                    f"{folder}/{safe_title}_v{ver.version_label}_Question_Paper.docx",
+                    paper_buf.getvalue(),
+                )
+                del paper_buf
+
+                if include_keys:
+                    key_buf = service.generate_answer_key(ver)
+                    zf.writestr(
+                        f"{folder}/{safe_title}_v{ver.version_label}_Answer_Key.docx",
+                        key_buf.getvalue(),
+                    )
+                    del key_buf
+
+        payload = zip_buf.getvalue()
+        zip_buf.close()
+        gc.collect()
+
+        zip_filename = f"{safe_title}_Tiered_Print_Pack.zip"
+        response = HttpResponse(payload, content_type="application/zip")
+        response["Content-Disposition"] = f'attachment; filename="{zip_filename}"'
+        response["X-Filename"] = zip_filename
+        return response
+
+
+class PaperDeliverySummaryView(APIView):
+    """
+    GET /api/papers/{id}/delivery-summary/
+
+    Groups all deliveries for a Paper by tiered dispatch `batch_id` (plus individual deliveries)
+    so teachers can view class-wide tier distribution, assigned headcount, and attempt progress.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        paper = get_scoped_papers(request.user).filter(pk=pk).first()
+        if not paper:
+            return Response({"detail": "Paper not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not request.user.has_capability("CREATE_PAPER") and not request.user.has_capability("ASSIGN_TEST"):
+            return Response(
+                {"detail": "You do not have permission to view paper delivery summaries."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        deliveries = list(
+            get_scoped_deliveries(request.user)
+            .filter(paper_version__paper=paper)
+            .select_related("paper_version", "target_class")
+            .prefetch_related("assigned_students", "attempts")
+            .order_by("-created_at", "paper_version__proficiency_tier", "paper_version__variant_index")
+        )
+
+        from collections import OrderedDict
+        from users.tiers import get_proficiency_label
+
+        groups: "OrderedDict[str, dict]" = OrderedDict()
+        for d in deliveries:
+            key = str(d.batch_id) if d.batch_id else f"single-{d.id}"
+            if key not in groups:
+                groups[key] = {
+                    "batch_key": key,
+                    "batch_id": str(d.batch_id) if d.batch_id else None,
+                    "is_tiered_batch": bool(d.batch_id),
+                    "mode": d.mode,
+                    "target_class_id": d.target_class_id,
+                    "target_class_name": getattr(d.target_class, "name", None),
+                    "created_at": d.created_at,
+                    "deliveries_count": 0,
+                    "assigned_students_total": 0,
+                    "attempts_submitted_total": 0,
+                    "tiers": {},
+                    "deliveries": [],
+                }
+            grp = groups[key]
+            assigned_cnt = len(d.assigned_students.all())
+            submitted_cnt = sum(
+                1 for a in d.attempts.all() if a.status in ("SUBMITTED", "EVALUATED")
+            )
+            grp["deliveries_count"] += 1
+            grp["assigned_students_total"] += assigned_cnt
+            grp["attempts_submitted_total"] += submitted_cnt
+
+            t_num = d.paper_version.proficiency_tier
+            if t_num is not None:
+                if t_num not in grp["tiers"]:
+                    grp["tiers"][t_num] = {
+                        "tier": t_num,
+                        "label": get_proficiency_label(t_num),
+                        "sets_count": 0,
+                        "students_count": 0,
+                    }
+                grp["tiers"][t_num]["sets_count"] += 1
+                grp["tiers"][t_num]["students_count"] += assigned_cnt
+
+            grp["deliveries"].append(
+                {
+                    "id": d.id,
+                    "paper_version": d.paper_version_id,
+                    "version_label": d.paper_version.version_label,
+                    "proficiency_tier": t_num,
+                    "proficiency_label": get_proficiency_label(t_num) if t_num else "",
+                    "assigned_students_count": assigned_cnt,
+                    "attempts_submitted_count": submitted_cnt,
+                    "mode": d.mode,
+                    "status": d.status,
+                }
+            )
+
+        batches = []
+        for grp in groups.values():
+            grp["tiers"] = [grp["tiers"][k] for k in sorted(grp["tiers"].keys())]
+            batches.append(grp)
+
+        return Response(
+            {
+                "paper_id": paper.id,
+                "total_deliveries": len(deliveries),
+                "batches": batches,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+

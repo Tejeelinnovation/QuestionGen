@@ -28,6 +28,8 @@ from .views import (
     PaperFinalizeAllVersionsView,
     PaperTierCoverageView,
     PaperTieredDeliverView,
+    PaperTieredZipExportView,
+    PaperDeliverySummaryView,
 )
 
 urlpatterns = [
@@ -56,6 +58,9 @@ urlpatterns = [
     # Phase 4: Class tier-coverage check & tier-locked random dispatch
     path("papers/<int:pk>/tier-coverage/", PaperTierCoverageView.as_view(), name="paper-tier-coverage"),
     path("papers/<int:pk>/deliver-tiered/", PaperTieredDeliverView.as_view(), name="paper-deliver-tiered"),
+    # Phase 5: Multi-tier ZIP Print Pack Export & Paper Batch Delivery Summary
+    path("papers/<int:pk>/export-tiered-zip/", PaperTieredZipExportView.as_view(), name="paper-export-tiered-zip"),
+    path("papers/<int:pk>/delivery-summary/", PaperDeliverySummaryView.as_view(), name="paper-delivery-summary"),
     # Paper versions: GET /api/papers/{id}/versions/, POST /api/papers/{id}/versions/
     path("papers/<int:pk>/versions/", PaperVersionListCreateView.as_view(), name="paper-version-list-create"),
     # Version detail: GET /api/papers/{id}/versions/{version_id}/

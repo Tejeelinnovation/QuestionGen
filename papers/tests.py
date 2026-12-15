@@ -2115,6 +2115,124 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
         self.assertEqual(print_res.data["mode"], "PRINT")
         self.assertEqual(print_res.data["deliveries_count"], 3)
 
+    def test_phase5_tiered_zip_export_and_delivery_summary(self):
+        """
+        Phase 5: Export organized tiered DOCX Question Papers & Answer Keys as a ZIP print pack,
+        and group paper deliveries into tiered batch summaries with school scoping.
+        """
+        import io
+        import zipfile
+        from rest_framework.test import APIClient
+        from schools.models import ClassSection
+        from users.models import Capability, User, UserCapability
+        from papers.models import VersionStatus
+
+        assign_cap, _ = Capability.objects.get_or_create(name="ASSIGN_TEST")
+        UserCapability.objects.get_or_create(user=self.teacher, capability=assign_cap)
+
+        classroom = ClassSection.objects.create(
+            standard=9,
+            section="B",
+            school=self.school,
+            class_teacher=self.teacher,
+        )
+        User.objects.create_user(
+            username="p5_st_t2",
+            password="pass",
+            role="Student",
+            school=self.school,
+            class_section=classroom,
+            proficiency_tier=2,
+            created_by=self.teacher,
+        )
+
+        paper = Paper.objects.create(
+            title="Algebra Mastery Paper",
+            created_by=self.teacher,
+            school=self.school,
+            subjects=["Mathematics"],
+            duration_minutes=45,
+        )
+        PaperVersion.objects.create(
+            paper=paper,
+            version_label="T2-S1",
+            proficiency_tier=2,
+            variant_index=1,
+            status=VersionStatus.FINALIZED,
+            question_snapshot=[
+                {
+                    "question_id": 1,
+                    "question_text": "Solve for x: 2x + 4 = 10.",
+                    "question_type": "MCQ",
+                    "marks": 2,
+                    "difficulty": "EASY",
+                    "options": {"A": "3", "B": "2", "C": "4", "D": "5"},
+                    "correct_answer": "A",
+                }
+            ],
+        )
+        PaperVersion.objects.create(
+            paper=paper,
+            version_label="T6-S1",
+            proficiency_tier=6,
+            variant_index=1,
+            status=VersionStatus.FINALIZED,
+            question_snapshot=[
+                {
+                    "question_id": 2,
+                    "question_text": "Factor x^2 - 9.",
+                    "question_type": "SHORT_ANSWER",
+                    "marks": 3,
+                    "difficulty": "MEDIUM",
+                    "options": None,
+                    "correct_answer": "(x - 3)(x + 3)",
+                }
+            ],
+        )
+
+        client = APIClient()
+        client.force_authenticate(user=self.teacher)
+
+        # 1. Dispatch ONLINE batch + PRINT batch
+        on_res = client.post(
+            f"/api/papers/{paper.id}/deliver-tiered/",
+            {"mode": "ONLINE", "class_section_id": classroom.id},
+            format="json",
+        )
+        self.assertEqual(on_res.status_code, status.HTTP_201_CREATED)
+
+        pr_res = client.post(
+            f"/api/papers/{paper.id}/deliver-tiered/",
+            {"mode": "PRINT", "tiers": [2, 6], "tier_configs": [{"tier": 2, "variant_count": 1}, {"tier": 6, "variant_count": 1}]},
+            format="json",
+        )
+        self.assertEqual(pr_res.status_code, status.HTTP_201_CREATED)
+        print_batch_id = pr_res.data["batch_id"]
+
+        # 2. Export ZIP for print batch (includes papers + answer keys)
+        zip_res = client.get(f"/api/papers/{paper.id}/export-tiered-zip/?batch_id={print_batch_id}&include_keys=1")
+        self.assertEqual(zip_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(zip_res["Content-Type"], "application/zip")
+
+        with zipfile.ZipFile(io.BytesIO(zip_res.content), "r") as zf:
+            names = zf.namelist()
+            self.assertEqual(len(names), 4)
+            self.assertTrue(any("Tier_02_" in n and "Question_Paper.docx" in n for n in names))
+            self.assertTrue(any("Tier_02_" in n and "Answer_Key.docx" in n for n in names))
+            self.assertTrue(any("Tier_06_" in n and "Question_Paper.docx" in n for n in names))
+            self.assertTrue(any("Tier_06_" in n and "Answer_Key.docx" in n for n in names))
+
+        # 3. Delivery Summary groups online & print batches cleanly
+        sum_res = client.get(f"/api/papers/{paper.id}/delivery-summary/")
+        self.assertEqual(sum_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(sum_res.data["total_deliveries"], 3)
+        self.assertEqual(len(sum_res.data["batches"]), 2)
+
+        # 4. Scoping prevents another teacher from reading summary or exporting zip
+        client.force_authenticate(user=self.other_teacher)
+        self.assertEqual(client.get(f"/api/papers/{paper.id}/delivery-summary/").status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(client.get(f"/api/papers/{paper.id}/export-tiered-zip/").status_code, status.HTTP_404_NOT_FOUND)
+
 
 
 

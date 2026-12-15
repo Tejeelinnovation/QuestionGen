@@ -47,6 +47,7 @@ export function useTieredDeliveryController(paperId: number, preselectedClassId?
 
   const [dispatchResult, setDispatchResult] = useState<TieredDeliveryDispatchResponse | null>(null);
   const [exportingKey, setExportingKey] = useState<string | null>(null);
+  const [isExportingZip, setIsExportingZip] = useState(false);
 
   const syncDefaultsFromCoverage = useCallback((cov: TierCoverageReport) => {
     setTierSetCaps((prev) => {
@@ -334,6 +335,22 @@ export function useTieredDeliveryController(paperId: number, preselectedClassId?
     }
   };
 
+  const handleDownloadBatchZip = async (includeKeys = true) => {
+    if (!dispatchResult || isExportingZip) return;
+    setIsExportingZip(true);
+    try {
+      await papersApi.exportTieredZip(paperId, {
+        batchId: dispatchResult.batch_id,
+        includeKeys,
+      });
+      toast.success('Tiered Print Pack (.zip) downloaded.');
+    } catch (err: any) {
+      toast.error(extractApiErrorMessage(err, 'Failed to export tiered ZIP pack.'));
+    } finally {
+      setIsExportingZip(false);
+    }
+  };
+
   const filteredRosterStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
     return students.filter((s) => {
@@ -414,10 +431,12 @@ export function useTieredDeliveryController(paperId: number, preselectedClassId?
     dismissJob,
     dispatchResult,
     exportingKey,
+    isExportingZip,
     refreshCoverage,
     handleQuickGenerateMissingTiers,
     handleFinalizeDraftTier,
     handleDispatchTiered,
     handleExportSetDocx,
+    handleDownloadBatchZip,
   };
 }

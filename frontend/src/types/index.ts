@@ -506,6 +506,44 @@ export interface TieredDeliveryDispatchResponse {
   remaining_unmatched_students_count: number;
 }
 
+export interface PaperDeliveryBatchTierItem {
+  tier: number;
+  label: string;
+  sets_count: number;
+  students_count: number;
+}
+
+export interface PaperDeliveryBatchItem {
+  batch_key: string;
+  batch_id: string | null;
+  is_tiered_batch: boolean;
+  mode: 'ONLINE' | 'PRINT';
+  target_class_id: number | null;
+  target_class_name: string | null;
+  created_at: string;
+  deliveries_count: number;
+  assigned_students_total: number;
+  attempts_submitted_total: number;
+  tiers: PaperDeliveryBatchTierItem[];
+  deliveries: Array<{
+    id: number;
+    paper_version: number;
+    version_label: string;
+    proficiency_tier: number | null;
+    proficiency_label: string;
+    assigned_students_count: number;
+    attempts_submitted_count: number;
+    mode: 'ONLINE' | 'PRINT';
+    status: string;
+  }>;
+}
+
+export interface PaperDeliverySummaryResponse {
+  paper_id: number;
+  total_deliveries: number;
+  batches: PaperDeliveryBatchItem[];
+}
+
 export interface AttemptQuestionItem {
   question_id: number;
   question_text: string;

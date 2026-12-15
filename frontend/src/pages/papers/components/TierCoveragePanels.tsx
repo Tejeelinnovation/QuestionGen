@@ -454,6 +454,8 @@ interface TieredDispatchResultBannerProps {
   result: TieredDeliveryDispatchResponse;
   exportingKey: string | null;
   onExportDocx: (versionId: number, target: 'paper' | 'answer-key') => void;
+  isExportingZip?: boolean;
+  onDownloadBatchZip?: (includeKeys: boolean) => void;
 }
 
 export const TieredDispatchResultBanner: React.FC<TieredDispatchResultBannerProps> = ({
@@ -461,7 +463,10 @@ export const TieredDispatchResultBanner: React.FC<TieredDispatchResultBannerProp
   result,
   exportingKey,
   onExportDocx,
+  isExportingZip = false,
+  onDownloadBatchZip,
 }) => {
+  const [includeKeysInZip, setIncludeKeysInZip] = React.useState(true);
   return (
     <div className="bg-forest text-white rounded-card p-5 sm:p-7 shadow-float space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -496,6 +501,35 @@ export const TieredDispatchResultBanner: React.FC<TieredDispatchResultBannerProp
             .map((t) => `#${t.tier} ${t.label} (${t.student_count})`)
             .join(', ')}{' '}
           still need matching sets — you can quick-generate those tiers below anytime without duplicating already-assigned students.
+        </div>
+      )}
+
+      {result.mode === 'PRINT' && onDownloadBatchZip && (
+        <div className="rounded-card bg-white/10 border border-white/20 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <label className="flex items-center gap-2 text-xs text-white/90 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={includeKeysInZip}
+              onChange={(e) => setIncludeKeysInZip(e.target.checked)}
+              className="accent-lime"
+            />
+            <span>Include Teacher Answer Keys in ZIP folders</span>
+          </label>
+          <button
+            type="button"
+            disabled={isExportingZip}
+            onClick={() => onDownloadBatchZip(includeKeysInZip)}
+            className="px-4 py-2 rounded-pill bg-lime text-ink font-heading font-bold text-xs hover:bg-lime/90 transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 shrink-0"
+          >
+            {isExportingZip ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {isExportingZip ? 'Bundling ZIP...' : 'Download Full Print Pack (.zip)'}
+            </span>
+          </button>
         </div>
       )}
 

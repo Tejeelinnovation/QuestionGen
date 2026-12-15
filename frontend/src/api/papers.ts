@@ -8,6 +8,7 @@ import type {
   PdfInspectionResult,
   TierCoverageReport,
   TieredDeliveryDispatchResponse,
+  PaperDeliverySummaryResponse,
 } from '../types';
 
 export interface CreatePaperInput {
@@ -410,6 +411,59 @@ export const papersApi = {
   getDeliveries: async (): Promise<Delivery[]> => {
     const response = await apiClient.get<Delivery[]>('/api/deliveries/');
     return response.data;
+  },
+
+  getPaperDeliverySummary: async (paperId: number): Promise<PaperDeliverySummaryResponse> => {
+    const response = await apiClient.get<PaperDeliverySummaryResponse>(
+      `/api/papers/${paperId}/delivery-summary/`
+    );
+    return response.data;
+  },
+
+  exportTieredZip: async (
+    paperId: number,
+    options?: {
+      batchId?: string;
+      versionIds?: number[];
+      tiers?: number[];
+      includeKeys?: boolean;
+      linesPerMark?: number;
+    }
+  ): Promise<void> => {
+    const params = new URLSearchParams();
+    if (options?.batchId) params.set('batch_id', options.batchId);
+    if (options?.versionIds && options.versionIds.length > 0) {
+      params.set('version_ids', options.versionIds.join(','));
+    }
+    if (options?.tiers && options.tiers.length > 0) {
+      params.set('tiers', options.tiers.join(','));
+    }
+    params.set('include_keys', options?.includeKeys === false ? '0' : '1');
+    if (options?.linesPerMark !== undefined) {
+      params.set('lines_per_mark', String(options.linesPerMark));
+    }
+
+    const response = await apiClient.get(
+      `/api/papers/${paperId}/export-tiered-zip/?${params.toString()}`,
+      { responseType: 'blob' }
+    );
+
+    const blob = new Blob([response.data], { type: 'application/zip' });
+    const url = window.URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+
+    const disposition = response.headers['content-disposition'];
+    let filename = `Paper_${paperId}_Tiered_Print_Pack.zip`;
+    if (disposition && disposition.indexOf('filename=') !== -1) {
+      const match = disposition.match(/filename="?([^"]+)"?/);
+      if (match && match[1]) filename = match[1];
+    }
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    window.URL.revokeObjectURL(url);
+    document.body.removeChild(link);
   },
 
   deletePaper: async (id: number): Promise<{ detail: string }> => {

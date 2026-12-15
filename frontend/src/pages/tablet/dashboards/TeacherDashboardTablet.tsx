@@ -121,6 +121,9 @@ export const TeacherDashboardTablet: React.FC = () => {
       const q = deliveriesSearch.toLowerCase();
       result = result.filter((d) =>
         (d.paper_title || '').toLowerCase().includes(q) ||
+        (d.version_label || '').toLowerCase().includes(q) ||
+        (d.proficiency_label || '').toLowerCase().includes(q) ||
+        (d.target_class_name || '').toLowerCase().includes(q) ||
         String(d.id).includes(q)
       );
     }
@@ -655,7 +658,7 @@ export const TeacherDashboardTablet: React.FC = () => {
                   className={`animate-card-enter bg-surface border border-border rounded-card p-4 shadow-card space-y-3 ${MOTION.touch.card.className}`}
                 >
                   <div className="space-y-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-xs font-bold text-ink">
                         #{d.id}
                       </span>
@@ -669,6 +672,19 @@ export const TeacherDashboardTablet: React.FC = () => {
                       <span className="pill pill-muted text-[10px]">
                         Ver. {d.version_label}
                       </span>
+                      {d.proficiency_tier && (
+                        <ProficiencyBadge
+                          tier={d.proficiency_tier}
+                          label={d.proficiency_label}
+                          showOrder
+                          compact
+                        />
+                      )}
+                      {d.target_class_name && (
+                        <span className="pill pill-grape text-[10px]">
+                          Class {d.target_class_name}
+                        </span>
+                      )}
                     </div>
 
                     <h4 className="font-heading font-semibold text-sm text-ink truncate">
@@ -687,6 +703,13 @@ export const TeacherDashboardTablet: React.FC = () => {
                         className="px-4 py-2 rounded-pill bg-ember text-white font-heading font-semibold text-xs hover:bg-ember/90 transition-colors min-h-[40px] flex items-center"
                       >
                         Results Roster →
+                      </Link>
+                    ) : d.paper_id ? (
+                      <Link
+                        to={`/papers/${d.paper_id}/versions/${d.paper_version}/print`}
+                        className="px-4 py-2 rounded-pill bg-forest text-white font-heading font-semibold text-xs hover:bg-forest/90 transition-colors min-h-[40px] flex items-center"
+                      >
+                        Open Print View →
                       </Link>
                     ) : (
                       <span className="text-xs text-ink/50 italic py-1">

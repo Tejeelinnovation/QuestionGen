@@ -59,6 +59,8 @@ export const TieredDeliveryPageMobile: React.FC = () => {
           result={ctrl.dispatchResult}
           exportingKey={ctrl.exportingKey}
           onExportDocx={ctrl.handleExportSetDocx}
+          isExportingZip={ctrl.isExportingZip}
+          onDownloadBatchZip={ctrl.handleDownloadBatchZip}
         />
       )}
 
