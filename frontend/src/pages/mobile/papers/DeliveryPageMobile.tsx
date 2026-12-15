@@ -184,6 +184,19 @@ export const DeliveryPageMobile: React.FC = () => {
         </div>
       ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
+          {version?.proficiency_tier && (
+            <div className="p-3.5 rounded-card bg-surface border border-border shadow-xs flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-ink/80">
+                Want to match a whole class by tier?
+              </span>
+              <Link
+                to={`/papers/${paperId}/deliver-tiered${selectedClassId ? `?class_id=${selectedClassId}` : ''}`}
+                className="px-3 py-1.5 rounded-pill bg-ember text-white font-heading font-semibold text-[11px] shrink-0"
+              >
+                Tiered Assign →
+              </Link>
+            </div>
+          )}
           {/* Mode Selection */}
           <div className="p-4 rounded-card bg-surface border border-border shadow-xs space-y-2">
             <label className="block text-xs font-heading font-semibold text-ink">

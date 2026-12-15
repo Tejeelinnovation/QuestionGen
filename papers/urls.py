@@ -26,6 +26,8 @@ from .views import (
     PaperGenerationJobStatusView,
     PaperTieredAsyncGenerateView,
     PaperFinalizeAllVersionsView,
+    PaperTierCoverageView,
+    PaperTieredDeliverView,
 )
 
 urlpatterns = [
@@ -51,6 +53,9 @@ urlpatterns = [
     path("papers/<int:pk>/generate-tiered-async/", PaperTieredAsyncGenerateView.as_view(), name="paper-generate-tiered-async"),
     # Bulk finalize all draft versions: POST /api/papers/{id}/finalize-all/
     path("papers/<int:pk>/finalize-all/", PaperFinalizeAllVersionsView.as_view(), name="paper-finalize-all"),
+    # Phase 4: Class tier-coverage check & tier-locked random dispatch
+    path("papers/<int:pk>/tier-coverage/", PaperTierCoverageView.as_view(), name="paper-tier-coverage"),
+    path("papers/<int:pk>/deliver-tiered/", PaperTieredDeliverView.as_view(), name="paper-deliver-tiered"),
     # Paper versions: GET /api/papers/{id}/versions/, POST /api/papers/{id}/versions/
     path("papers/<int:pk>/versions/", PaperVersionListCreateView.as_view(), name="paper-version-list-create"),
     # Version detail: GET /api/papers/{id}/versions/{version_id}/

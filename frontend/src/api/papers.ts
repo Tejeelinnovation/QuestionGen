@@ -6,6 +6,8 @@ import type {
   PaperVersion,
   QuestionPreview,
   PdfInspectionResult,
+  TierCoverageReport,
+  TieredDeliveryDispatchResponse,
 } from '../types';
 
 export interface CreatePaperInput {
@@ -310,6 +312,44 @@ export const papersApi = {
     const response = await apiClient.post<Delivery>(
       `/api/papers/${paperId}/versions/${versionId}/deliver/`,
       data
+    );
+    return response.data;
+  },
+
+  getTierCoverage: async (
+    paperId: number,
+    params?: { class_section_id?: number | null; student_ids?: number[] }
+  ): Promise<TierCoverageReport> => {
+    const query = new URLSearchParams();
+    if (params?.class_section_id) {
+      query.set('class_section_id', String(params.class_section_id));
+    }
+    if (params?.student_ids && params.student_ids.length > 0) {
+      query.set('student_ids', params.student_ids.join(','));
+    }
+    const qs = query.toString();
+    const response = await apiClient.get<TierCoverageReport>(
+      `/api/papers/${paperId}/tier-coverage/${qs ? `?${qs}` : ''}`
+    );
+    return response.data;
+  },
+
+  deliverTiered: async (
+    paperId: number,
+    payload: {
+      mode: 'ONLINE' | 'PRINT';
+      class_section_id?: number | null;
+      student_ids?: number[];
+      tiers?: number[];
+      tier_configs?: Array<{ tier: number; variant_count?: number; version_ids?: number[] }>;
+      include_already_assigned?: boolean;
+      available_from?: string | null;
+      available_until?: string | null;
+    }
+  ): Promise<TieredDeliveryDispatchResponse> => {
+    const response = await apiClient.post<TieredDeliveryDispatchResponse>(
+      `/api/papers/${paperId}/deliver-tiered/`,
+      payload
     );
     return response.data;
   },

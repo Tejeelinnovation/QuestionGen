@@ -1,0 +1,570 @@
+import React from 'react';
+import { Link } from 'react-router-dom';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Download,
+  FileText,
+  Info,
+  Loader2,
+  Printer,
+  Shuffle,
+  Sparkles,
+  Users,
+} from 'lucide-react';
+import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
+import type { AsyncGenerationJob } from '../../../api/papers';
+import type {
+  TierCoverageReport,
+  TieredDeliveryDispatchResponse,
+} from '../../../types';
+
+interface MatchedTiersCardProps {
+  mode: 'ONLINE' | 'PRINT';
+  coverage: TierCoverageReport;
+  includedMatchedTiers: Record<number, boolean>;
+  tierSetCaps: Record<number, number>;
+  includeAlreadyAssigned: boolean;
+  onToggleTier: (tier: number) => void;
+  onChangeSetCap: (tier: number, val: number, maxVal: number) => void;
+  compact?: boolean;
+}
+
+export const MatchedTiersCard: React.FC<MatchedTiersCardProps> = ({
+  mode,
+  coverage,
+  includedMatchedTiers,
+  tierSetCaps,
+  includeAlreadyAssigned,
+  onToggleTier,
+  onChangeSetCap,
+  compact = false,
+}) => {
+  const rows = mode === 'PRINT' ? coverage.available_paper_tiers : coverage.matched_tiers;
+
+  return (
+    <div className="bg-surface border border-border rounded-card p-4 sm:p-6 shadow-card space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-3">
+        <div>
+          <h2 className="font-heading font-bold text-base sm:text-lg text-ink flex items-center gap-2">
+            {mode === 'ONLINE' ? (
+              <Shuffle className="w-4 h-4 text-forest shrink-0" />
+            ) : (
+              <Printer className="w-4 h-4 text-forest shrink-0" />
+            )}
+            <span>
+              {mode === 'ONLINE'
+                ? 'Tier-Matched Ready Sets (Strict Random Distribution)'
+                : 'Customizable Tier Print Sets'}
+            </span>
+          </h2>
+          <p className="text-xs text-ink/65">
+            {mode === 'ONLINE'
+              ? 'Each student randomly receives a paraphrased set matching their exact assigned learning tier.'
+              : 'Choose how many paraphrased sets to include per tier in your print package.'}
+          </p>
+        </div>
+
+        <span className="pill pill-forest text-[10px]">
+          {rows.length} Tier{rows.length === 1 ? '' : 's'} Ready
+        </span>
+      </div>
+
+      {rows.length === 0 ? (
+        <div className="rounded-card border border-border bg-bg p-4 text-xs text-ink/70 flex items-start gap-2.5">
+          <Info className="w-4 h-4 text-forest shrink-0 mt-0.5" />
+          <div>
+            <p className="font-semibold text-ink">
+              {mode === 'ONLINE'
+                ? 'No students in the current scope match existing finalized versions yet.'
+                : 'No finalized tiered versions exist on this paper yet.'}
+            </p>
+            <p className="mt-1 text-ink/65">
+              {coverage.missing_tiers.length > 0
+                ? 'Use Quick-Generate Missing Tiers below to create matching sets in seconds without re-scanning your PDF.'
+                : 'Generate or finalize tiered versions from the Paper Blueprint page first.'}
+            </p>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          {rows.map((row) => {
+            const isChecked = includedMatchedTiers[row.tier] !== false;
+            const currentCap = tierSetCaps[row.tier] ?? row.finalized_versions_count;
+            const targetStudentCount =
+              mode === 'ONLINE'
+                ? includeAlreadyAssigned
+                  ? row.total_students
+                  : row.unassigned_students
+                : row.total_students;
+
+            return (
+              <div
+                key={row.tier}
+                className={`rounded-card border p-3.5 transition-all ${
+                  isChecked
+                    ? 'border-forest bg-bg'
+                    : 'border-border bg-surface opacity-70'
+                }`}
+              >
+                <div
+                  className={`flex ${
+                    compact ? 'flex-col gap-3' : 'flex-col sm:flex-row sm:items-center justify-between gap-3'
+                  }`}
+                >
+                  <label className="flex items-start sm:items-center gap-3 cursor-pointer min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => onToggleTier(row.tier)}
+                      className="w-4 h-4 mt-0.5 sm:mt-0 rounded border-border accent-forest cursor-pointer shrink-0"
+                    />
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <ProficiencyBadge
+                          tier={row.tier}
+                          label={row.label}
+                          showOrder
+                          compact
+                        />
+                        <span className="pill pill-muted text-[10px]">
+                          {row.finalized_versions_count} Finalized Set
+                          {row.finalized_versions_count === 1 ? '' : 's'}
+                        </span>
+                      </div>
+                      <div className="text-xs text-ink/70 flex flex-wrap items-center gap-2 font-mono">
+                        {mode === 'ONLINE' ? (
+                          <span>
+                            <strong className="text-forest">{targetStudentCount}</strong>{' '}
+                            eligible student{targetStudentCount === 1 ? '' : 's'}
+                            {row.total_students > row.unassigned_students && (
+                              <span className="text-ink/50">
+                                {' '}
+                                ({row.total_students - row.unassigned_students} already assigned)
+                              </span>
+                            )}
+                          </span>
+                        ) : (
+                          <span>
+                            Class tier headcount:{' '}
+                            <strong className="text-ink">{row.total_students}</strong>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </label>
+
+                  {/* Customizable Sets Stepper */}
+                  <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 pl-7 sm:pl-0">
+                    <span className="text-[11px] font-heading font-semibold text-ink/70">
+                      {mode === 'ONLINE' ? 'Use sets:' : 'Print sets:'}
+                    </span>
+                    <div className="inline-flex items-center border border-border rounded-pill bg-surface overflow-hidden">
+                      <button
+                        type="button"
+                        disabled={!isChecked || currentCap <= 1}
+                        onClick={() =>
+                          onChangeSetCap(
+                            row.tier,
+                            currentCap - 1,
+                            row.finalized_versions_count
+                          )
+                        }
+                        className="px-2.5 py-1 text-xs font-bold text-ink hover:bg-surface-muted disabled:opacity-35 cursor-pointer min-h-[32px]"
+                      >
+                        -
+                      </button>
+                      <span className="px-2.5 text-xs font-mono font-bold text-forest min-w-[44px] text-center">
+                        {currentCap}/{row.finalized_versions_count}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={!isChecked || currentCap >= row.finalized_versions_count}
+                        onClick={() =>
+                          onChangeSetCap(
+                            row.tier,
+                            currentCap + 1,
+                            row.finalized_versions_count
+                          )
+                        }
+                        className="px-2.5 py-1 text-xs font-bold text-ink hover:bg-surface-muted disabled:opacity-35 cursor-pointer min-h-[32px]"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface MissingTiersGapCardProps {
+  coverage: TierCoverageReport;
+  selectedMissingTiers: Record<number, boolean>;
+  missingVariantCounts: Record<number, number>;
+  isStartingQuickGen: boolean;
+  activeJob: AsyncGenerationJob | null;
+  isFinalizingDraftTier: number | null;
+  onToggleMissingTier: (tier: number) => void;
+  onChangeVariantCount: (tier: number, val: number) => void;
+  onQuickGenerate: () => void;
+  onFinalizeDraftTier: (tier: number) => void;
+  compact?: boolean;
+}
+
+export const MissingTiersGapCard: React.FC<MissingTiersGapCardProps> = ({
+  coverage,
+  selectedMissingTiers,
+  missingVariantCounts,
+  isStartingQuickGen,
+  activeJob,
+  isFinalizingDraftTier,
+  onToggleMissingTier,
+  onChangeVariantCount,
+  onQuickGenerate,
+  onFinalizeDraftTier,
+  compact = false,
+}) => {
+  if (coverage.missing_tiers.length === 0 && !activeJob) {
+    return null;
+  }
+
+  const generatableSelectedCount = coverage.missing_tiers.filter(
+    (m) => selectedMissingTiers[m.tier] && m.draft_versions_count === 0
+  ).length;
+
+  const isRunningJob =
+    isStartingQuickGen ||
+    (activeJob !== null && (activeJob.status === 'QUEUED' || activeJob.status === 'RUNNING'));
+
+  return (
+    <div className="bg-surface border border-border rounded-card p-4 sm:p-6 shadow-card space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border/70 pb-3">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <span className="pill pill-ember text-[10px]">
+              Informational Notice • Not an Error
+            </span>
+          </div>
+          <h2 className="font-heading font-bold text-base sm:text-lg text-ink flex items-center gap-2">
+            <Users className="w-4 h-4 text-ember shrink-0" />
+            <span>
+              {coverage.summary.missing_unassigned_count} Remaining Student
+              {coverage.summary.missing_unassigned_count === 1 ? '' : 's'} Across Missing Tiers
+            </span>
+          </h2>
+          <p className="text-xs text-ink/65 leading-relaxed">
+            You can assign matched students right now, or quick-generate matching sets below
+            {coverage.has_cached_pdf_text
+              ? ' using the already-scanned PDF text (no PDF re-scan needed).'
+              : ' directly from the Question Bank.'}
+          </p>
+        </div>
+      </div>
+
+      {/* Live Quick-Generate Progress Banner */}
+      {activeJob && (activeJob.status === 'QUEUED' || activeJob.status === 'RUNNING') && (
+        <div className="bg-forest text-white rounded-card p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-lime shrink-0" />
+              <span className="font-heading font-bold text-xs sm:text-sm">
+                {activeJob.current_stage || 'Generating missing tier papers...'}
+              </span>
+            </div>
+            <span className="pill pill-lime text-[10px]">
+              {activeJob.completed_chunks}/{activeJob.total_chunks} Tiers
+            </span>
+          </div>
+          <div className="w-full h-2 rounded-full bg-white/15 overflow-hidden">
+            <div
+              className="h-full bg-lime transition-all duration-500"
+              style={{
+                width: `${Math.min(
+                  100,
+                  Math.max(
+                    8,
+                    Math.round(
+                      ((activeJob.completed_chunks || 0) /
+                        Math.max(1, activeJob.total_chunks || 1)) *
+                        100
+                    )
+                  )
+                )}%`,
+              }}
+            />
+          </div>
+          <div className="flex items-center justify-between text-[11px] font-mono text-white/75">
+            <span>{activeJob.current_page_range || 'Zero PDF re-scan'}</span>
+            <span>~{activeJob.eta_seconds}s left</span>
+          </div>
+        </div>
+      )}
+
+      {activeJob && activeJob.status === 'FAILED' && (
+        <div className="rounded-card border border-ember/30 bg-ember/10 text-ember p-3.5 text-xs flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{activeJob.error_message || 'Missing-tier generation failed.'}</span>
+        </div>
+      )}
+
+      {/* Missing Tiers List */}
+      <div className="space-y-2.5">
+        {coverage.missing_tiers.map((m) => {
+          const hasDrafts = m.draft_versions_count > 0;
+          const isChecked = Boolean(selectedMissingTiers[m.tier]);
+          const varCount = missingVariantCounts[m.tier] ?? m.recommended_variant_count;
+
+          return (
+            <div
+              key={m.tier}
+              className="rounded-card border border-border bg-bg p-3.5 space-y-2.5"
+            >
+              <div
+                className={`flex ${
+                  compact
+                    ? 'flex-col gap-2.5'
+                    : 'flex-col sm:flex-row sm:items-center justify-between gap-3'
+                }`}
+              >
+                <div className="flex items-start gap-3 min-w-0">
+                  {!hasDrafts && (
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      disabled={isRunningJob}
+                      onChange={() => onToggleMissingTier(m.tier)}
+                      className="w-4 h-4 mt-1 rounded border-border accent-forest cursor-pointer shrink-0"
+                    />
+                  )}
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <ProficiencyBadge tier={m.tier} label={m.label} showOrder compact />
+                      <span className="pill pill-ember text-[10px]">
+                        {m.unassigned_students} Uncovered Student
+                        {m.unassigned_students === 1 ? '' : 's'}
+                      </span>
+                    </div>
+                    {m.student_preview.length > 0 && (
+                      <p className="text-[11px] text-ink/60 truncate">
+                        Students:{' '}
+                        {m.student_preview
+                          .map((s) =>
+                            s.first_name || s.last_name
+                              ? `${s.first_name} ${s.last_name}`.trim()
+                              : s.username
+                          )
+                          .join(', ')}
+                        {m.unassigned_students > m.student_preview.length
+                          ? ` +${m.unassigned_students - m.student_preview.length} more`
+                          : ''}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {hasDrafts ? (
+                  <button
+                    type="button"
+                    disabled={isFinalizingDraftTier === m.tier}
+                    onClick={() => onFinalizeDraftTier(m.tier)}
+                    className="px-3.5 py-2 rounded-pill bg-forest text-white font-heading font-semibold text-xs hover:bg-forest/90 inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0 min-h-[38px]"
+                  >
+                    {isFinalizingDraftTier === m.tier ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-lime" />
+                    )}
+                    <span>
+                      Finalize {m.draft_versions_count} Existing Draft
+                      {m.draft_versions_count === 1 ? '' : 's'}
+                    </span>
+                  </button>
+                ) : (
+                  <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 pl-7 sm:pl-0">
+                    <span className="text-[11px] font-heading font-semibold text-ink/70">
+                      Sets to create:
+                    </span>
+                    <div className="inline-flex items-center border border-border rounded-pill bg-surface overflow-hidden">
+                      <button
+                        type="button"
+                        disabled={isRunningJob || !isChecked || varCount <= 1}
+                        onClick={() => onChangeVariantCount(m.tier, varCount - 1)}
+                        className="px-2.5 py-1 text-xs font-bold text-ink hover:bg-surface-muted disabled:opacity-35 cursor-pointer min-h-[32px]"
+                      >
+                        -
+                      </button>
+                      <span className="px-2.5 text-xs font-mono font-bold text-ink min-w-[36px] text-center">
+                        {varCount}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isRunningJob || !isChecked || varCount >= 30}
+                        onClick={() => onChangeVariantCount(m.tier, varCount + 1)}
+                        className="px-2.5 py-1 text-xs font-bold text-ink hover:bg-surface-muted disabled:opacity-35 cursor-pointer min-h-[32px]"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {generatableSelectedCount > 0 && coverage.can_quick_generate && (
+        <div className="pt-1 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <span className="text-[11px] font-mono text-ink/60">
+            Difficulty calibrates automatically between existing tiers (1..10).
+          </span>
+          <button
+            type="button"
+            disabled={isRunningJob}
+            onClick={onQuickGenerate}
+            className="px-4 py-2.5 rounded-pill bg-ember text-white font-heading font-semibold text-xs hover:bg-ember/90 transition-colors shadow-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-55 min-h-[42px]"
+          >
+            {isRunningJob ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5 text-lime" />
+            )}
+            <span>
+              {isRunningJob
+                ? 'Generating Missing Tiers...'
+                : `Quick-Generate ${generatableSelectedCount} Missing Tier${
+                    generatableSelectedCount === 1 ? '' : 's'
+                  }`}
+            </span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface TieredDispatchResultBannerProps {
+  paperId: number;
+  result: TieredDeliveryDispatchResponse;
+  exportingKey: string | null;
+  onExportDocx: (versionId: number, target: 'paper' | 'answer-key') => void;
+}
+
+export const TieredDispatchResultBanner: React.FC<TieredDispatchResultBannerProps> = ({
+  paperId,
+  result,
+  exportingKey,
+  onExportDocx,
+}) => {
+  return (
+    <div className="bg-forest text-white rounded-card p-5 sm:p-7 shadow-float space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="pill pill-lime text-[10px] font-bold uppercase tracking-wider">
+          Batch #{result.batch_id.slice(0, 8)} • {result.deliveries_count} Set
+          {result.deliveries_count === 1 ? '' : 's'} Dispatched
+        </span>
+        <span className="text-xs font-mono text-white/80">
+          {result.mode === 'ONLINE'
+            ? `${result.assigned_students_total} Students Assigned`
+            : 'Print & Word Ready'}
+        </span>
+      </div>
+
+      <div className="space-y-1">
+        <h2 className="font-heading font-bold text-xl sm:text-2xl text-white">
+          {result.mode === 'ONLINE'
+            ? 'Tier-Locked Online Assignment Deployed'
+            : 'Customizable Tier Print Pack Ready'}
+        </h2>
+        <p className="text-xs sm:text-sm text-white/80">
+          {result.mode === 'ONLINE'
+            ? 'Students were randomly paired with paraphrased variants strictly matching their exact learning tier.'
+            : 'Selected tier variants have been registered for printing. Export Word papers or open clean print views below.'}
+        </p>
+      </div>
+
+      {result.remaining_unmatched_students_count > 0 && (
+        <div className="rounded-card bg-white/10 border border-white/20 p-3 text-xs text-white/90">
+          <strong>{result.remaining_unmatched_students_count}</strong> remaining student(s) in{' '}
+          {result.remaining_unmatched_tiers
+            .map((t) => `#${t.tier} ${t.label} (${t.student_count})`)
+            .join(', ')}{' '}
+          still need matching sets — you can quick-generate those tiers below anytime without duplicating already-assigned students.
+        </div>
+      )}
+
+      {/* Per-delivery cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+        {result.deliveries.map((d) => (
+          <div
+            key={d.id}
+            className="rounded-card bg-white/10 border border-white/15 p-3 flex flex-col justify-between gap-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="font-heading font-bold text-sm text-white">
+                  Set {d.version_label}
+                </span>
+                {d.proficiency_tier && (
+                  <span className="px-2 py-0.5 rounded-pill bg-lime text-ink text-[10px] font-bold">
+                    #{d.proficiency_tier} {d.proficiency_label}
+                  </span>
+                )}
+              </div>
+              {result.mode === 'ONLINE' && (
+                <span className="text-[11px] font-mono text-white/80">
+                  {d.assigned_students_count ?? d.assigned_students.length} student(s)
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {result.mode === 'ONLINE' ? (
+                <Link
+                  to={`/deliveries/${d.id}/results`}
+                  className="px-3 py-1 rounded-pill bg-ember text-white text-[11px] font-heading font-semibold hover:bg-ember/90 transition-colors"
+                >
+                  Results Roster →
+                </Link>
+              ) : (
+                <>
+                  <Link
+                    to={`/papers/${paperId}/versions/${d.paper_version}/print`}
+                    className="px-2.5 py-1 rounded-pill bg-lime text-ink text-[11px] font-heading font-semibold hover:bg-lime/90 inline-flex items-center gap-1"
+                  >
+                    <Printer className="w-3 h-3" />
+                    <span>Print</span>
+                  </Link>
+                  <button
+                    type="button"
+                    disabled={exportingKey === `${d.paper_version}-paper`}
+                    onClick={() => onExportDocx(d.paper_version, 'paper')}
+                    className="px-2.5 py-1 rounded-pill bg-surface text-ink text-[11px] font-heading font-semibold hover:bg-bg inline-flex items-center gap-1 cursor-pointer disabled:opacity-55"
+                  >
+                    <FileText className="w-3 h-3" />
+                    <span>Paper .docx</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingKey === `${d.paper_version}-answer-key`}
+                    onClick={() => onExportDocx(d.paper_version, 'answer-key')}
+                    className="px-2.5 py-1 rounded-pill bg-white/15 text-white text-[11px] font-heading font-semibold hover:bg-white/25 inline-flex items-center gap-1 cursor-pointer disabled:opacity-55"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>Key .docx</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};

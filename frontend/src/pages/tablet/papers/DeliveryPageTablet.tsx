@@ -229,6 +229,21 @@ export const DeliveryPageTablet: React.FC = () => {
         </div>
       )}
 
+      {!createdDelivery && version?.proficiency_tier && (
+        <div className="bg-surface border border-border rounded-card p-4 shadow-card flex items-center justify-between gap-3">
+          <div className="text-xs text-ink/80">
+            <span className="font-heading font-bold text-ink">Multi-Tier Class Assignment:</span>{' '}
+            Match all students in a class to their exact tier versions at once.
+          </div>
+          <Link
+            to={`/papers/${paperId}/deliver-tiered${selectedClassId ? `?class_id=${selectedClassId}` : ''}`}
+            className="px-4 py-2 rounded-pill bg-ember text-white font-heading font-semibold text-xs hover:bg-ember/90 shrink-0 min-h-[38px] inline-flex items-center"
+          >
+            Tiered Delivery →
+          </Link>
+        </div>
+      )}
+
       {!createdDelivery && (
         <form onSubmit={handleSubmit} className="space-y-6">
           {/* ── 2-Column Bento Reflow ── */}

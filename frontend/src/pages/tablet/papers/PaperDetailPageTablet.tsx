@@ -129,7 +129,7 @@ export const PaperDetailPageTablet: React.FC = () => {
           </div>
 
           {canCreatePaper && (
-            <div className="pt-2">
+            <div className="pt-2 space-y-2.5">
               <Link
                 to={`/papers/${paperId}/configure`}
                 id="new-version-btn"
@@ -137,6 +137,15 @@ export const PaperDetailPageTablet: React.FC = () => {
               >
                 <span>+ Configure New Version</span>
               </Link>
+              {hasCapability('ASSIGN_TEST') && versions.some((v) => Boolean(v.proficiency_tier)) && (
+                <Link
+                  to={`/papers/${paperId}/deliver-tiered`}
+                  id="tiered-deliver-btn"
+                  className="w-full py-3 px-4 text-xs font-heading font-semibold rounded-pill bg-ember text-white hover:bg-ember/90 active:scale-95 transition-all shadow-sm flex items-center justify-center gap-2 min-h-[44px]"
+                >
+                  <span>Assign &amp; Print by Tier →</span>
+                </Link>
+              )}
             </div>
           )}
         </div>

@@ -338,14 +338,30 @@ class AsyncTieredGenerationRunner:
                 {"tier": t, "variant_count": max(1, min(200, int(item.get("variant_count", 1))))}
             )
 
+        specs = dict(paper.specifications or {})
+        saved_base = dict(specs.get("tiered_base_constraints") or {})
         sanitized_base = _clean_constraints_for_storage(constraints_data)
 
-        # Persist base constraints on paper specifications so Phase 4 missing-tier catch-up
-        # can generate additional tiers (e.g. 3 & 4) in 1 click without re-entering rubric.
-        specs = dict(paper.specifications or {})
-        specs["tiered_base_constraints"] = sanitized_base
-        paper.specifications = specs
-        paper.save(update_fields=["specifications"])
+        if sanitized_base:
+            # Persist base constraints on paper specifications so Phase 4 missing-tier catch-up
+            # can generate additional tiers (e.g. 3 & 4) in 1 click without re-entering rubric.
+            specs["tiered_base_constraints"] = sanitized_base
+            paper.specifications = specs
+            paper.save(update_fields=["specifications"])
+        elif saved_base:
+            sanitized_base = saved_base
+        else:
+            # Fallback if existing paper was built via legacy configure without tiered_base_constraints
+            first_ver = paper.versions.order_by("id").first()
+            if first_ver and first_ver.constraints_used:
+                sanitized_base = _clean_constraints_for_storage(first_ver.constraints_used)
+            elif paper.total_question_count:
+                sanitized_base = {"quantity": int(paper.total_question_count)}
+            elif first_ver:
+                sanitized_base = {
+                    "quantity": max(1, len(first_ver.question_snapshot or [])),
+                    "total_marks": int(first_ver.total_marks or 0) or None,
+                }
 
         total_tiers = max(1, len(cleaned_configs))
         first_tier_label = get_proficiency_label(cleaned_configs[0]["tier"]) if cleaned_configs else "Tier"

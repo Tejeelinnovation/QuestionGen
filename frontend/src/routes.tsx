@@ -38,6 +38,7 @@ const PaperConfigurePage = React.lazy(() => import('./pages/papers/PaperConfigur
 const QuestionReviewPage = React.lazy(() => import('./pages/papers/QuestionReviewPage').then(m => ({ default: m.QuestionReviewPage })));
 const VersionDetailPage = React.lazy(() => import('./pages/papers/VersionDetailPage').then(m => ({ default: m.VersionDetailPage })));
 const DeliveryPage = React.lazy(() => import('./pages/papers/DeliveryPage').then(m => ({ default: m.DeliveryPage })));
+const TieredDeliveryPage = React.lazy(() => import('./pages/papers/TieredDeliveryPage').then(m => ({ default: m.TieredDeliveryPage })));
 const PrintViewPage = React.lazy(() => import('./pages/papers/PrintViewPage').then(m => ({ default: m.PrintViewPage })));
 const PaperDetailPage = React.lazy(() => import('./pages/papers/PaperDetailPage').then(m => ({ default: m.PaperDetailPage })));
 const ProfilePage = React.lazy(() => import('./pages/profile/ProfilePage').then(m => ({ default: m.ProfilePage })));
@@ -219,6 +220,14 @@ export const routes: RouteObject[] = [
         element: (
           <RequireCapability capability="ASSIGN_TEST">
             <DeliveryPage />
+          </RequireCapability>
+        ),
+      },
+      {
+        path: 'papers/:id/deliver-tiered',
+        element: (
+          <RequireCapability capability="ASSIGN_TEST">
+            <TieredDeliveryPage />
           </RequireCapability>
         ),
       },

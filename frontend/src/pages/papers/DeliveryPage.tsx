@@ -257,6 +257,24 @@ const DeliveryPageDesktop: React.FC = () => {
         </div>
       )}
 
+      {/* ── TIERED CLASS SHORTCUT ── */}
+      {!createdDelivery && version?.proficiency_tier && (
+        <div className="bg-surface border border-border rounded-card p-4 shadow-card flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs text-ink/80">
+            <span className="font-heading font-bold text-ink">
+              Assigning a whole multi-tier class?
+            </span>{' '}
+            This version targets Tier #{version.proficiency_tier}. Use Smart Tier-Matched Assignment to automatically match every student in your class and detect missing tiers.
+          </div>
+          <Link
+            to={`/papers/${paperId}/deliver-tiered${selectedClassId ? `?class_id=${selectedClassId}` : ''}`}
+            className="px-4 py-2 rounded-pill bg-ember text-white font-heading font-semibold text-xs hover:bg-ember/90 transition-colors shrink-0 self-start sm:self-auto"
+          >
+            Smart Tiered Delivery →
+          </Link>
+        </div>
+      )}
+
       {/* ── DELIVERY CONFIGURATION FORM ── */}
       {!createdDelivery && (
         <form onSubmit={handleSubmit} className="space-y-8">

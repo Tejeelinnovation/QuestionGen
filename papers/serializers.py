@@ -617,6 +617,7 @@ class DeliverySerializer(serializers.ModelSerializer):
             "assigned_students_count",
             "assigned_students_details",
             "my_attempt",
+            "batch_id",
             "available_from",
             "available_until",
             "created_by",
@@ -654,6 +655,89 @@ class DeliverySerializer(serializers.ModelSerializer):
             "score": float(attempt.score) if attempt.score is not None else 0.0,
             "max_score": float(attempt.max_score) if attempt.max_score is not None else float(obj.paper_version.total_marks),
         }
+
+
+class TieredDeliverConfigItemSerializer(serializers.Serializer):
+    tier = serializers.IntegerField(min_value=1, max_value=10)
+    variant_count = serializers.IntegerField(
+        required=False,
+        min_value=1,
+        max_value=50,
+        allow_null=True,
+        help_text="Optional cap on how many finalized sets from this tier to distribute or print.",
+    )
+    version_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+        default=list,
+        help_text="Optional explicit PaperVersion IDs to use within this tier.",
+    )
+
+
+class TieredDeliveryCreateSerializer(serializers.Serializer):
+    mode = serializers.ChoiceField(choices=DeliveryMode.choices, default=DeliveryMode.ONLINE)
+    class_section_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        help_text="Optional ClassSection ID whose students should be matched by learning tier.",
+    )
+    student_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+        default=list,
+        help_text="Optional explicit student IDs to include in tier matching.",
+    )
+    tiers = serializers.ListField(
+        child=serializers.IntegerField(min_value=1, max_value=10),
+        required=False,
+        default=list,
+        help_text="Optional subset of tiers (1-10) to include in this dispatch.",
+    )
+    tier_configs = TieredDeliverConfigItemSerializer(
+        many=True,
+        required=False,
+        default=list,
+        help_text="Optional per-tier variant count or explicit version ID customization.",
+    )
+    include_already_assigned = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text="When false (default), skips students already assigned an active/past delivery of this paper.",
+    )
+    status = serializers.ChoiceField(
+        choices=DeliveryStatus.choices,
+        required=False,
+        default=DeliveryStatus.ACTIVE,
+    )
+    available_from = serializers.DateTimeField(required=False, allow_null=True)
+    available_until = serializers.DateTimeField(required=False, allow_null=True)
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        mode = attrs.get("mode", DeliveryMode.ONLINE)
+        class_section_id = attrs.get("class_section_id")
+        student_ids = attrs.get("student_ids", [])
+
+        if class_section_id:
+            from schools.models import ClassSection  # noqa: PLC0415
+
+            cs = ClassSection.objects.filter(id=class_section_id).first()
+            if not cs:
+                raise serializers.ValidationError({"class_section_id": "Specified class section division does not exist."})
+            attrs["target_class"] = cs
+
+        if mode == DeliveryMode.ONLINE and not class_section_id and not student_ids:
+            raise serializers.ValidationError(
+                {"class_section_id": "Provide either class_section_id or student_ids for ONLINE tiered delivery."}
+            )
+
+        avail_from = attrs.get("available_from")
+        avail_until = attrs.get("available_until")
+        if avail_from and avail_until and avail_from > avail_until:
+            raise serializers.ValidationError(
+                {"available_until": "available_until must be after available_from."}
+            )
+
+        return attrs
 
 
 # ---------------------------------------------------------------------------

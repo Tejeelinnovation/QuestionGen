@@ -100,7 +100,15 @@ export const TieredVersionsBrowser: React.FC<TieredVersionsBrowserProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {hasTieredVersions && (
+            <Link
+              to={`/papers/${paperId}/deliver-tiered`}
+              className="px-3.5 py-1.5 rounded-pill bg-ember text-white hover:bg-ember/90 font-heading font-semibold text-xs inline-flex items-center gap-1.5 shadow-xs transition-colors"
+            >
+              <span>Assign / Print by Tier →</span>
+            </Link>
+          )}
           {canCreatePaper && draftCountInScope > 0 && (
             <button
               type="button"

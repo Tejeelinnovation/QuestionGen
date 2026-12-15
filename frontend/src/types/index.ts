@@ -394,9 +394,13 @@ export interface Delivery {
   paper_id?: number;
   paper_title?: string;
   version_label?: string;
+  proficiency_tier?: number | null;
+  proficiency_label?: string;
+  variant_index?: number;
   total_marks?: number;
   mode: 'PRINT' | 'ONLINE';
   status: string;
+  batch_id?: string | null;
   assigned_students: number[];
   assigned_students_count?: number;
   assigned_students_details?: Array<{ id: number; username: string; email: string }>;
@@ -409,6 +413,97 @@ export interface Delivery {
   created_by_username?: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface TierCoverageVersionItem {
+  id: number;
+  version_label: string;
+  variant_index: number;
+  total_marks: number;
+  question_count: number;
+}
+
+export interface MatchedTierCoverageItem {
+  tier: number;
+  label: string;
+  total_students: number;
+  unassigned_students: number;
+  already_assigned_students: number;
+  finalized_versions_count: number;
+  draft_versions_count: number;
+  recommended_variant_count: number;
+  versions: TierCoverageVersionItem[];
+}
+
+export interface MissingTierCoverageItem {
+  tier: number;
+  label: string;
+  total_students: number;
+  unassigned_students: number;
+  draft_versions_count: number;
+  draft_version_ids: number[];
+  recommended_variant_count: number;
+  student_preview: Array<{
+    id: number;
+    username: string;
+    first_name: string;
+    last_name: string;
+  }>;
+}
+
+export interface AvailablePaperTierItem {
+  tier: number;
+  label: string;
+  finalized_versions_count: number;
+  draft_versions_count: number;
+  total_students: number;
+  unassigned_students: number;
+  versions: TierCoverageVersionItem[];
+}
+
+export interface TierCoverageReport {
+  paper_id: number;
+  paper_title: string;
+  class_section_id: number | null;
+  class_section_name: string | null;
+  source_mode: string;
+  has_cached_pdf_text: boolean;
+  base_constraints_ready: boolean;
+  can_quick_generate: boolean;
+  legacy_finalized_count: number;
+  summary: {
+    total_students_in_scope: number;
+    already_assigned_count: number;
+    matched_students_count: number;
+    unassigned_matched_count: number;
+    missing_students_count: number;
+    missing_unassigned_count: number;
+  };
+  matched_tiers: MatchedTierCoverageItem[];
+  missing_tiers: MissingTierCoverageItem[];
+  available_paper_tiers: AvailablePaperTierItem[];
+}
+
+export interface TieredDeliveryDispatchResponse {
+  batch_id: string;
+  mode: 'ONLINE' | 'PRINT';
+  deliveries_count: number;
+  deliveries: Delivery[];
+  assigned_students_total: number;
+  already_skipped_count?: number;
+  tier_allocations: Array<{
+    tier: number;
+    label: string;
+    versions_dispatched: number;
+    students_assigned: number;
+  }>;
+  remaining_unmatched_tiers: Array<{
+    tier: number;
+    label: string;
+    student_count: number;
+    reason: string;
+  }>;
+  remaining_unmatched_students_count: number;
 }
 
 export interface AttemptQuestionItem {

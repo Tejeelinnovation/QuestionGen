@@ -314,6 +314,12 @@ class Delivery(TimestampedModel):
         blank=True,
         help_text="End of the availability window (optional).",
     )
+    batch_id = models.UUIDField(
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="Optional shared batch UUID grouping deliveries created in one tiered class dispatch.",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,

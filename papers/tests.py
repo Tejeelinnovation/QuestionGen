@@ -1883,6 +1883,238 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
         self.assertEqual(PaperVersion.objects.filter(paper=paper, proficiency_tier=3).count(), 2)
         self.assertEqual(PaperVersion.objects.filter(paper=paper, proficiency_tier=9).count(), 2)
 
+    def test_phase4_tier_coverage_gap_quick_gen_and_random_locked_delivery(self):
+        """
+        Phase 4: Class tier coverage reports matched & missing tiers cleanly without error,
+        dispatches random tier-locked ONLINE deliveries, supports quick-generating missing
+        intermediate tiers from cached PDF text, and supports customizable PRINT packs.
+        """
+        from unittest.mock import patch
+        from rest_framework.test import APIClient
+        from schools.models import ClassSection
+        from users.models import User, Capability, UserCapability
+        from papers.models import Delivery, DeliveryMode, GenerationJobStatus, VersionStatus
+        from papers.services.tiered_generation import AsyncTieredGenerationRunner
+
+        # Enroll a multi-tier class (Tiers 2, 3, 5)
+        classroom = ClassSection.objects.create(
+            standard=10,
+            section="A",
+            school=self.school,
+            class_teacher=self.teacher,
+        )
+        t2_students = [
+            User.objects.create_user(
+                username=f"st_t2_{i}",
+                password="pass",
+                role="Student",
+                school=self.school,
+                class_section=classroom,
+                proficiency_tier=2,
+                created_by=self.teacher,
+            )
+            for i in range(4)
+        ]
+        t3_students = [
+            User.objects.create_user(
+                username=f"st_t3_{i}",
+                password="pass",
+                role="Student",
+                school=self.school,
+                class_section=classroom,
+                proficiency_tier=3,
+                created_by=self.teacher,
+            )
+            for i in range(2)
+        ]
+        t5_students = [
+            User.objects.create_user(
+                username=f"st_t5_{i}",
+                password="pass",
+                role="Student",
+                school=self.school,
+                class_section=classroom,
+                proficiency_tier=5,
+                created_by=self.teacher,
+            )
+            for i in range(2)
+        ]
+
+        assign_cap, _ = Capability.objects.get_or_create(name="ASSIGN_TEST")
+        UserCapability.objects.get_or_create(user=self.teacher, capability=assign_cap)
+
+        paper = Paper.objects.create(
+            title="Calculus Tiered Exam",
+            created_by=self.teacher,
+            school=self.school,
+            subjects=["Mathematics"],
+            specifications={
+                "source_mode": "pdf",
+                "pdf_filename": "calc.pdf",
+                "pdf_page_count": 12,
+                "extracted_text": "--- [Page 1] ---\nLimits and derivatives. Evaluate d/dx(x^2) and integral of cos(x) dx. " * 12,
+                "tiered_base_constraints": {
+                    "quantity": 2,
+                    "total_marks": 4,
+                    "mark_distribution": [{"marks": 2, "count": 2, "question_types": ["MCQ"]}],
+                },
+            },
+            duration_minutes=45,
+        )
+
+        # Create finalized versions ONLY for Tiers 2 and 5 (leaving Tier 3 missing!)
+        for v_idx in (1, 2):
+            PaperVersion.objects.create(
+                paper=paper,
+                version_label=f"T2-S{v_idx}",
+                proficiency_tier=2,
+                variant_index=v_idx,
+                status=VersionStatus.FINALIZED,
+                question_snapshot=[
+                    {
+                        "question_id": 100 + v_idx,
+                        "question_text": f"Tier 2 Variant {v_idx}: What is derivative of x^2?",
+                        "question_type": "MCQ",
+                        "marks": 2,
+                        "difficulty": "EASY",
+                        "options": {"A": "2x", "B": "x", "C": "x^2", "D": "2"},
+                        "correct_answer": "A",
+                    }
+                ],
+            )
+        PaperVersion.objects.create(
+            paper=paper,
+            version_label="T5-S1",
+            proficiency_tier=5,
+            variant_index=1,
+            status=VersionStatus.FINALIZED,
+            question_snapshot=[
+                {
+                    "question_id": 501,
+                    "question_text": "Tier 5: Differentiate sin(2x).",
+                    "question_type": "MCQ",
+                    "marks": 2,
+                    "difficulty": "MEDIUM",
+                    "options": {"A": "2cos(2x)", "B": "cos(2x)", "C": "-2cos(2x)", "D": "2sin(2x)"},
+                    "correct_answer": "A",
+                }
+            ],
+        )
+
+        client = APIClient()
+        client.force_authenticate(user=self.teacher)
+
+        # 1. Coverage check detects Tiers 2 & 5 matched, Tier 3 missing (HTTP 200, NOT error)
+        cov_res = client.get(f"/api/papers/{paper.id}/tier-coverage/?class_section_id={classroom.id}")
+        self.assertEqual(cov_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(cov_res.data["summary"]["unassigned_matched_count"], 6)
+        self.assertEqual(cov_res.data["summary"]["missing_unassigned_count"], 2)
+        self.assertEqual([t["tier"] for t in cov_res.data["matched_tiers"]], [2, 5])
+        self.assertEqual([t["tier"] for t in cov_res.data["missing_tiers"]], [3])
+
+        # 2. Dispatch ONLINE to matched students first (Tiers 2 & 5), leaving Tier 3 remaining
+        dispatch_res = client.post(
+            f"/api/papers/{paper.id}/deliver-tiered/",
+            {"mode": "ONLINE", "class_section_id": classroom.id},
+            format="json",
+        )
+        self.assertEqual(dispatch_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(dispatch_res.data["assigned_students_total"], 6)
+        self.assertEqual(dispatch_res.data["remaining_unmatched_students_count"], 2)
+        self.assertEqual([u["tier"] for u in dispatch_res.data["remaining_unmatched_tiers"]], [3])
+
+        # Verify strict tier lock: Tier 2 students ONLY got T2-*, spread across both T2-S1 & T2-S2 (2 each)
+        t2_ids = {s.id for s in t2_students}
+        t3_ids = {s.id for s in t3_students}
+        t5_ids = {s.id for s in t5_students}
+
+        t2_deliveries = Delivery.objects.filter(
+            paper_version__paper=paper,
+            paper_version__proficiency_tier=2,
+            mode=DeliveryMode.ONLINE,
+        )
+        self.assertEqual(t2_deliveries.count(), 2)
+        assigned_t2_union = set()
+        for d in t2_deliveries:
+            d_ids = set(d.assigned_students.values_list("id", flat=True))
+            self.assertEqual(len(d_ids), 2)
+            self.assertTrue(d_ids.issubset(t2_ids))
+            self.assertFalse(d_ids & t3_ids)
+            self.assertFalse(d_ids & t5_ids)
+            assigned_t2_union |= d_ids
+        self.assertEqual(assigned_t2_union, t2_ids)
+
+        # 3. Quick-Generate missing Tier 3 using saved extracted_text + tiered_base_constraints
+        from generation.services.llm_generation import QuestionDraft
+        fake_llm_questions = [
+            QuestionDraft(
+                question_text="What is the derivative of 3x^2?",
+                question_type="MCQ",
+                marks=2.0,
+                difficulty="EASY",
+                learner_level="BEGINNER",
+                options={"A": "6x", "B": "3x", "C": "6", "D": "x^3"},
+                correct_answer="A",
+            ),
+            QuestionDraft(
+                question_text="Find integral of 2x dx.",
+                question_type="MCQ",
+                marks=2.0,
+                difficulty="EASY",
+                learner_level="BEGINNER",
+                options={"A": "x^2 + C", "B": "2 + C", "C": "2x^2 + C", "D": "x + C"},
+                correct_answer="A",
+            ),
+        ]
+        with patch("papers.services.tiered_generation.threading.Thread") as mock_thread, \
+             patch("generation.services.llm_generation.LLMQuestionGenerationService.generate_questions", return_value=fake_llm_questions):
+            mock_thread.return_value.start.return_value = None
+            qgen_res = client.post(
+                f"/api/papers/{paper.id}/generate-tiered-async/",
+                {"tier_configs": [{"tier": 3, "variant_count": 2}], "auto_finalize": True, "constraints": {}},
+                format="json",
+            )
+            self.assertEqual(qgen_res.status_code, status.HTTP_202_ACCEPTED)
+            q_job_id = qgen_res.data["job_id"]
+            AsyncTieredGenerationRunner.execute_job(q_job_id)
+
+        poll = client.get(f"/api/papers/{paper.id}/generation-jobs/{q_job_id}/")
+        self.assertEqual(poll.data["status"], GenerationJobStatus.COMPLETED)
+        self.assertEqual(PaperVersion.objects.filter(paper=paper, proficiency_tier=3, status=VersionStatus.FINALIZED).count(), 2)
+
+        # 4. Coverage now shows 6 already assigned, 2 Tier 3 unassigned ready, 0 missing
+        cov2 = client.get(f"/api/papers/{paper.id}/tier-coverage/?class_section_id={classroom.id}")
+        self.assertEqual(cov2.status_code, status.HTTP_200_OK)
+        self.assertEqual(cov2.data["summary"]["already_assigned_count"], 6)
+        self.assertEqual(cov2.data["summary"]["unassigned_matched_count"], 2)
+        self.assertEqual(cov2.data["summary"]["missing_unassigned_count"], 0)
+
+        # 5. Assign remaining Tier 3 students without duplicating already-assigned Tiers 2 & 5
+        rem_res = client.post(
+            f"/api/papers/{paper.id}/deliver-tiered/",
+            {"mode": "ONLINE", "class_section_id": classroom.id},
+            format="json",
+        )
+        self.assertEqual(rem_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(rem_res.data["assigned_students_total"], 2)
+        self.assertEqual(rem_res.data["already_skipped_count"], 6)
+        self.assertEqual(rem_res.data["remaining_unmatched_students_count"], 0)
+
+        # 6. Customizable PRINT pack with variant_count cap per tier
+        print_res = client.post(
+            f"/api/papers/{paper.id}/deliver-tiered/",
+            {
+                "mode": "PRINT",
+                "class_section_id": classroom.id,
+                "tiers": [2, 3],
+                "tier_configs": [{"tier": 2, "variant_count": 1}, {"tier": 3, "variant_count": 2}],
+            },
+            format="json",
+        )
+        self.assertEqual(print_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(print_res.data["mode"], "PRINT")
+        self.assertEqual(print_res.data["deliveries_count"], 3)
+
 
 
 

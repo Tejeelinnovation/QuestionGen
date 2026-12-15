@@ -74,6 +74,7 @@ from .serializers import (
     PaperVersionListSerializer,
     QuestionPreviewSerializer,
     SelectQuestionsRequestSerializer,
+    TieredDeliveryCreateSerializer,
     TieredGenerateRequestSerializer,
 )
 
@@ -1586,6 +1587,121 @@ class PaperFinalizeAllVersionsView(APIView):
                 "paper": PaperDetailSerializer(paper).data,
             },
             status=status.HTTP_200_OK,
+        )
+
+
+class PaperTierCoverageView(APIView):
+    """
+    GET /api/papers/{id}/tier-coverage/?class_section_id=1&student_ids=1,2,3
+
+    Returns matched vs missing student tiers for a class/selection against the Paper's
+    existing finalized versions, without raising errors on uncovered tiers.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        if not request.user.has_capability("ASSIGN_TEST") and not request.user.has_capability("CREATE_PAPER"):
+            return Response(
+                {"detail": "You do not have permission to inspect paper delivery coverage."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        paper = get_scoped_papers(request.user).filter(pk=pk).first()
+        if not paper:
+            return Response({"detail": "Paper not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        class_section = None
+        raw_class_id = request.query_params.get("class_section_id") or request.query_params.get("class_id")
+        if raw_class_id:
+            try:
+                cs_id = int(raw_class_id)
+            except (TypeError, ValueError):
+                return Response({"detail": "Invalid class_section_id."}, status=status.HTTP_400_BAD_REQUEST)
+            from schools.models import ClassSection  # noqa: PLC0415
+
+            class_section = ClassSection.objects.filter(pk=cs_id).first()
+            if not class_section:
+                return Response({"detail": "Specified class section does not exist."}, status=status.HTTP_404_NOT_FOUND)
+
+        raw_student_ids = request.query_params.get("student_ids", "")
+        student_ids: list[int] = []
+        if raw_student_ids.strip():
+            for chunk in raw_student_ids.split(","):
+                chunk = chunk.strip()
+                if chunk.isdigit():
+                    student_ids.append(int(chunk))
+
+        from papers.services.tiered_delivery import compute_tier_coverage
+
+        try:
+            report = compute_tier_coverage(
+                paper=paper,
+                user=request.user,
+                class_section=class_section,
+                student_ids=student_ids or None,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(report, status=status.HTTP_200_OK)
+
+
+class PaperTieredDeliverView(APIView):
+    """
+    POST /api/papers/{id}/deliver-tiered/
+
+    Randomly assigns finalized paraphrased versions within each student's exact
+    proficiency_tier (ONLINE mode), or creates customizable PRINT Delivery packs.
+    Returns matched dispatch results + non-blocking remaining_unmatched_tiers info.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        if not request.user.has_capability("ASSIGN_TEST"):
+            return Response(
+                {"detail": "You do not have the 'ASSIGN_TEST' capability required for this action."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        paper = get_scoped_papers(request.user).filter(pk=pk).first()
+        if not paper:
+            return Response({"detail": "Paper not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        serializer = TieredDeliveryCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        from papers.services.tiered_delivery import execute_tiered_delivery
+
+        try:
+            result = execute_tiered_delivery(
+                paper=paper,
+                user=request.user,
+                validated_data=serializer.validated_data,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        deliveries_data = DeliverySerializer(
+            result["deliveries"],
+            many=True,
+            context={"request": request},
+        ).data
+
+        return Response(
+            {
+                "batch_id": result["batch_id"],
+                "mode": result["mode"],
+                "deliveries_count": len(deliveries_data),
+                "deliveries": deliveries_data,
+                "assigned_students_total": result["assigned_students_total"],
+                "already_skipped_count": result.get("already_skipped_count", 0),
+                "tier_allocations": result["tier_allocations"],
+                "remaining_unmatched_tiers": result["remaining_unmatched_tiers"],
+                "remaining_unmatched_students_count": result["remaining_unmatched_students_count"],
+            },
+            status=status.HTTP_201_CREATED,
         )
 
 
