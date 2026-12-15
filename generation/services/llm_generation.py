@@ -127,6 +127,7 @@ class LLMQuestionGenerationService(QuestionGenerationService):
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         paced: bool = False,
         paced_delay_sec: float = 4.5,
+        should_cancel: Optional[Callable[[], bool]] = None,
     ) -> List[QuestionDraft]:
         """
         Generate candidate questions using LLM with full-PDF page chunking,
@@ -164,8 +165,14 @@ class LLMQuestionGenerationService(QuestionGenerationService):
         covered_question_summaries: List[str] = []
         total_batches = len(batches)
         last_api_call_at = 0.0
+        loop_started_at = time.monotonic()
+
+        from papers.services.job_utils import JobCancelledError, sleep_with_cancel
 
         for b_idx, b_spec in enumerate(batches):
+            if should_cancel and should_cancel():
+                raise JobCancelledError("Cancelled by user.")
+
             b_qty = b_spec["quantity"]
             b_constraints = b_spec["constraints"]
             chunk_text = b_constraints.get("_chunk_text")
@@ -173,7 +180,11 @@ class LLMQuestionGenerationService(QuestionGenerationService):
 
             if progress_callback:
                 try:
-                    est_rem = max(3, int((total_batches - b_idx) * (paced_delay_sec + 4.0)))
+                    if b_idx > 0:
+                        avg_batch = (time.monotonic() - loop_started_at) / b_idx
+                    else:
+                        avg_batch = paced_delay_sec + 4.5
+                    est_rem = max(2, int((total_batches - b_idx) * avg_batch))
                     progress_callback(
                         {
                             "completed_chunks": b_idx,
@@ -201,12 +212,12 @@ class LLMQuestionGenerationService(QuestionGenerationService):
                                     "page_range": page_range_label,
                                     "stage": f"Pacing {sleep_needed:.1f}s to respect Gemini RPM limit before {page_range_label}...",
                                     "questions_drafted": len(all_parsed_drafts),
-                                    "eta_seconds": max(3, int((total_batches - b_idx) * (paced_delay_sec + 4.0))),
+                                    "eta_seconds": max(2, int((total_batches - b_idx) * ((time.monotonic() - loop_started_at) / max(1, b_idx)))),
                                 }
                             )
                         except Exception:
                             pass
-                    time.sleep(sleep_needed)
+                    sleep_with_cancel(sleep_needed, should_cancel)
 
             # Calculate Token Budget for this specific batch
             budget_report = self.budget_manager.calculate_budget(
@@ -233,7 +244,7 @@ class LLMQuestionGenerationService(QuestionGenerationService):
             )
 
             last_api_call_at = time.monotonic()
-            raw_response = self._call_llm_provider(user_prompt)
+            raw_response = self._call_llm_provider(user_prompt, should_cancel=should_cancel)
             batch_drafts = []
             if raw_response:
                 batch_drafts = self._parse_llm_response(raw_response, chapter_id, b_constraints)
@@ -275,7 +286,8 @@ class LLMQuestionGenerationService(QuestionGenerationService):
             if progress_callback:
                 try:
                     rem_batches = total_batches - (b_idx + 1)
-                    est_rem = max(0, int(rem_batches * (paced_delay_sec + 4.0)))
+                    avg_batch = (time.monotonic() - loop_started_at) / (b_idx + 1)
+                    est_rem = max(0, int(rem_batches * avg_batch))
                     progress_callback(
                         {
                             "completed_chunks": b_idx + 1,
@@ -753,12 +765,19 @@ SOURCE CHAPTER MATERIAL:
 Generate exactly {quantity} questions strictly conforming to the JSON schema. Return ONLY valid JSON array.
 """
 
-    def _call_llm_provider(self, user_prompt: str) -> Optional[str]:
+    def _call_llm_provider(
+        self,
+        user_prompt: str,
+        *,
+        timeout_sec: int = 90,
+        fast_failover_on_503: bool = True,
+        should_cancel: Optional[Callable[[], bool]] = None,
+    ) -> Optional[str]:
         """
         Executes request against the primary LLM provider (Gemini API).
-        Implements multi-model fallback, retry logic, and 60s timeout.
+        Implements multi-model fallback, fast 503 failover, and cancellation checks.
         """
-        import time
+        from papers.services.job_utils import JobCancelledError, sleep_with_cancel
 
         primary_model = self.model_name.replace("models/", "")
         # Automatically upgrade deprecated model aliases to active production models
@@ -772,7 +791,11 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                 seen.add(m)
                 deduped_models.append(m)
 
+        max_attempts = 2 if fast_failover_on_503 else 3
+
         for model_idx, model in enumerate(deduped_models):
+            if should_cancel and should_cancel():
+                raise JobCancelledError("Cancelled by user.")
             if model_idx > 0:
                 record_model_switch(
                     deduped_models[model_idx - 1],
@@ -797,9 +820,11 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                 },
             }
 
-            for attempt in range(3):
+            for attempt in range(max_attempts):
+                if should_cancel and should_cancel():
+                    raise JobCancelledError("Cancelled by user.")
                 try:
-                    resp = requests.post(url, json=payload, timeout=120)
+                    resp = requests.post(url, json=payload, timeout=timeout_sec)
                     if resp.status_code == 200:
                         res_data = resp.json()
                         record_gemini_call(
@@ -821,8 +846,14 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                             error_message=f"HTTP {resp.status_code}",
                             cooldown_seconds=60.0,
                         )
-                        logger.warning(f"Demand throttle (HTTP {resp.status_code}) on model {model}. Retrying after backoff...")
-                        time.sleep(3 * (attempt + 1))
+                        logger.warning(f"Demand throttle (HTTP {resp.status_code}) on model {model}. Failing over / retrying cleanly...")
+                        if fast_failover_on_503 and resp.status_code == 503:
+                            # Switch immediately to next healthy fallback model after 1 brief check
+                            if attempt == 0:
+                                sleep_with_cancel(1.5, should_cancel)
+                                continue
+                            break
+                        sleep_with_cancel(2.5 * (attempt + 1), should_cancel)
                         continue
                     else:
                         record_gemini_call(
@@ -843,7 +874,7 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                         cooldown_seconds=60.0,
                     )
                     logger.warning(f"Network error on model {model} (attempt {attempt + 1}): {e}")
-                    time.sleep(2 * (attempt + 1))
+                    sleep_with_cancel(1.5 * (attempt + 1), should_cancel)
 
         return None
 

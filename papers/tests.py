@@ -2233,6 +2233,113 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
         self.assertEqual(client.get(f"/api/papers/{paper.id}/delivery-summary/").status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual(client.get(f"/api/papers/{paper.id}/export-tiered-zip/").status_code, status.HTTP_404_NOT_FOUND)
 
+    def test_cancel_pdf_inspection_and_preserve_pdf_context_on_generation_cancel(self):
+        """
+        Verify cancelling an active PDF inspection stops background scanning & removes temp file,
+        and cancelling a paper generation job stops Gemini while keeping Paper PDF data intact.
+        """
+        import os
+        from unittest.mock import patch
+        import pymupdf
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from rest_framework.test import APIClient
+        from papers.models import GenerationJobStatus, PdfInspectionJob, PaperGenerationJob, VersionStatus
+        from papers.services.async_inspector import AsyncPdfInspectionRunner
+        from papers.services.tiered_generation import AsyncTieredGenerationRunner
+
+        # 1. Start PDF inspection job (mock thread spawn so test stays deterministic)
+        doc = pymupdf.open()
+        for idx in range(3):
+            page = doc.new_page()
+            page.insert_text((72, 72), f"Sample Physics page {idx + 1} kinematics F = ma.")
+        pdf_bytes = doc.tobytes()
+        doc.close()
+
+        client = APIClient()
+        client.force_authenticate(user=self.teacher)
+        upload = SimpleUploadedFile("cancel_test.pdf", pdf_bytes, content_type="application/pdf")
+
+        with patch("papers.services.async_inspector.threading.Thread") as mock_insp_thread:
+            mock_insp_thread.return_value.start.return_value = None
+            res = client.post("/api/papers/inspect-pdf-async/", {"file": upload}, format="multipart")
+            self.assertEqual(res.status_code, status.HTTP_202_ACCEPTED)
+            insp_job_id = res.data["job_id"]
+            temp_path = mock_insp_thread.call_args.kwargs.get("args", mock_insp_thread.call_args[1].get("args"))[1]
+
+        # Another teacher cannot cancel this inspection job
+        client.force_authenticate(user=self.other_teacher)
+        self.assertEqual(client.post(f"/api/papers/inspect-jobs/{insp_job_id}/cancel/").status_code, status.HTTP_404_NOT_FOUND)
+
+        # Owner cancels inspection job; runner skips scan and frees temp file
+        client.force_authenticate(user=self.teacher)
+        cancel_insp = client.post(f"/api/papers/inspect-jobs/{insp_job_id}/cancel/")
+        self.assertEqual(cancel_insp.status_code, status.HTTP_200_OK)
+        self.assertEqual(cancel_insp.data["status"], GenerationJobStatus.CANCELLED)
+
+        AsyncPdfInspectionRunner.execute_job(insp_job_id, temp_path)
+        insp_job = PdfInspectionJob.objects.get(pk=insp_job_id)
+        self.assertEqual(insp_job.status, GenerationJobStatus.CANCELLED)
+        self.assertFalse(os.path.exists(temp_path))
+
+        # 2. Generation cancel stops Gemini and preserves uploaded PDF data + existing versions
+        pdf_paper = Paper.objects.create(
+            title="Preserved PDF Context Paper",
+            created_by=self.teacher,
+            school=self.school,
+            subjects=["Physics"],
+            specifications={
+                "source_mode": "pdf",
+                "pdf_filename": "chapter_optics.pdf",
+                "pdf_page_count": 20,
+                "extracted_text": "--- [Page 1] ---\nSnell law of refraction and lens formula.",
+                "attached_diagrams": [{"figure_id": "fig_1", "caption": "Converging lens"}],
+            },
+        )
+        existing_ver = PaperVersion.objects.create(
+            paper=pdf_paper,
+            version_label="T2-S1",
+            proficiency_tier=2,
+            variant_index=1,
+            status=VersionStatus.FINALIZED,
+            question_snapshot=[
+                {
+                    "question_id": 1,
+                    "question_text": "State Snell's law.",
+                    "question_type": "SHORT_ANSWER",
+                    "marks": 2,
+                    "difficulty": "EASY",
+                    "options": None,
+                    "correct_answer": "n1 sin(i) = n2 sin(r)",
+                }
+            ],
+        )
+
+        with patch("papers.services.tiered_generation.threading.Thread") as mock_gen_thread:
+            mock_gen_thread.return_value.start.return_value = None
+            gen_res = client.post(
+                f"/api/papers/{pdf_paper.id}/generate-tiered-async/",
+                {"tier_configs": [{"tier": 5, "variant_count": 3}], "auto_finalize": True, "constraints": {"quantity": 2}},
+                format="json",
+            )
+            self.assertEqual(gen_res.status_code, status.HTTP_202_ACCEPTED)
+            self.assertEqual(gen_res.data["source_mode"], "pdf")
+            gen_job_id = gen_res.data["job_id"]
+
+        cancel_gen = client.post(f"/api/papers/{pdf_paper.id}/generation-jobs/{gen_job_id}/cancel/")
+        self.assertEqual(cancel_gen.status_code, status.HTTP_200_OK)
+        self.assertEqual(cancel_gen.data["status"], GenerationJobStatus.CANCELLED)
+
+        with patch("generation.services.llm_generation.LLMQuestionGenerationService.generate_questions") as mock_llm:
+            AsyncTieredGenerationRunner.execute_job(gen_job_id)
+            mock_llm.assert_not_called()
+
+        pdf_paper.refresh_from_db()
+        self.assertEqual(pdf_paper.specifications["pdf_filename"], "chapter_optics.pdf")
+        self.assertIn("Snell law", pdf_paper.specifications["extracted_text"])
+        self.assertEqual(len(pdf_paper.specifications["attached_diagrams"]), 1)
+        self.assertTrue(PaperVersion.objects.filter(pk=existing_ver.id).exists())
+        self.assertEqual(PaperGenerationJob.objects.get(pk=gen_job_id).status, GenerationJobStatus.CANCELLED)
+
 
 
 

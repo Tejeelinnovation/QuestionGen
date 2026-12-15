@@ -1,28 +1,70 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import type { AsyncPdfInspectionJob } from '../../../api/papers';
 import { useBreakpoint } from '../../../hooks/useBreakpoint';
-import { Clock, FileSearch, Image as ImageIcon, Loader2, ScanText } from 'lucide-react';
+import { Clock, FileSearch, Image as ImageIcon, Loader2, ScanText, X } from 'lucide-react';
 
 interface PdfInspectionProgressProps {
   job: AsyncPdfInspectionJob;
+  onCancel?: () => void;
+  isCancelling?: boolean;
 }
 
-export const PdfInspectionProgress: React.FC<PdfInspectionProgressProps> = ({ job }) => {
+export const PdfInspectionProgress: React.FC<PdfInspectionProgressProps> = ({
+  job,
+  onCancel,
+  isCancelling = false,
+}) => {
   const breakpoint = useBreakpoint();
   const totalPages = Math.max(1, job.total_pages || 1);
   const processedPages = Math.min(totalPages, Math.max(0, job.processed_pages || 0));
   const pct =
     job.status === 'COMPLETED'
       ? 100
-      : Math.min(98, Math.max(4, Math.round((processedPages / totalPages) * 100)));
+      : processedPages === 0
+        ? 0
+        : Math.min(99, Math.round((processedPages / totalPages) * 100));
+
+  const [displayEta, setDisplayEta] = useState<number>(job.eta_seconds || 0);
+
+  useEffect(() => {
+    setDisplayEta(Math.max(0, job.eta_seconds || 0));
+  }, [job.eta_seconds, job.processed_pages, job.status]);
+
+  useEffect(() => {
+    if (job.status !== 'RUNNING' && job.status !== 'QUEUED') return;
+    const timer = window.setInterval(() => {
+      setDisplayEta((prev) => (prev > 1 ? prev - 1 : prev));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [job.status]);
 
   const formatEta = (sec: number) => {
-    if (!sec || sec <= 0) return 'Finishing...';
+    if (processedPages === 0 && !sec) return 'Measuring speed...';
+    if (sec <= 0) return 'Finishing...';
     if (sec < 60) return `~${sec}s left`;
     const m = Math.floor(sec / 60);
     const s = sec % 60;
     return `~${m}m ${s}s left`;
   };
+
+  const renderCancelBtn = (compact = false) =>
+    onCancel ? (
+      <button
+        type="button"
+        disabled={isCancelling}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onCancel();
+        }}
+        className={`rounded-pill border border-white/25 bg-white/15 text-white hover:bg-ember hover:border-ember font-heading font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60 shrink-0 ${
+          compact ? 'px-2.5 py-1 text-[10px]' : 'px-3 py-1 text-[11px]'
+        }`}
+      >
+        <X className="w-3 h-3" />
+        <span>{isCancelling ? 'Stopping...' : 'Cancel Scan'}</span>
+      </button>
+    ) : null;
 
   // Mobile: compact high-contrast card
   if (breakpoint === 'mobile') {
@@ -35,9 +77,12 @@ export const PdfInspectionProgress: React.FC<PdfInspectionProgressProps> = ({ jo
               Scanning PDF ({pct}%)
             </span>
           </div>
-          <span className="font-mono text-[10px] text-lime shrink-0">
-            {processedPages}/{totalPages} pgs
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="font-mono text-[10px] text-lime">
+              {processedPages}/{totalPages} pgs
+            </span>
+            {renderCancelBtn(true)}
+          </div>
         </div>
 
         <div className="h-2 w-full rounded-pill bg-ink/30 overflow-hidden">
@@ -49,7 +94,7 @@ export const PdfInspectionProgress: React.FC<PdfInspectionProgressProps> = ({ jo
 
         <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-white/80">
           <span className="truncate">{job.current_stage}</span>
-          <span className="shrink-0">{formatEta(job.eta_seconds)}</span>
+          <span className="shrink-0">{formatEta(displayEta)}</span>
         </div>
 
         <div className="flex items-center gap-3 text-[10px] font-mono text-white/75 pt-1 border-t border-white/15">
@@ -76,7 +121,24 @@ export const PdfInspectionProgress: React.FC<PdfInspectionProgressProps> = ({ jo
               <div className="font-mono text-[10px] text-ink/65 truncate">{job.current_stage}</div>
             </div>
           </div>
-          <span className="pill pill-forest text-[11px] font-bold shrink-0">{pct}%</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="pill pill-forest text-[11px] font-bold">{pct}%</span>
+            {onCancel && (
+              <button
+                type="button"
+                disabled={isCancelling}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onCancel();
+                }}
+                className="px-3 py-1 rounded-pill border border-border bg-bg text-ink/80 hover:bg-ember hover:text-white hover:border-ember text-[11px] font-heading font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <X className="w-3 h-3" />
+                <span>{isCancelling ? 'Stopping...' : 'Cancel'}</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="h-2 w-full rounded-pill bg-surface-muted overflow-hidden">
@@ -93,7 +155,7 @@ export const PdfInspectionProgress: React.FC<PdfInspectionProgressProps> = ({ jo
           </div>
           <div className="p-2 rounded-card bg-bg border border-border flex items-center justify-between">
             <span className="text-ink/60">Figures / ETA</span>
-            <span className="font-bold text-forest">{job.figures_found} • {formatEta(job.eta_seconds)}</span>
+            <span className="font-bold text-forest">{job.figures_found} • {formatEta(displayEta)}</span>
           </div>
         </div>
       </div>
@@ -116,7 +178,10 @@ export const PdfInspectionProgress: React.FC<PdfInspectionProgressProps> = ({ jo
             <p className="font-mono text-[11px] text-white/75 truncate">{job.current_stage}</p>
           </div>
         </div>
-        <span className="font-heading font-bold text-base text-lime shrink-0">{pct}%</span>
+        <div className="flex items-center gap-2.5 shrink-0">
+          <span className="font-heading font-bold text-base text-lime">{pct}%</span>
+          {renderCancelBtn(false)}
+        </div>
       </div>
 
       <div className="p-4 space-y-3">
@@ -158,14 +223,10 @@ export const PdfInspectionProgress: React.FC<PdfInspectionProgressProps> = ({ jo
               <span>Estimated Time</span>
             </div>
             <div className="font-heading font-bold text-sm text-ink mt-0.5">
-              {formatEta(job.eta_seconds)}
+              {formatEta(displayEta)}
             </div>
           </div>
         </div>
-
-        <p className="text-[11px] text-ink/65">
-          Every page (handwritten OCR &amp; diagrams) is processed one page at a time in the background so large 100+ page notes never crash or time out.
-        </p>
       </div>
     </div>
   );

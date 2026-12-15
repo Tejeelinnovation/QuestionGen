@@ -12,6 +12,7 @@ interface UseAsyncPaperGenerationOptions {
   onCompleted: (questions: QuestionPreview[], constraints: SelectQuestionsConstraints) => void;
   onTieredCompleted?: (job: AsyncGenerationJob) => void;
   onError: (message: string) => void;
+  onCancelled?: () => void;
 }
 
 export function useAsyncPaperGeneration({
@@ -19,8 +20,10 @@ export function useAsyncPaperGeneration({
   onCompleted,
   onTieredCompleted,
   onError,
+  onCancelled,
 }: UseAsyncPaperGenerationOptions) {
   const [activeJob, setActiveJob] = useState<AsyncGenerationJob | null>(null);
+  const [isCancelling, setIsCancelling] = useState<boolean>(false);
   const lastConstraintsRef = useRef<SelectQuestionsConstraints | null>(null);
   const lastTieredRef = useRef<{
     tier_configs: TierGenerationConfig[];
@@ -73,6 +76,10 @@ export function useAsyncPaperGeneration({
         } else if (job.status === 'FAILED') {
           stopPolling();
           onError(job.error_message || 'Async paper generation failed.');
+        } else if (job.status === 'CANCELLED') {
+          stopPolling();
+          setActiveJob(null);
+          onCancelled?.();
         }
       } catch (err: any) {
         if (!mountedRef.current) return;
@@ -85,12 +92,13 @@ export function useAsyncPaperGeneration({
         }
       }
     },
-    [paperId, onCompleted, onTieredCompleted, onError, stopPolling]
+    [paperId, onCancelled, onCompleted, onTieredCompleted, onError, stopPolling]
   );
 
   const startGeneration = useCallback(
     async (constraints: SelectQuestionsConstraints) => {
       stopPolling();
+      setIsCancelling(false);
       lastTieredRef.current = null;
       lastConstraintsRef.current = constraints;
       const job = await papersApi.startAsyncGeneration(paperId, constraints);
@@ -104,7 +112,7 @@ export function useAsyncPaperGeneration({
 
       pollTimerRef.current = window.setInterval(() => {
         void pollStatus(job.job_id);
-      }, 4500);
+      }, 2500);
     },
     [paperId, pollStatus, stopPolling, onCompleted]
   );
@@ -116,6 +124,7 @@ export function useAsyncPaperGeneration({
       constraints: SelectQuestionsConstraints;
     }) => {
       stopPolling();
+      setIsCancelling(false);
       lastConstraintsRef.current = null;
       lastTieredRef.current = {
         tier_configs: payload.tier_configs,
@@ -133,10 +142,27 @@ export function useAsyncPaperGeneration({
 
       pollTimerRef.current = window.setInterval(() => {
         void pollStatus(job.job_id);
-      }, 4500);
+      }, 2500);
     },
     [paperId, pollStatus, stopPolling, onTieredCompleted]
   );
+
+  const cancelGeneration = useCallback(async () => {
+    const activeId = activeJob?.job_id;
+    if (!activeId || isCancelling) return;
+    setIsCancelling(true);
+    stopPolling();
+    try {
+      await papersApi.cancelGenerationJob(paperId, activeId);
+    } catch {
+      // Non-fatal if job already finished
+    }
+    if (mountedRef.current) {
+      setActiveJob(null);
+      setIsCancelling(false);
+      onCancelled?.();
+    }
+  }, [activeJob?.job_id, isCancelling, onCancelled, paperId, stopPolling]);
 
   const retryGeneration = useCallback(async () => {
     try {
@@ -154,15 +180,18 @@ export function useAsyncPaperGeneration({
   const dismissJob = useCallback(() => {
     stopPolling();
     setActiveJob(null);
+    setIsCancelling(false);
   }, [stopPolling]);
 
   return {
     activeJob,
+    isCancelling,
     isRunningAsync: Boolean(
       activeJob && (activeJob.status === 'QUEUED' || activeJob.status === 'RUNNING')
     ),
     startGeneration,
     startTieredGeneration,
+    cancelGeneration,
     retryGeneration,
     dismissJob,
   };

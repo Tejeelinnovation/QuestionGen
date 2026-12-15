@@ -19,6 +19,7 @@ import gc
 import logging
 import re
 import threading
+import time
 from typing import Any, Callable, Dict, List, Optional
 
 from django.db import close_old_connections, transaction
@@ -41,7 +42,7 @@ from papers.models import (
     get_next_version_label,
 )
 from papers.services.async_generator import _GENERATION_SEMAPHORE, format_drafts_for_review
-from papers.services.job_utils import start_job_heartbeat
+from papers.services.job_utils import JobCancelledError, is_job_cancelled, start_job_heartbeat
 from users.tiers import get_proficiency_label
 
 logger = logging.getLogger(__name__)
@@ -152,11 +153,16 @@ def generate_tier_versions_for_paper(
     user: Any,
     auto_finalize: bool = False,
     extracted_text: str = "",
+    should_cancel: Optional[Callable[[], bool]] = None,
+    sub_progress_callback: Optional[Callable[[str, int, int], None]] = None,
 ) -> Dict[str, Any]:
     """
     Generate 1 master + `variant_count` paraphrased/inverted PaperVersion records
     for a single exact `tier` (1..10). Uses saved PDF text if present, else Syllabus QBM.
     """
+    if should_cancel and should_cancel():
+        raise JobCancelledError("Cancelled by user.")
+
     tier = max(1, min(10, int(tier)))
     variant_count = max(1, min(200, int(variant_count)))
     tier_constraints = build_tier_constraints(base_constraints, tier)
@@ -196,7 +202,8 @@ def generate_tier_versions_for_paper(
             chapter=paper.chapter,
             constraints=llm_constraints,
             paced=True,
-            paced_delay_sec=4.2,
+            paced_delay_sec=3.0,
+            should_cancel=should_cancel,
         )
         master_questions = format_drafts_for_review(drafts, paper)
     else:
@@ -205,6 +212,12 @@ def generate_tier_versions_for_paper(
             tier_constraints=tier_constraints,
             user=user,
         )
+
+    if should_cancel and should_cancel():
+        raise JobCancelledError("Cancelled by user.")
+
+    if sub_progress_callback:
+        sub_progress_callback("master", 1, 1)
 
     if not master_questions:
         raise ValueError(f"Could not assemble questions for {get_proficiency_label(tier)} (Tier {tier}).")
@@ -236,8 +249,16 @@ def generate_tier_versions_for_paper(
         variants_map = ParaphraseAndInversionService.generate_question_variants_map(
             sanitized_master,
             variants_per_question=variants_per_q,
-            paced_delay_sec=4.2,
+            paced_delay_sec=1.5,
+            should_cancel=should_cancel,
+            progress_callback=(
+                lambda b_i, b_tot: sub_progress_callback("paraphrase", b_i, b_tot)
+                if sub_progress_callback
+                else None
+            ),
         )
+        if should_cancel and should_cancel():
+            raise JobCancelledError("Cancelled by user.")
         bundles = VariantPaperBuilder.build_paper_variants(
             sanitized_master,
             variant_count=variant_count,
@@ -246,6 +267,9 @@ def generate_tier_versions_for_paper(
         )
     else:
         bundles = [{"variant_index": 1, "proficiency_tier": tier, "questions": sanitized_master}]
+
+    if should_cancel and should_cancel():
+        raise JobCancelledError("Cancelled by user.")
 
     target_status = VersionStatus.FINALIZED if auto_finalize else VersionStatus.DRAFT
     stored_constraints = _clean_constraints_for_storage(tier_constraints)
@@ -413,8 +437,11 @@ class AsyncTieredGenerationRunner:
                 .filter(pk=job_id)
                 .first()
             )
-            if not job:
+            if not job or job.status == GenerationJobStatus.CANCELLED:
                 return
+
+            def should_cancel() -> bool:
+                return is_job_cancelled(PaperGenerationJob, job_id)
 
             paper = job.paper
             cfg = dict(job.constraints or {})
@@ -422,14 +449,30 @@ class AsyncTieredGenerationRunner:
             auto_finalize = bool(cfg.get("auto_finalize", False))
             base_constraints = dict(cfg.get("base_constraints") or {})
 
+            # Compute granular sub-steps across all selected tiers for accurate live progress % & ETA
+            est_qty = int(
+                base_constraints.get("total_question_count")
+                or base_constraints.get("quantity")
+                or paper.total_question_count
+                or sum(int(t.get("count", 0)) for t in (base_constraints.get("mark_distribution") or []))
+                or 8
+            )
+            paraphrase_batches_est = max(1, (est_qty + 7) // 8)
+            total_units = sum(
+                1 + (paraphrase_batches_est if int(tc.get("variant_count", 1)) > 1 else 0)
+                for tc in tier_configs
+            )
+            total_units = max(1, total_units)
+
             extracted_text, total_pages = AsyncPaperGenerationRunner._resolve_extracted_text(paper)
             job.status = GenerationJobStatus.RUNNING
             job.started_at = timezone.now()
             job.total_pages = total_pages or job.total_pages
-            job.total_chunks = max(1, len(tier_configs))
+            job.total_chunks = total_units
+            job.completed_chunks = 0
             job.current_stage = "Calibrating selected proficiency tiers..."
             job.save(
-                update_fields=["status", "started_at", "total_pages", "total_chunks", "current_stage", "updated_at"]
+                update_fields=["status", "started_at", "total_pages", "total_chunks", "completed_chunks", "current_stage", "updated_at"]
             )
             heartbeat_stop = start_job_heartbeat(
                 PaperGenerationJob,
@@ -441,21 +484,73 @@ class AsyncTieredGenerationRunner:
             summary_list: List[Dict[str, Any]] = []
             first_master_questions: List[Dict[str, Any]] = []
             total_sets_created = 0
+            completed_units = 0
+            exec_started_at = time.monotonic()
+
+            def _compute_eta(done: int, total: int) -> int:
+                rem = max(0, total - done)
+                if rem == 0:
+                    return 0
+                if done >= 1:
+                    elapsed = max(0.5, time.monotonic() - exec_started_at)
+                    return max(1, int(round((elapsed / done) * rem)))
+                return rem * 6
 
             for idx, tc in enumerate(tier_configs):
+                if should_cancel():
+                    raise JobCancelledError("Cancelled by user.")
                 t_num = int(tc["tier"])
                 v_cnt = int(tc.get("variant_count", 1))
                 t_label = get_proficiency_label(t_num)
+                tier_tag = f"{t_label} (#{t_num}) • {idx + 1}/{len(tier_configs)}"
 
-                PaperGenerationJob.objects.filter(pk=job.pk).update(
-                    completed_chunks=idx,
-                    current_page_range=f"{t_label} (#{t_num}) • {v_cnt} set{'s' if v_cnt > 1 else ''}",
+                PaperGenerationJob.objects.filter(pk=job.pk).exclude(
+                    status=GenerationJobStatus.CANCELLED
+                ).update(
+                    completed_chunks=completed_units,
+                    total_chunks=total_units,
+                    current_page_range=tier_tag[:64],
                     current_stage=(
-                        f"Generating {t_label} (Tier {t_num}/10) with {v_cnt} paraphrased set"
-                        f"{'s' if v_cnt > 1 else ''}..."
-                    ),
+                        f"Selecting questions for {t_label} (Tier {t_num}/10, {v_cnt} set"
+                        f"{'s' if v_cnt > 1 else ''})..."
+                    )[:160],
+                    eta_seconds=_compute_eta(completed_units, total_units),
                     updated_at=timezone.now(),
                 )
+
+                paraphrase_progress_offset = completed_units
+
+                def on_sub_progress(phase: str, step_i: int, step_total: int) -> None:
+                    nonlocal completed_units, total_units
+                    if should_cancel():
+                        return
+                    if phase == "master":
+                        completed_units = paraphrase_progress_offset + 1
+                        stage_msg = (
+                            f"{t_label} (#{t_num}): Selected baseline questions"
+                            + (f" — paraphrasing {v_cnt} sets..." if v_cnt > 1 else "...")
+                        )
+                    else:
+                        # Adjust total_units cleanly if actual question count differed from initial estimate
+                        if step_total != paraphrase_batches_est and idx < len(tier_configs):
+                            extra_delta = step_total - paraphrase_batches_est
+                            if extra_delta != 0:
+                                total_units = max(completed_units + 1, total_units + extra_delta)
+                        completed_units = min(total_units, paraphrase_progress_offset + 1 + step_i)
+                        stage_msg = (
+                            f"{t_label} (#{t_num}): Writing paraphrased batch {step_i}/{step_total}..."
+                        )
+
+                    PaperGenerationJob.objects.filter(pk=job.pk).exclude(
+                        status=GenerationJobStatus.CANCELLED
+                    ).update(
+                        completed_chunks=completed_units,
+                        total_chunks=total_units,
+                        current_page_range=tier_tag[:64],
+                        current_stage=stage_msg[:160],
+                        eta_seconds=_compute_eta(completed_units, total_units),
+                        updated_at=timezone.now(),
+                    )
 
                 tier_res = generate_tier_versions_for_paper(
                     paper=paper,
@@ -465,6 +560,8 @@ class AsyncTieredGenerationRunner:
                     user=job.created_by or paper.created_by,
                     auto_finalize=auto_finalize,
                     extracted_text=extracted_text,
+                    should_cancel=should_cancel,
+                    sub_progress_callback=on_sub_progress,
                 )
                 total_sets_created += tier_res["variant_count"]
                 if not first_master_questions:
@@ -479,21 +576,26 @@ class AsyncTieredGenerationRunner:
                     }
                 )
 
-                rem_tiers = max(0, len(tier_configs) - (idx + 1))
-                PaperGenerationJob.objects.filter(pk=job.pk).update(
-                    completed_chunks=idx + 1,
+                PaperGenerationJob.objects.filter(pk=job.pk).exclude(
+                    status=GenerationJobStatus.CANCELLED
+                ).update(
+                    completed_chunks=completed_units,
+                    total_chunks=total_units,
                     questions_drafted=total_sets_created,
-                    eta_seconds=rem_tiers * 10,
-                    current_stage=f"Completed {t_label}: created {tier_res['variant_count']} set(s).",
+                    eta_seconds=_compute_eta(completed_units, total_units),
+                    current_stage=f"Saved {tier_res['variant_count']} set(s) for {t_label}.",
                     updated_at=timezone.now(),
                 )
 
             job.refresh_from_db()
+            if job.status == GenerationJobStatus.CANCELLED:
+                return
             final_cfg = dict(job.constraints or {})
             final_cfg["created_versions_summary"] = summary_list
             job.constraints = final_cfg
             job.status = GenerationJobStatus.COMPLETED
-            job.completed_chunks = max(1, len(tier_configs))
+            job.total_chunks = max(1, total_units)
+            job.completed_chunks = max(1, total_units)
             job.questions_drafted = total_sets_created
             job.result_questions = first_master_questions
             job.current_stage = (
@@ -503,6 +605,18 @@ class AsyncTieredGenerationRunner:
             job.eta_seconds = 0
             job.completed_at = timezone.now()
             job.save()
+        except JobCancelledError:
+            logger.info("Async tiered generation job %s cancelled cleanly by user.", job_id)
+            try:
+                PaperGenerationJob.objects.filter(pk=job_id).update(
+                    status=GenerationJobStatus.CANCELLED,
+                    current_stage="Cancelled by user — uploaded PDF & settings kept.",
+                    eta_seconds=0,
+                    completed_at=timezone.now(),
+                    updated_at=timezone.now(),
+                )
+            except Exception:
+                pass
         except Exception as exc:
             logger.error("Async tiered generation job %s failed: %s", job_id, exc, exc_info=True)
             try:

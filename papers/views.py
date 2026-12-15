@@ -1293,6 +1293,34 @@ class PaperPdfInspectJobStatusView(APIView):
         return Response(serialize_inspection_job(job, include_result=True), status=status.HTTP_200_OK)
 
 
+class PaperPdfInspectCancelView(APIView):
+    """
+    POST /api/papers/inspect-jobs/<job_id>/cancel/
+
+    Marks an active PDF inspection job as CANCELLED so the background scanner
+    stops Gemini Vision OCR calls immediately, removes the temp file, and frees RAM.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, job_id):
+        from papers.models import GenerationJobStatus, PdfInspectionJob
+        from papers.services.async_inspector import serialize_inspection_job
+
+        job = PdfInspectionJob.objects.filter(pk=job_id, created_by=request.user).first()
+        if not job:
+            return Response({"detail": "Inspection job not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if job.status in (GenerationJobStatus.QUEUED, GenerationJobStatus.RUNNING):
+            job.status = GenerationJobStatus.CANCELLED
+            job.current_stage = "PDF scan cancelled by user."
+            job.eta_seconds = 0
+            job.completed_at = timezone.now()
+            job.save(update_fields=["status", "current_stage", "eta_seconds", "completed_at", "updated_at"])
+
+        return Response(serialize_inspection_job(job), status=status.HTTP_200_OK)
+
+
 # ---------------------------------------------------------------------------
 # 16. Dedicated Diagram Asset Streaming View (Zero Broken Images)
 # ---------------------------------------------------------------------------
@@ -1487,6 +1515,39 @@ class PaperGenerationJobStatusView(APIView):
             serialize_generation_job(job, include_questions=True),
             status=status.HTTP_200_OK,
         )
+
+
+class PaperGenerationJobCancelView(APIView):
+    """
+    POST /api/papers/{id}/generation-jobs/{job_id}/cancel/
+
+    Stops an active question-generation or multi-tier job cleanly so Gemini calls
+    stop immediately and Render RAM is freed WITHOUT deleting any uploaded PDF data,
+    extracted text/diagrams, or already-created PaperVersions.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk, job_id):
+        paper = get_scoped_papers(request.user).filter(pk=pk).first()
+        if not paper:
+            return Response({"detail": "Paper not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        from papers.models import GenerationJobStatus, PaperGenerationJob
+        from papers.services.async_generator import serialize_generation_job
+
+        job = PaperGenerationJob.objects.select_related("paper").filter(pk=job_id, paper=paper).first()
+        if not job:
+            return Response({"detail": "Generation job not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if job.status in (GenerationJobStatus.QUEUED, GenerationJobStatus.RUNNING):
+            job.status = GenerationJobStatus.CANCELLED
+            job.current_stage = "Cancelled by user — uploaded PDF & settings kept."
+            job.eta_seconds = 0
+            job.completed_at = timezone.now()
+            job.save(update_fields=["status", "current_stage", "eta_seconds", "completed_at", "updated_at"])
+
+        return Response(serialize_generation_job(job), status=status.HTTP_200_OK)
 
 
 class PaperTieredAsyncGenerateView(APIView):

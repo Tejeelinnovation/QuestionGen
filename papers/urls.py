@@ -21,9 +21,11 @@ from .views import (
     PaperPdfInspectView,
     PaperPdfAsyncInspectView,
     PaperPdfInspectJobStatusView,
+    PaperPdfInspectCancelView,
     PaperDiagramAssetView,
     PaperAsyncGenerateView,
     PaperGenerationJobStatusView,
+    PaperGenerationJobCancelView,
     PaperTieredAsyncGenerateView,
     PaperFinalizeAllVersionsView,
     PaperTierCoverageView,
@@ -41,6 +43,7 @@ urlpatterns = [
     path("papers/inspect-pdf-async/", PaperPdfAsyncInspectView.as_view(), name="paper-pdf-inspect-async"),
     # Poll PDF Inspection Progress: GET /api/papers/inspect-jobs/<uuid:job_id>/
     path("papers/inspect-jobs/<uuid:job_id>/", PaperPdfInspectJobStatusView.as_view(), name="paper-pdf-inspect-status"),
+    path("papers/inspect-jobs/<uuid:job_id>/cancel/", PaperPdfInspectCancelView.as_view(), name="paper-pdf-inspect-cancel"),
     # Paper shell list & create: GET /api/papers/, POST /api/papers/
     path("papers/", PaperListCreateView.as_view(), name="paper-list-create"),
     # Paper detail: GET /api/papers/{id}/
@@ -51,6 +54,7 @@ urlpatterns = [
     path("papers/<int:pk>/generate-async/", PaperAsyncGenerateView.as_view(), name="paper-generate-async"),
     # Poll async generation progress: GET /api/papers/{id}/generation-jobs/{job_id}/
     path("papers/<int:pk>/generation-jobs/<uuid:job_id>/", PaperGenerationJobStatusView.as_view(), name="paper-generation-job-status"),
+    path("papers/<int:pk>/generation-jobs/<uuid:job_id>/cancel/", PaperGenerationJobCancelView.as_view(), name="paper-generation-job-cancel"),
     # Multi-tier + custom paraphrased sets async generator: POST /api/papers/{id}/generate-tiered-async/
     path("papers/<int:pk>/generate-tiered-async/", PaperTieredAsyncGenerateView.as_view(), name="paper-generate-tiered-async"),
     # Bulk finalize all draft versions: POST /api/papers/{id}/finalize-all/

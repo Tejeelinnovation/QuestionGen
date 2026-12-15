@@ -22,7 +22,7 @@ from django.db import close_old_connections
 from django.utils import timezone
 
 from papers.models import GenerationJobStatus, Paper, PaperGenerationJob
-from papers.services.job_utils import start_job_heartbeat
+from papers.services.job_utils import JobCancelledError, is_job_cancelled, start_job_heartbeat
 
 logger = logging.getLogger(__name__)
 
@@ -68,10 +68,12 @@ def serialize_generation_job(job: PaperGenerationJob, *, include_questions: bool
             job.save(update_fields=["status", "error_message", "completed_at", "eta_seconds", "updated_at"])
 
     constraints_cfg = job.constraints if isinstance(job.constraints, dict) else {}
+    paper_specs = job.paper.specifications if (job.paper and isinstance(job.paper.specifications, dict)) else {}
     payload: Dict[str, Any] = {
         "job_id": str(job.id),
         "paper_id": job.paper_id,
         "mode": constraints_cfg.get("mode", "single"),
+        "source_mode": paper_specs.get("source_mode") or ("pdf" if paper_specs.get("extracted_text") else "syllabus"),
         "status": job.status,
         "total_pages": job.total_pages,
         "total_chunks": job.total_chunks,
@@ -198,8 +200,11 @@ class AsyncPaperGenerationRunner:
             acquired = True
 
             job = PaperGenerationJob.objects.select_related("paper", "paper__chapter").filter(pk=job_id).first()
-            if not job:
+            if not job or job.status == GenerationJobStatus.CANCELLED:
                 return
+
+            def should_cancel() -> bool:
+                return is_job_cancelled(PaperGenerationJob, job_id)
 
             paper = job.paper
             data = dict(job.constraints or {})
@@ -245,7 +250,11 @@ class AsyncPaperGenerationRunner:
             }
 
             def on_progress(info: Dict[str, Any]) -> None:
-                PaperGenerationJob.objects.filter(pk=job.pk).update(
+                if should_cancel():
+                    return
+                PaperGenerationJob.objects.filter(pk=job.pk).exclude(
+                    status=GenerationJobStatus.CANCELLED
+                ).update(
                     completed_chunks=int(info.get("completed_chunks", 0)),
                     total_chunks=max(1, int(info.get("total_chunks", job.total_chunks))),
                     current_page_range=str(info.get("page_range") or "")[:64],
@@ -261,10 +270,16 @@ class AsyncPaperGenerationRunner:
                 progress_callback=on_progress,
                 paced=True,
                 paced_delay_sec=4.5,
+                should_cancel=should_cancel,
             )
+
+            if should_cancel():
+                raise JobCancelledError("Cancelled by user.")
 
             formatted_questions = format_drafts_for_review(drafts, paper)
             job.refresh_from_db()
+            if job.status == GenerationJobStatus.CANCELLED:
+                return
             job.status = GenerationJobStatus.COMPLETED
             job.result_questions = formatted_questions
             job.questions_drafted = len(formatted_questions)
@@ -273,6 +288,18 @@ class AsyncPaperGenerationRunner:
             job.eta_seconds = 0
             job.completed_at = timezone.now()
             job.save()
+        except JobCancelledError:
+            logger.info("Async paper generation job %s cancelled cleanly by user.", job_id)
+            try:
+                PaperGenerationJob.objects.filter(pk=job_id).update(
+                    status=GenerationJobStatus.CANCELLED,
+                    current_stage="Cancelled by user — uploaded PDF & settings kept.",
+                    eta_seconds=0,
+                    completed_at=timezone.now(),
+                    updated_at=timezone.now(),
+                )
+            except Exception:
+                pass
         except Exception as exc:
             logger.error("Async paper generation job %s failed: %s", job_id, exc, exc_info=True)
             try:

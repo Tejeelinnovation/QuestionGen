@@ -255,6 +255,8 @@ export const TieredDeliveryPageMobile: React.FC = () => {
             onToggleMissingTier={ctrl.toggleMissingTier}
             onChangeVariantCount={ctrl.updateMissingVariantCount}
             onQuickGenerate={ctrl.handleQuickGenerateMissingTiers}
+            onCancelQuickGen={ctrl.cancelQuickGen}
+            isCancellingQuickGen={ctrl.isCancelling}
             onFinalizeDraftTier={ctrl.handleFinalizeDraftTier}
             compact
           />

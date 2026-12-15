@@ -668,6 +668,7 @@ class PdfInspectionService:
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         paced_vision: bool = False,
         pace_delay_sec: float = 4.2,
+        should_cancel: Optional[Callable[[], bool]] = None,
     ) -> Dict[str, Any]:
         """
         RAM-safe streaming PDF inspector supporting both fast digital textbooks and
@@ -704,8 +705,13 @@ class PdfInspectionService:
                 vision_calls_made = 0
                 last_vision_at = 0.0
                 has_api_key = bool(cls._get_gemini_api_key())
+                scan_started_at = time.monotonic()
+
+                from papers.services.job_utils import JobCancelledError, sleep_with_cancel
 
                 for page_idx in range(page_count):
+                    if should_cancel and should_cancel():
+                        raise JobCancelledError("Cancelled by user.")
                     page = doc[page_idx]
                     page_num = page_idx + 1
                     try:
@@ -747,8 +753,10 @@ class PdfInspectionService:
                                 if paced_vision and vision_calls_made > 0 and last_vision_at > 0:
                                     gap = pace_delay_sec - (time.monotonic() - last_vision_at)
                                     if gap > 0:
-                                        time.sleep(gap)
+                                        sleep_with_cancel(gap, should_cancel)
 
+                                if should_cancel and should_cancel():
+                                    raise JobCancelledError("Cancelled by user.")
                                 last_vision_at = time.monotonic()
                                 vision_calls_made += 1
                                 ocr_text, v_figs, ocr_ok = cls._ocr_and_detect_diagrams_with_gemini(
@@ -816,7 +824,9 @@ class PdfInspectionService:
                                 if paced_vision and vision_calls_made > 0 and last_vision_at > 0:
                                     gap = pace_delay_sec - (time.monotonic() - last_vision_at)
                                     if gap > 0:
-                                        time.sleep(gap)
+                                        sleep_with_cancel(gap, should_cancel)
+                                if should_cancel and should_cancel():
+                                    raise JobCancelledError("Cancelled by user.")
                                 last_vision_at = time.monotonic()
                                 vision_calls_made += 1
                                 v_figs = cls._detect_diagrams_with_vision(page, page_num, inspection_id)
@@ -852,8 +862,9 @@ class PdfInspectionService:
                     if progress_callback:
                         try:
                             rem_pages = max(0, page_count - page_num)
-                            # Realistic per-page remaining estimate based on scanned vs digital pace
-                            avg_sec = 4.8 if ocr_pages_count > 0 else 0.6
+                            elapsed = max(0.1, time.monotonic() - scan_started_at)
+                            measured_avg = elapsed / page_num
+                            avg_sec = measured_avg if page_num >= 2 or ocr_pages_count > 0 else max(0.3, measured_avg)
                             progress_callback(
                                 {
                                     "processed_pages": page_num,
@@ -864,7 +875,7 @@ class PdfInspectionService:
                                         f"Scanning Page {page_num} of {page_count} "
                                         f"({'Handwritten OCR + Diagrams' if ocr_pages_count > 0 else 'Text & Diagrams'})..."
                                     ),
-                                    "eta_seconds": int(rem_pages * avg_sec),
+                                    "eta_seconds": int(round(rem_pages * avg_sec)),
                                 }
                             )
                         except Exception:

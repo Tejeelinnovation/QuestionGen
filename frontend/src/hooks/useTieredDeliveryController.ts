@@ -202,14 +202,21 @@ export function useTieredDeliveryController(paperId: number, preselectedClassId?
     [toast]
   );
 
-  const { activeJob, startTieredGeneration, dismissJob } = useAsyncPaperGeneration({
-    paperId,
-    onCompleted: () => {},
-    onTieredCompleted: () => {
-      void handleQuickGenCompleted();
-    },
-    onError: handleQuickGenError,
-  });
+  const handleQuickGenCancelled = useCallback(() => {
+    setIsStartingQuickGen(false);
+    toast.info('Missing-tier generation cancelled. Existing sets & PDF remain intact.');
+  }, [toast]);
+
+  const { activeJob, isCancelling, startTieredGeneration, cancelGeneration, dismissJob } =
+    useAsyncPaperGeneration({
+      paperId,
+      onCompleted: () => {},
+      onTieredCompleted: () => {
+        void handleQuickGenCompleted();
+      },
+      onError: handleQuickGenError,
+      onCancelled: handleQuickGenCancelled,
+    });
 
   const handleQuickGenerateMissingTiers = async () => {
     if (!coverage || isStartingQuickGen) return;
@@ -427,7 +434,9 @@ export function useTieredDeliveryController(paperId: number, preselectedClassId?
     missingVariantCounts,
     updateMissingVariantCount,
     activeJob,
+    isCancelling,
     isStartingQuickGen,
+    cancelQuickGen: cancelGeneration,
     dismissJob,
     dispatchResult,
     exportingKey,

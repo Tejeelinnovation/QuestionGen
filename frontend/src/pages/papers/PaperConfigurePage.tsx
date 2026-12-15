@@ -109,11 +109,17 @@ const PaperConfigurePageDesktop: React.FC = () => {
     [toast]
   );
 
+  const handleAsyncCancelled = useCallback(() => {
+    toast.info('Generation stopped. Your uploaded PDF & settings are preserved.');
+  }, [toast]);
+
   const {
     activeJob,
+    isCancelling,
     isRunningAsync,
     startGeneration,
     startTieredGeneration,
+    cancelGeneration,
     retryGeneration,
     dismissJob,
   } = useAsyncPaperGeneration({
@@ -121,6 +127,7 @@ const PaperConfigurePageDesktop: React.FC = () => {
     onCompleted: handleAsyncCompleted,
     onTieredCompleted: handleTieredCompleted,
     onError: handleAsyncError,
+    onCancelled: handleAsyncCancelled,
   });
 
   useEffect(() => {
@@ -999,18 +1006,25 @@ const PaperConfigurePageDesktop: React.FC = () => {
         <div className="bg-surface border border-border rounded-card p-5 shadow-card flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <div className="font-heading font-bold text-sm text-ink">
-              Ready to Query Question Bank
+              {isTieredMode
+                ? 'Ready to Generate Multi-Tier Sets'
+                : 'Ready to Query Question Bank'}
             </div>
             <div className="text-xs text-ink/60">
-              Next stage lets you sequence, reorder, and review each selected question before locking into a version.
+              {isTieredMode
+                ? 'Calibrates selected proficiency tiers and builds distinct paraphrased sets automatically.'
+                : 'Next stage lets you sequence, reorder, and review each selected question before locking into a version.'}
             </div>
           </div>
 
           {activeJob ? (
             <PacedGenerationProgress
               job={activeJob}
+              sourceMode={paper?.specifications?.source_mode}
               onRetry={retryGeneration}
               onDismissError={dismissJob}
+              onCancel={cancelGeneration}
+              isCancelling={isCancelling}
             />
           ) : isSubmitting ? (
             <div className="p-4 rounded-card bg-forest/5 border border-forest/20 flex items-center gap-3">
@@ -1019,7 +1033,9 @@ const PaperConfigurePageDesktop: React.FC = () => {
                 <p className="font-heading font-semibold text-ink">
                   {paper?.specifications?.source_mode === 'pdf'
                     ? 'Starting Paced PDF Generation...'
-                    : 'Querying Matching Questions from Question Bank...'}
+                    : isTieredMode
+                      ? 'Starting Multi-Tier Syllabus Generation...'
+                      : 'Querying Matching Questions from Question Bank...'}
                 </p>
                 <p className="text-ink/60 font-mono text-[11px]">
                   {paper?.specifications?.source_mode === 'pdf'
@@ -1031,12 +1047,23 @@ const PaperConfigurePageDesktop: React.FC = () => {
           ) : null}
 
           <div className="flex items-center gap-3">
-            <Link
-              to={`/papers/${paperId}`}
-              className="px-4 py-2 text-xs font-heading font-semibold rounded-pill border border-border bg-surface text-ink/70 hover:text-ink hover:bg-surface-muted transition-colors"
-            >
-              Cancel
-            </Link>
+            {isRunningAsync ? (
+              <button
+                type="button"
+                disabled={isCancelling}
+                onClick={cancelGeneration}
+                className="px-4 py-2 text-xs font-heading font-semibold rounded-pill border border-ember/40 bg-ember/10 text-ember hover:bg-ember hover:text-white transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {isCancelling ? 'Stopping...' : 'Cancel Generation'}
+              </button>
+            ) : (
+              <Link
+                to={`/papers/${paperId}`}
+                className="px-4 py-2 text-xs font-heading font-semibold rounded-pill border border-border bg-surface text-ink/70 hover:text-ink hover:bg-surface-muted transition-colors"
+              >
+                Cancel
+              </Link>
+            )}
 
             <button
               type="submit"

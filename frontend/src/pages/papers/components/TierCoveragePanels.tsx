@@ -11,6 +11,7 @@ import {
   Shuffle,
   Sparkles,
   Users,
+  X,
 } from 'lucide-react';
 import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
 import type { AsyncGenerationJob } from '../../../api/papers';
@@ -213,6 +214,8 @@ interface MissingTiersGapCardProps {
   onToggleMissingTier: (tier: number) => void;
   onChangeVariantCount: (tier: number, val: number) => void;
   onQuickGenerate: () => void;
+  onCancelQuickGen?: () => void;
+  isCancellingQuickGen?: boolean;
   onFinalizeDraftTier: (tier: number) => void;
   compact?: boolean;
 }
@@ -227,12 +230,37 @@ export const MissingTiersGapCard: React.FC<MissingTiersGapCardProps> = ({
   onToggleMissingTier,
   onChangeVariantCount,
   onQuickGenerate,
+  onCancelQuickGen,
+  isCancellingQuickGen = false,
   onFinalizeDraftTier,
   compact = false,
 }) => {
+  const [displayEta, setDisplayEta] = React.useState<number>(activeJob?.eta_seconds || 0);
+
+  React.useEffect(() => {
+    setDisplayEta(Math.max(0, activeJob?.eta_seconds || 0));
+  }, [activeJob?.eta_seconds, activeJob?.completed_chunks, activeJob?.status]);
+
+  React.useEffect(() => {
+    if (!activeJob || (activeJob.status !== 'QUEUED' && activeJob.status !== 'RUNNING')) return;
+    const timer = window.setInterval(() => {
+      setDisplayEta((prev) => (prev > 1 ? prev - 1 : prev));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [activeJob]);
+
   if (coverage.missing_tiers.length === 0 && !activeJob) {
     return null;
   }
+
+  const totalUnits = Math.max(1, activeJob?.total_chunks || 1);
+  const doneUnits = Math.min(totalUnits, Math.max(0, activeJob?.completed_chunks || 0));
+  const jobPct =
+    activeJob?.status === 'COMPLETED'
+      ? 100
+      : doneUnits === 0
+        ? 0
+        : Math.min(99, Math.round((doneUnits / totalUnits) * 100));
 
   const generatableSelectedCount = coverage.missing_tiers.filter(
     (m) => selectedMissingTiers[m.tier] && m.draft_versions_count === 0
@@ -270,38 +298,44 @@ export const MissingTiersGapCard: React.FC<MissingTiersGapCardProps> = ({
       {/* Live Quick-Generate Progress Banner */}
       {activeJob && (activeJob.status === 'QUEUED' || activeJob.status === 'RUNNING') && (
         <div className="bg-forest text-white rounded-card p-4 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               <Loader2 className="w-4 h-4 animate-spin text-lime shrink-0" />
-              <span className="font-heading font-bold text-xs sm:text-sm">
+              <span className="font-heading font-bold text-xs sm:text-sm truncate">
                 {activeJob.current_stage || 'Generating missing tier papers...'}
               </span>
             </div>
-            <span className="pill pill-lime text-[10px]">
-              {activeJob.completed_chunks}/{activeJob.total_chunks} Tiers
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="pill pill-lime text-[10px]">
+                {jobPct}% ({doneUnits}/{totalUnits})
+              </span>
+              {onCancelQuickGen && (
+                <button
+                  type="button"
+                  disabled={isCancellingQuickGen}
+                  onClick={onCancelQuickGen}
+                  className="px-2.5 py-1 rounded-pill border border-white/25 bg-white/15 text-white hover:bg-ember hover:border-ember text-[11px] font-heading font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <X className="w-3 h-3" />
+                  <span>{isCancellingQuickGen ? 'Stopping...' : 'Cancel'}</span>
+                </button>
+              )}
+            </div>
           </div>
           <div className="w-full h-2 rounded-full bg-white/15 overflow-hidden">
             <div
-              className="h-full bg-lime transition-all duration-500"
-              style={{
-                width: `${Math.min(
-                  100,
-                  Math.max(
-                    8,
-                    Math.round(
-                      ((activeJob.completed_chunks || 0) /
-                        Math.max(1, activeJob.total_chunks || 1)) *
-                        100
-                    )
-                  )
-                )}%`,
-              }}
+              className="h-full bg-lime transition-all duration-300"
+              style={{ width: `${jobPct}%` }}
             />
           </div>
           <div className="flex items-center justify-between text-[11px] font-mono text-white/75">
-            <span>{activeJob.current_page_range || 'Zero PDF re-scan'}</span>
-            <span>~{activeJob.eta_seconds}s left</span>
+            <span>
+              {activeJob.current_page_range ||
+                (coverage.has_cached_pdf_text ? 'Using scanned PDF (0 re-scans)' : 'Question Bank')}
+            </span>
+            <span>
+              {doneUnits === 0 && !displayEta ? 'Calibrating...' : displayEta > 0 ? `~${displayEta}s left` : 'Finalizing...'}
+            </span>
           </div>
         </div>
       )}

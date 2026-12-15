@@ -66,7 +66,7 @@ export interface DeliverVersionInput {
 export interface AsyncPdfInspectionJob {
   job_id: string;
   filename: string;
-  status: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED';
+  status: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
   total_pages: number;
   processed_pages: number;
   figures_found: number;
@@ -93,7 +93,8 @@ export interface AsyncGenerationJob {
   job_id: string;
   paper_id: number;
   mode?: 'single' | 'tiered';
-  status: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED';
+  source_mode?: string;
+  status: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
   total_pages: number;
   total_chunks: number;
   completed_chunks: number;
@@ -171,12 +172,24 @@ export const papersApi = {
     return response.data;
   },
 
-  inspectPdfAsync: async (file: File): Promise<AsyncPdfInspectionJob> => {
+  inspectPdfAsync: async (
+    file: File,
+    options?: {
+      signal?: AbortSignal;
+      onUploadProgress?: (pct: number) => void;
+    }
+  ): Promise<AsyncPdfInspectionJob> => {
     const formData = new FormData();
     formData.append('file', file);
     const response = await apiClient.post<AsyncPdfInspectionJob>('/api/papers/inspect-pdf-async/', formData, {
       headers: {
         'Content-Type': 'multipart/form-data',
+      },
+      signal: options?.signal,
+      onUploadProgress: (evt) => {
+        if (!options?.onUploadProgress || !evt.total) return;
+        const pct = Math.min(100, Math.max(0, Math.round((evt.loaded / evt.total) * 100)));
+        options.onUploadProgress(pct);
       },
     });
     return response.data;
@@ -184,6 +197,11 @@ export const papersApi = {
 
   getInspectionJobStatus: async (jobId: string): Promise<AsyncPdfInspectionJob> => {
     const response = await apiClient.get<AsyncPdfInspectionJob>(`/api/papers/inspect-jobs/${jobId}/`);
+    return response.data;
+  },
+
+  cancelInspectionJob: async (jobId: string): Promise<AsyncPdfInspectionJob> => {
+    const response = await apiClient.post<AsyncPdfInspectionJob>(`/api/papers/inspect-jobs/${jobId}/cancel/`);
     return response.data;
   },
 
@@ -218,6 +236,16 @@ export const papersApi = {
   ): Promise<AsyncGenerationJob> => {
     const response = await apiClient.get<AsyncGenerationJob>(
       `/api/papers/${paperId}/generation-jobs/${jobId}/`
+    );
+    return response.data;
+  },
+
+  cancelGenerationJob: async (
+    paperId: number,
+    jobId: string
+  ): Promise<AsyncGenerationJob> => {
+    const response = await apiClient.post<AsyncGenerationJob>(
+      `/api/papers/${paperId}/generation-jobs/${jobId}/cancel/`
     );
     return response.data;
   },

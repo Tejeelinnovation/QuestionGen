@@ -111,11 +111,17 @@ export const PaperConfigurePageTablet: React.FC = () => {
     [toast]
   );
 
+  const handleAsyncCancelled = useCallback(() => {
+    toast.info('Generation stopped. Your uploaded PDF & settings are preserved.');
+  }, [toast]);
+
   const {
     activeJob,
+    isCancelling,
     isRunningAsync,
     startGeneration,
     startTieredGeneration,
+    cancelGeneration,
     retryGeneration,
     dismissJob,
   } = useAsyncPaperGeneration({
@@ -123,6 +129,7 @@ export const PaperConfigurePageTablet: React.FC = () => {
     onCompleted: handleAsyncCompleted,
     onTieredCompleted: handleTieredCompleted,
     onError: handleAsyncError,
+    onCancelled: handleAsyncCancelled,
   });
 
   useEffect(() => {
@@ -880,8 +887,11 @@ export const PaperConfigurePageTablet: React.FC = () => {
         {activeJob ? (
           <PacedGenerationProgress
             job={activeJob}
+            sourceMode={paper?.specifications?.source_mode}
             onRetry={retryGeneration}
             onDismissError={dismissJob}
+            onCancel={cancelGeneration}
+            isCancelling={isCancelling}
           />
         ) : isSubmitting ? (
           <div className="p-3.5 rounded-card bg-forest/5 border border-forest/20 flex items-center gap-3">
@@ -890,7 +900,9 @@ export const PaperConfigurePageTablet: React.FC = () => {
               <span className="font-heading font-semibold text-ink block">
                 {paper?.specifications?.source_mode === 'pdf'
                   ? 'Starting Paced PDF Generation...'
-                  : 'Retrieving Questions from Question Bank...'}
+                  : isTieredMode
+                    ? 'Starting Multi-Tier Syllabus Generation...'
+                    : 'Retrieving Questions from Question Bank...'}
               </span>
               <span className="text-ink/60 text-[11px]">
                 {paper?.specifications?.source_mode === 'pdf'

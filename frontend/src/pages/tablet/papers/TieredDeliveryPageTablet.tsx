@@ -311,6 +311,8 @@ export const TieredDeliveryPageTablet: React.FC = () => {
             onToggleMissingTier={ctrl.toggleMissingTier}
             onChangeVariantCount={ctrl.updateMissingVariantCount}
             onQuickGenerate={ctrl.handleQuickGenerateMissingTiers}
+            onCancelQuickGen={ctrl.cancelQuickGen}
+            isCancellingQuickGen={ctrl.isCancelling}
             onFinalizeDraftTier={ctrl.handleFinalizeDraftTier}
           />
         </div>

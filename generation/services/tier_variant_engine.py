@@ -20,7 +20,7 @@ import logging
 import random
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from generation.services.llm_generation import LLMQuestionGenerationService
 from users.tiers import get_proficiency_label
@@ -360,18 +360,25 @@ class ParaphraseAndInversionService:
         *,
         variants_per_question: int = 3,
         llm_service: Optional[LLMQuestionGenerationService] = None,
-        paced_delay_sec: float = 4.2,
+        paced_delay_sec: float = 1.5,
+        progress_callback: Optional[Callable[[int, int], None]] = None,
+        should_cancel: Optional[Callable[[], bool]] = None,
     ) -> Dict[int, List[Dict[str, Any]]]:
         """
         Generate `variants_per_question` distinct verified rewrites (+ selective
         answer-to-question inversions) for each question index `0..len-1`.
-        Uses batched text-only Gemini calls (~8 questions/call), falling back safely
-        when offline or rate-limited.
+        Uses batched text-only Gemini calls (~8 questions/call), reporting sub-batch
+        progress, checking cancellation cleanly, and failing over quickly on 503/429.
         """
+        from papers.services.job_utils import JobCancelledError, sleep_with_cancel
+
         variants_per_question = max(1, min(4, int(variants_per_question)))
         result_map: Dict[int, List[Dict[str, Any]]] = {i: [] for i in range(len(master_questions))}
         if not master_questions:
             return result_map
+
+        if should_cancel and should_cancel():
+            raise JobCancelledError("Cancelled by user.")
 
         llm = llm_service or LLMQuestionGenerationService()
         has_key = bool((llm.api_key or "").strip())
@@ -379,17 +386,22 @@ class ParaphraseAndInversionService:
         if not has_key:
             for idx, q in enumerate(master_questions):
                 result_map[idx] = cls._build_safe_fallback_variants(q, variants_per_question)
+            if progress_callback:
+                progress_callback(1, 1)
             return result_map
 
         batch_size = 8
         last_call_at = 0.0
+        total_batches = max(1, (len(master_questions) + batch_size - 1) // batch_size)
 
-        for start in range(0, len(master_questions), batch_size):
+        for batch_i, start in enumerate(range(0, len(master_questions), batch_size), start=1):
+            if should_cancel and should_cancel():
+                raise JobCancelledError("Cancelled by user.")
             batch = master_questions[start : start + batch_size]
             if last_call_at > 0:
                 gap = paced_delay_sec - (time.monotonic() - last_call_at)
                 if gap > 0:
-                    time.sleep(gap)
+                    sleep_with_cancel(gap, should_cancel)
 
             compact_items = []
             for local_i, q in enumerate(batch):
@@ -430,7 +442,14 @@ class ParaphraseAndInversionService:
             last_call_at = time.monotonic()
             raw = None
             try:
-                raw = llm._call_llm_provider(prompt)
+                raw = llm._call_llm_provider(
+                    prompt,
+                    timeout_sec=45,
+                    fast_failover_on_503=True,
+                    should_cancel=should_cancel,
+                )
+            except JobCancelledError:
+                raise
             except Exception as exc:
                 logger.warning("Batch paraphrase Gemini call error: %s", exc)
 
@@ -460,6 +479,11 @@ class ParaphraseAndInversionService:
                 result_map[q_idx] = collected
 
             gc.collect()
+            if progress_callback:
+                try:
+                    progress_callback(batch_i, total_batches)
+                except Exception:
+                    pass
 
         return result_map
 

@@ -22,7 +22,7 @@ from django.db import close_old_connections
 from django.utils import timezone
 
 from papers.models import GenerationJobStatus, PdfInspectionJob
-from papers.services.job_utils import start_job_heartbeat
+from papers.services.job_utils import JobCancelledError, is_job_cancelled, start_job_heartbeat
 
 logger = logging.getLogger(__name__)
 
@@ -160,8 +160,11 @@ class AsyncPdfInspectionRunner:
             acquired = True
 
             job = PdfInspectionJob.objects.filter(pk=job_id).first()
-            if not job:
+            if not job or job.status == GenerationJobStatus.CANCELLED:
                 return
+
+            def should_cancel() -> bool:
+                return is_job_cancelled(PdfInspectionJob, job_id)
 
             job.status = GenerationJobStatus.RUNNING
             job.started_at = timezone.now()
@@ -175,7 +178,11 @@ class AsyncPdfInspectionRunner:
             )
 
             def on_progress(info: Dict[str, Any]) -> None:
-                PdfInspectionJob.objects.filter(pk=job.pk).update(
+                if should_cancel():
+                    return
+                PdfInspectionJob.objects.filter(pk=job.pk).exclude(
+                    status=GenerationJobStatus.CANCELLED
+                ).update(
                     processed_pages=int(info.get("processed_pages", 0)),
                     total_pages=max(1, int(info.get("total_pages", job.total_pages))),
                     figures_found=int(info.get("figures_found", 0)),
@@ -194,9 +201,15 @@ class AsyncPdfInspectionRunner:
                 progress_callback=on_progress,
                 paced_vision=True,
                 pace_delay_sec=4.2,
+                should_cancel=should_cancel,
             )
 
+            if should_cancel():
+                raise JobCancelledError("Cancelled by user.")
+
             job.refresh_from_db()
+            if job.status == GenerationJobStatus.CANCELLED:
+                return
             job.status = GenerationJobStatus.COMPLETED
             job.processed_pages = summary.get("page_count", job.total_pages)
             job.figures_found = summary.get("figure_count", 0)
@@ -208,6 +221,18 @@ class AsyncPdfInspectionRunner:
             job.result_payload = summary
             job.completed_at = timezone.now()
             job.save()
+        except JobCancelledError:
+            logger.info("Async PDF inspection job %s cancelled cleanly by user.", job_id)
+            try:
+                PdfInspectionJob.objects.filter(pk=job_id).update(
+                    status=GenerationJobStatus.CANCELLED,
+                    current_stage="PDF scan cancelled by user.",
+                    eta_seconds=0,
+                    completed_at=timezone.now(),
+                    updated_at=timezone.now(),
+                )
+            except Exception:
+                pass
         except Exception as exc:
             logger.error("Async PDF inspection job %s failed: %s", job_id, exc, exc_info=True)
             try:

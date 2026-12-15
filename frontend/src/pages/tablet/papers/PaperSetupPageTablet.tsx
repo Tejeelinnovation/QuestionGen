@@ -22,6 +22,7 @@ import {
   BookOpen,
   Loader2,
   AlertCircle,
+  X,
 } from 'lucide-react';
 
 export const PaperSetupPageTablet: React.FC = () => {
@@ -104,14 +105,25 @@ export const PaperSetupPageTablet: React.FC = () => {
     [toast]
   );
 
+  const handleInspectionCancelled = useCallback(() => {
+    setIsUploadingPdf(false);
+    setUploadedFileName('');
+    setInspectionError(null);
+    toast.info('PDF upload/scan cancelled.');
+  }, [toast]);
+
   const {
     inspectJob,
+    uploadProgress,
+    isCancelling,
     isScanningAsync,
     startInspection,
+    cancelInspection,
     resetInspectionJob,
   } = useAsyncPdfInspection({
     onCompleted: handleInspectionComplete,
     onError: handleInspectionError,
+    onCancelled: handleInspectionCancelled,
   });
 
   const isInspectingPdf = isUploadingPdf || isScanningAsync;
@@ -376,29 +388,50 @@ export const PaperSetupPageTablet: React.FC = () => {
                     Upload Chapter PDF *
                   </label>
                   <div className="relative border-2 border-dashed border-border hover:border-forest/60 rounded-card p-5 bg-bg text-center transition-colors">
-                    <input
-                      type="file"
-                      accept=".pdf"
-                      onChange={handlePdfFileChange}
-                      disabled={isInspectingPdf || isSubmitting}
-                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-not-allowed"
-                    />
+                    {!isInspectingPdf && (
+                      <input
+                        type="file"
+                        accept=".pdf"
+                        onChange={handlePdfFileChange}
+                        disabled={isInspectingPdf || isSubmitting}
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-not-allowed"
+                      />
+                    )}
                     {isScanningAsync && inspectJob ? (
-                      <div className="pointer-events-none">
-                        <PdfInspectionProgress job={inspectJob} />
+                      <div>
+                        <PdfInspectionProgress
+                          job={inspectJob}
+                          onCancel={cancelInspection}
+                          isCancelling={isCancelling}
+                        />
                       </div>
                     ) : isUploadingPdf ? (
-                      <div className="flex flex-col items-center justify-center space-y-2.5 pointer-events-none py-1.5 w-full max-w-sm mx-auto">
+                      <div className="flex flex-col items-center justify-center space-y-2.5 py-1.5 w-full max-w-sm mx-auto">
                         <div className="w-10 h-10 rounded-full bg-forest/10 text-forest flex items-center justify-center">
                           <Loader2 className="w-5 h-5 animate-spin text-forest" />
                         </div>
-                        <div className="space-y-1 text-center w-full">
+                        <div className="space-y-1.5 text-center w-full">
                           <p className="font-heading font-semibold text-xs text-ink pt-0.5">
-                            Uploading PDF securely...
+                            Uploading PDF securely ({uploadProgress}%)...
                           </p>
-                          <p className="font-mono text-[10px] text-ink/50 leading-relaxed">
-                            Streaming {uploadedFileName} for full OCR & diagram scan
+                          <div className="h-2 w-full rounded-pill bg-surface-muted overflow-hidden">
+                            <div
+                              className="h-full rounded-pill bg-forest transition-all duration-200"
+                              style={{ width: `${uploadProgress}%` }}
+                            />
+                          </div>
+                          <p className="font-mono text-[10px] text-ink/50 leading-relaxed truncate">
+                            Streaming {uploadedFileName} for full OCR &amp; diagram scan
                           </p>
+                          <button
+                            type="button"
+                            disabled={isCancelling}
+                            onClick={cancelInspection}
+                            className="mt-1 px-3.5 py-1.5 rounded-pill border border-border bg-surface text-ink/80 hover:bg-ember hover:text-white hover:border-ember text-xs font-heading font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            <span>{isCancelling ? 'Cancelling...' : 'Cancel Upload'}</span>
+                          </button>
                         </div>
                       </div>
                     ) : inspectionError ? (
