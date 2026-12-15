@@ -22,6 +22,7 @@ from django.db import close_old_connections
 from django.utils import timezone
 
 from papers.models import GenerationJobStatus, Paper, PaperGenerationJob
+from papers.services.job_utils import start_job_heartbeat
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +52,13 @@ def serialize_generation_job(job: PaperGenerationJob, *, include_questions: bool
     # Auto-recover stale jobs if worker dyno restarted mid-run
     if job.status in (GenerationJobStatus.QUEUED, GenerationJobStatus.RUNNING):
         stale_cutoff = timezone.now() - timedelta(minutes=_STALE_JOB_MINUTES)
-        if job.updated_at and job.updated_at < stale_cutoff:
+        waiting_behind_active = (
+            job.status == GenerationJobStatus.QUEUED
+            and PaperGenerationJob.objects.filter(status=GenerationJobStatus.RUNNING)
+            .exclude(pk=job.pk)
+            .exists()
+        )
+        if not waiting_behind_active and job.updated_at and job.updated_at < stale_cutoff:
             job.status = GenerationJobStatus.FAILED
             job.error_message = (
                 "Background generation was interrupted (server restart or timeout). Please try again."
@@ -182,6 +189,7 @@ class AsyncPaperGenerationRunner:
     def execute_job(cls, job_id: str) -> None:
         close_old_connections()
         acquired = False
+        heartbeat_stop: threading.Event | None = None
         try:
             _GENERATION_SEMAPHORE.acquire()
             acquired = True
@@ -199,6 +207,12 @@ class AsyncPaperGenerationRunner:
             job.total_pages = total_pages or job.total_pages
             job.current_stage = "Starting paced multi-page PDF question generation..."
             job.save(update_fields=["status", "started_at", "total_pages", "current_stage", "updated_at"])
+            heartbeat_stop = start_job_heartbeat(
+                PaperGenerationJob,
+                job_id,
+                interval_sec=45.0,
+                thread_prefix="GenHB",
+            )
 
             from generation.services.llm_generation import LLMQuestionGenerationService
 
@@ -270,6 +284,8 @@ class AsyncPaperGenerationRunner:
             except Exception:
                 pass
         finally:
+            if heartbeat_stop is not None:
+                heartbeat_stop.set()
             if acquired:
                 _GENERATION_SEMAPHORE.release()
             gc.collect()

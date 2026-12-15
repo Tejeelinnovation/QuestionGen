@@ -22,11 +22,12 @@ from django.db import close_old_connections
 from django.utils import timezone
 
 from papers.models import GenerationJobStatus, PdfInspectionJob
+from papers.services.job_utils import start_job_heartbeat
 
 logger = logging.getLogger(__name__)
 
 _INSPECT_SEMAPHORE = threading.Semaphore(1)
-_STALE_MINUTES = 4
+_STALE_MINUTES = 6
 
 
 def stream_upload_to_tempfile(file_obj: Any) -> str:
@@ -48,7 +49,13 @@ def serialize_inspection_job(job: PdfInspectionJob, *, include_result: bool = Fa
     """Serialize PdfInspectionJob and detect dead worker restarts cleanly."""
     if job.status in (GenerationJobStatus.QUEUED, GenerationJobStatus.RUNNING):
         stale_cutoff = timezone.now() - timedelta(minutes=_STALE_MINUTES)
-        if job.updated_at and job.updated_at < stale_cutoff:
+        waiting_behind_active = (
+            job.status == GenerationJobStatus.QUEUED
+            and PdfInspectionJob.objects.filter(status=GenerationJobStatus.RUNNING)
+            .exclude(pk=job.pk)
+            .exists()
+        )
+        if not waiting_behind_active and job.updated_at and job.updated_at < stale_cutoff:
             job.status = GenerationJobStatus.FAILED
             job.error_message = (
                 "PDF scan was interrupted (server restart). Please re-upload your PDF to try again."
@@ -147,6 +154,7 @@ class AsyncPdfInspectionRunner:
     def execute_job(cls, job_id: str, temp_path: str) -> None:
         close_old_connections()
         acquired = False
+        heartbeat_stop: threading.Event | None = None
         try:
             _INSPECT_SEMAPHORE.acquire()
             acquired = True
@@ -159,6 +167,12 @@ class AsyncPdfInspectionRunner:
             job.started_at = timezone.now()
             job.current_stage = f"Starting page-by-page scan (0/{job.total_pages})..."
             job.save(update_fields=["status", "started_at", "current_stage", "updated_at"])
+            heartbeat_stop = start_job_heartbeat(
+                PdfInspectionJob,
+                job_id,
+                interval_sec=45.0,
+                thread_prefix="InspectHB",
+            )
 
             def on_progress(info: Dict[str, Any]) -> None:
                 PdfInspectionJob.objects.filter(pk=job.pk).update(
@@ -208,6 +222,8 @@ class AsyncPdfInspectionRunner:
             except Exception:
                 pass
         finally:
+            if heartbeat_stop is not None:
+                heartbeat_stop.set()
             if temp_path and os.path.exists(temp_path):
                 try:
                     os.remove(temp_path)

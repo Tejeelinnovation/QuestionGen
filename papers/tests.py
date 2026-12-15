@@ -1680,6 +1680,40 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
         other_res = client.get(f"/api/papers/inspect-jobs/{job_id}/")
         self.assertEqual(other_res.status_code, status.HTTP_404_NOT_FOUND)
 
+    def test_queued_inspection_not_marked_stale_while_another_scan_runs(self):
+        """A QUEUED job waiting behind an active RUNNING job must stay QUEUED past stale cutoff."""
+        from datetime import timedelta
+        from django.utils import timezone
+        from papers.models import GenerationJobStatus, PdfInspectionJob
+        from papers.services.async_inspector import serialize_inspection_job
+
+        active = PdfInspectionJob.objects.create(
+            created_by=self.teacher,
+            filename="active_100p.pdf",
+            status=GenerationJobStatus.RUNNING,
+            total_pages=100,
+        )
+        queued = PdfInspectionJob.objects.create(
+            created_by=self.other_teacher,
+            filename="queued_next.pdf",
+            status=GenerationJobStatus.QUEUED,
+            total_pages=20,
+        )
+        PdfInspectionJob.objects.filter(pk=queued.pk).update(
+            updated_at=timezone.now() - timedelta(minutes=10)
+        )
+        queued.refresh_from_db()
+
+        # While another scan is actively running, queued job stays QUEUED
+        data_while_busy = serialize_inspection_job(queued)
+        self.assertEqual(data_while_busy["status"], GenerationJobStatus.QUEUED)
+
+        # Once no active job is running, a truly abandoned queued job transitions to FAILED
+        active.status = GenerationJobStatus.COMPLETED
+        active.save(update_fields=["status", "updated_at"])
+        data_after_idle = serialize_inspection_job(queued)
+        self.assertEqual(data_after_idle["status"], GenerationJobStatus.FAILED)
+
 
 
 

@@ -74,7 +74,7 @@ export function useAsyncPdfInspection({
 
         pollRef.current = window.setInterval(() => {
           void pollStatus(job.job_id);
-        }, 2000);
+        }, 4500);
       } catch (err: any) {
         if (!mountedRef.current) return;
         const msg = extractApiErrorMessage(err, 'Failed to start PDF inspection.');

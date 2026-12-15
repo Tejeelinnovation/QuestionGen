@@ -92,7 +92,7 @@ export function useAsyncPaperGeneration({
 
       pollTimerRef.current = window.setInterval(() => {
         void pollStatus(job.job_id);
-      }, 2000);
+      }, 4500);
     },
     [paperId, pollStatus, stopPolling, onCompleted]
   );
