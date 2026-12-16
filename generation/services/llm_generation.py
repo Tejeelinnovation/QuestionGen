@@ -897,7 +897,9 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
         from core.ai_quota import (
             get_groq_api_key,
             get_groq_model_chain,
+            get_pt_now_and_reset,
             record_groq_call,
+            record_groq_switch,
             select_ready_groq_models,
         )
         from papers.services.job_utils import JobCancelledError
@@ -908,7 +910,7 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
 
         chain = get_groq_model_chain()
         ready_models, all_cooled = select_ready_groq_models(chain)
-        if all_cooled:
+        if all_cooled or not ready_models:
             return None
 
         url = "https://api.groq.com/openai/v1/chat/completions"
@@ -920,9 +922,23 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
             "You are a precise academic assessment writer. Follow all schema rules strictly and return ONLY valid JSON."
         )
 
-        for model in ready_models:
+        for idx, model in enumerate(ready_models):
             if should_cancel and should_cancel():
                 raise JobCancelledError("Cancelled by user.")
+
+            if idx > 0 or (chain and model != chain[0]):
+                prev_m = ready_models[idx - 1] if idx > 0 else chain[0]
+                reason_str = (
+                    "Rate limit / daily quota fallback"
+                    if idx > 0
+                    else "Proactive 8K TPM / 10 RPM headroom rotation"
+                )
+                record_groq_switch(
+                    prev_m,
+                    model,
+                    reason=reason_str,
+                    feature="paper_generation",
+                )
 
             payload = {
                 "model": model,
@@ -953,21 +969,42 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                         if msg:
                             return msg
                 elif resp.status_code in (429, 503):
-                    retry_after = 60.0
+                    err_text = (resp.text or "")[:300]
+                    err_lower = err_text.lower()
+                    hdr_val = resp.headers.get("retry-after") if getattr(resp, "headers", None) else None
+                    parsed_hdr: Optional[float] = None
                     try:
-                        hdr_val = resp.headers.get("retry-after")
                         if hdr_val:
-                            retry_after = max(20.0, min(180.0, float(hdr_val)))
+                            parsed_hdr = float(hdr_val)
                     except (TypeError, ValueError):
-                        pass
+                        parsed_hdr = None
+
+                    is_daily_exhausted = any(
+                        kw in err_lower
+                        for kw in ("tokens per day", "requests per day", "tpd", "rpd", "daily")
+                    ) or (parsed_hdr is not None and parsed_hdr >= 600.0)
+
+                    if is_daily_exhausted:
+                        try:
+                            _, _, reset_sec = get_pt_now_and_reset()
+                        except Exception:
+                            reset_sec = 43200
+                        cooldown_sec = max(3600.0, parsed_hdr or float(reset_sec or 43200))
+                        status_tag = "EXHAUSTED"
+                    else:
+                        cooldown_sec = max(15.0, min(180.0, parsed_hdr)) if parsed_hdr else 60.0
+                        status_tag = "RATE_LIMITED"
+
                     record_groq_call(
                         model,
-                        status="RATE_LIMITED",
+                        status=status_tag,
                         feature="paper_generation",
-                        error_message=f"HTTP {resp.status_code}: {resp.text[:120]}",
-                        cooldown_seconds=retry_after,
+                        error_message=f"HTTP {resp.status_code}: {err_text[:120]}",
+                        cooldown_seconds=cooldown_sec,
                     )
-                    logger.warning(f"Groq limit (HTTP {resp.status_code}) on {model}; switching / falling back.")
+                    logger.warning(
+                        f"Groq {'daily cap' if is_daily_exhausted else 'minute limit'} (HTTP {resp.status_code}) on {model}; rotating cleanly."
+                    )
                     continue
                 else:
                     cooldown = 600.0 if resp.status_code in (401, 403, 404) else 60.0

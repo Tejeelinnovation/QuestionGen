@@ -38,8 +38,8 @@ ACTIVE_FALLBACK_MODELS: Tuple[str, ...] = (
 
 GROQ_FALLBACK_MODELS: Tuple[str, ...] = (
     "openai/gpt-oss-120b",
-    "openai/gpt-oss-20b",
     "qwen/qwen3.8-27b",
+    "openai/gpt-oss-20b",
 )
 
 GROQ_MODEL_DEFAULTS: Dict[str, Dict[str, Any]] = {
@@ -137,14 +137,18 @@ FEATURE_LABELS: Dict[str, str] = {
 
 _STATE_LOCK = threading.Lock()
 _RPM_TIMESTAMPS: Dict[str, List[float]] = {}
+_TPM_EVENTS: Dict[str, List[Tuple[float, int]]] = {}
 _LOCAL_COOLDOWNS: Dict[str, float] = {}
 _RUNTIME_STATE: Dict[str, Any] = {
     "active_model": None,
     "last_switch": None,
+    "last_groq_switch": None,
 }
 
 _CACHE_RPM_PREFIX = "ai_quota:rpm:"
+_CACHE_TPM_PREFIX = "ai_quota:tpm:"
 _CACHE_RUNTIME_KEY = "ai_quota:runtime_state"
+_CACHE_GROQ_SWITCH_KEY = "ai_quota:last_groq_switch"
 _CACHE_COOLDOWN_PREFIX = "ai_quota:cooldown:"
 
 
@@ -281,20 +285,114 @@ def get_groq_model_chain(primary_model: Optional[str] = None) -> List[str]:
     return chain
 
 
+def _append_tpm_event(model_name: str, now_epoch: float, tokens: int) -> None:
+    if tokens <= 0:
+        return
+    cutoff = now_epoch - 60.0
+    ev = (float(now_epoch), int(tokens))
+    with _STATE_LOCK:
+        items = [(ts, tk) for (ts, tk) in _TPM_EVENTS.get(model_name, []) if ts > cutoff]
+        items.append(ev)
+        _TPM_EVENTS[model_name] = items
+
+    try:
+        cache_key = f"{_CACHE_TPM_PREFIX}{model_name}"
+        cached = cache.get(cache_key) or []
+        merged = [(float(ts), int(tk)) for (ts, tk) in cached if float(ts) > cutoff]
+        merged.append(ev)
+        cache.set(cache_key, merged, timeout=90)
+    except Exception:
+        pass
+
+
+def _get_tpm_window_stats(model_name: str, now_epoch: float) -> Tuple[int, int]:
+    """Return (tokens_in_last_60s, seconds_until_oldest_expires)."""
+    cutoff = now_epoch - 60.0
+    with _STATE_LOCK:
+        mem_items = [(ts, tk) for (ts, tk) in _TPM_EVENTS.get(model_name, []) if ts > cutoff]
+        _TPM_EVENTS[model_name] = mem_items
+
+    cache_items: List[Tuple[float, int]] = []
+    try:
+        cached = cache.get(f"{_CACHE_TPM_PREFIX}{model_name}") or []
+        cache_items = [(float(ts), int(tk)) for (ts, tk) in cached if float(ts) > cutoff]
+    except Exception:
+        pass
+
+    # Merge preferring richer set cleanly (avoid double-counting exact timestamp matches)
+    combined_by_ts: Dict[float, int] = {}
+    for ts, tk in cache_items + mem_items:
+        combined_by_ts[ts] = max(combined_by_ts.get(ts, 0), tk)
+    if not combined_by_ts:
+        return 0, 0
+    oldest = min(combined_by_ts.keys())
+    reset_in = max(1, min(60, int(round((oldest + 60.0) - now_epoch))))
+    return sum(combined_by_ts.values()), reset_in
+
+
 def select_ready_groq_models(chain: List[str]) -> Tuple[List[str], bool]:
-    """Return non-cooled Groq models using `groq:<model>` cooldown namespace."""
-    ready: List[str] = []
-    cooled: List[Tuple[int, str]] = []
+    """
+    Order Groq models with Gemini-grade intelligence:
+    1. Exclude cooled-down models AND models that already hit daily RPD/TPD limits.
+    2. Proactively place models with healthy 60-second RPM & 8K TPM headroom ahead of
+       models nearing >=72% TPM or >=80% RPM so burst batches rotate BEFORE hitting HTTP 429.
+    3. Return `([], True)` if all models are exhausted/long-cooled so callers spill cleanly to Gemini.
+    """
+    now_epoch = time.time()
+    daily_usage_map: Dict[str, Tuple[int, int]] = {}
+    try:
+        from core.models import AIModelDailyUsage
+
+        quota_date, _, _ = get_pt_now_and_reset()
+        for row in AIModelDailyUsage.objects.filter(quota_date=quota_date, model_name__startswith="groq:"):
+            m_short = str(row.model_name).removeprefix("groq:")
+            daily_usage_map[m_short] = (
+                int(row.requests_total or 0) + int(row.baseline_used_offset or 0),
+                int(row.total_tokens or 0),
+            )
+    except (OperationalError, ProgrammingError):
+        pass
+    except Exception:
+        pass
+
+    headroom_ready: List[str] = []
+    near_cap_ready: List[Tuple[float, str]] = []
+    short_cooled: List[Tuple[int, str]] = []
+
     for m in chain:
-        rem = _get_model_cooldown_remaining(f"groq:{m}")
-        if rem <= 0:
-            ready.append(m)
+        scoped = f"groq:{m}"
+        rem = _get_model_cooldown_remaining(scoped)
+        if rem > 0:
+            # Long cooldowns (>10 min) denote daily exhaustion / dead model; don't sleep-retry
+            if rem <= 300:
+                short_cooled.append((rem, m))
+            continue
+
+        meta = GROQ_MODEL_DEFAULTS.get(
+            m,
+            {"rpm_limit": 10, "rpd_limit": 100, "tpm_limit": 8000, "tpd_limit": 200000},
+        )
+        rpd_used, tpd_used = daily_usage_map.get(m, (0, 0))
+        if rpd_used >= int(meta["rpd_limit"]) or tpd_used >= int(meta["tpd_limit"]):
+            continue
+
+        rpm_used, _ = _get_rpm_window_stats(scoped, now_epoch)
+        tpm_used, _ = _get_tpm_window_stats(scoped, now_epoch)
+        rpm_lim = max(1, int(meta["rpm_limit"]))
+        tpm_lim = max(1000, int(meta["tpm_limit"]))
+        rpm_ratio = rpm_used / rpm_lim
+        tpm_ratio = tpm_used / tpm_lim
+
+        if rpm_ratio >= 0.80 or tpm_ratio >= 0.72:
+            near_cap_ready.append((max(rpm_ratio, tpm_ratio), m))
         else:
-            cooled.append((rem, m))
-    if ready:
-        return ready, False
-    cooled.sort(key=lambda item: item[0])
-    return [m for _, m in cooled] or list(chain), True
+            headroom_ready.append(m)
+
+    ordered_ready = headroom_ready + [m for _, m in sorted(near_cap_ready, key=lambda item: item[0])]
+    if ordered_ready:
+        return ordered_ready, False
+    short_cooled.sort(key=lambda item: item[0])
+    return [m for _, m in short_cooled], True
 
 
 def select_ready_models(chain: List[str]) -> Tuple[List[str], bool]:
@@ -576,14 +674,49 @@ def clear_all_ai_cooldowns() -> None:
             cache.delete(f"{_CACHE_COOLDOWN_PREFIX}{m}")
         except Exception:
             pass
+    with _STATE_LOCK:
+        _TPM_EVENTS.clear()
     try:
         cache.delete("ai_quota:groq_active_model")
+        cache.delete(_CACHE_GROQ_SWITCH_KEY)
+        with _STATE_LOCK:
+            _RUNTIME_STATE["last_groq_switch"] = None
+        for gm in GROQ_FALLBACK_MODELS:
+            cache.delete(f"{_CACHE_TPM_PREFIX}groq:{gm}")
     except Exception:
         pass
     try:
         from pyq.services.llm_client import reset_model_cooldowns
 
         reset_model_cooldowns()
+    except Exception:
+        pass
+
+
+def record_groq_switch(
+    from_model: str,
+    to_model: str,
+    *,
+    reason: str,
+    feature: str = "paper_generation",
+) -> None:
+    """Record a runtime failover or proactive 8K TPM rotation between Groq models."""
+    src = (from_model or "").strip().removeprefix("groq:")
+    dst = (to_model or "").strip().removeprefix("groq:")
+    if not dst or src == dst:
+        return
+    ev = {
+        "from_model": src,
+        "to_model": dst,
+        "reason": (reason or "Groq rate-limit rotation")[:140],
+        "feature": feature,
+        "timestamp": timezone.now().isoformat(),
+    }
+    try:
+        with _STATE_LOCK:
+            _RUNTIME_STATE["last_groq_switch"] = ev
+        cache.set(_CACHE_GROQ_SWITCH_KEY, ev, timeout=86400)
+        cache.set("ai_quota:groq_active_model", dst, timeout=86400)
     except Exception:
         pass
 
@@ -622,6 +755,7 @@ def record_groq_call(
     p_tok = int(meta.get("prompt_tokens") or meta.get("promptTokenCount") or 0)
     o_tok = int(meta.get("completion_tokens") or meta.get("candidatesTokenCount") or 0)
     t_tok = int(meta.get("total_tokens") or meta.get("totalTokenCount") or (p_tok + o_tok))
+    _append_tpm_event(scoped_name, now_epoch, t_tok)
 
     try:
         from core.models import AIModelDailyUsage
@@ -901,48 +1035,137 @@ def get_ai_quota_snapshot() -> Dict[str, Any]:
         for k, v in feature_totals.items()
     ]
 
-    # Build optional Lane-2 Groq accelerator telemetry block
+    # Build optional multi-model Lane-2 Groq accelerator telemetry block
     groq_configured = bool(get_groq_api_key())
     groq_chain = get_groq_model_chain()
     cached_groq_active = None
+    last_groq_switch = None
     try:
         cached_groq_active = cache.get("ai_quota:groq_active_model")
+        last_groq_switch = cache.get(_CACHE_GROQ_SWITCH_KEY)
     except Exception:
         pass
-    active_groq_model = cached_groq_active if cached_groq_active in groq_chain else (groq_chain[0] if groq_chain else "openai/gpt-oss-120b")
+    if last_groq_switch is None:
+        with _STATE_LOCK:
+            last_groq_switch = _RUNTIME_STATE.get("last_groq_switch")
+
+    ordered_groq_models = list(groq_chain)
+    for gm in groq_usage_by_model:
+        if gm not in ordered_groq_models:
+            ordered_groq_models.append(gm)
+
+    active_groq_model = cached_groq_active if cached_groq_active in ordered_groq_models else (ordered_groq_models[0] if ordered_groq_models else "openai/gpt-oss-120b")
     if _get_model_cooldown_remaining(f"groq:{active_groq_model}") > 0:
-        for gc_candidate in groq_chain:
+        for gc_candidate in ordered_groq_models:
             if _get_model_cooldown_remaining(f"groq:{gc_candidate}") == 0:
                 active_groq_model = gc_candidate
                 break
 
-    groq_meta = GROQ_MODEL_DEFAULTS.get(
-        active_groq_model,
-        {"display_name": active_groq_model, "rpm_limit": 10, "rpd_limit": 100, "tpm_limit": 8000, "tpd_limit": 200000},
+    groq_models_payload: List[Dict[str, Any]] = []
+    agg_groq_rpd_limit = 0
+    agg_groq_rpd_used = 0
+    agg_groq_tpd_limit = 0
+    agg_groq_tpd_used = 0
+    groq_ok_today = 0
+    groq_429_today = 0
+    groq_latest_dt: Optional[datetime] = None
+
+    for g_idx, gm_name in enumerate(ordered_groq_models):
+        g_meta = GROQ_MODEL_DEFAULTS.get(
+            gm_name,
+            {"display_name": gm_name, "rpm_limit": 10, "rpd_limit": 100, "tpm_limit": 8000, "tpd_limit": 200000},
+        )
+        g_row = groq_usage_by_model.get(gm_name)
+        g_rpm_lim = int(g_meta["rpm_limit"])
+        g_rpd_lim = int(g_meta["rpd_limit"])
+        g_tpm_lim = int(g_meta["tpm_limit"])
+        g_tpd_lim = int(g_meta["tpd_limit"])
+
+        g_rpm_used, g_rpm_reset = _get_rpm_window_stats(f"groq:{gm_name}", now_epoch)
+        g_tpm_used, g_tpm_reset = _get_tpm_window_stats(f"groq:{gm_name}", now_epoch)
+        g_rpm_rem = max(0, g_rpm_lim - g_rpm_used)
+        g_tpm_rem = max(0, g_tpm_lim - g_tpm_used)
+        g_rpm_pct = round((g_rpm_rem / g_rpm_lim) * 100.0, 1) if g_rpm_lim > 0 else 0.0
+        g_tpm_pct = round((g_tpm_rem / g_tpm_lim) * 100.0, 1) if g_tpm_lim > 0 else 0.0
+
+        g_rpd_used = int(g_row.requests_total + g_row.baseline_used_offset) if g_row else 0
+        g_rpd_rem = max(0, g_rpd_lim - g_rpd_used)
+        g_rpd_pct = round((g_rpd_rem / g_rpd_lim) * 100.0, 1) if g_rpd_lim > 0 else 0.0
+
+        g_tok_used = int(g_row.total_tokens) if g_row else 0
+        g_tpd_rem = max(0, g_tpd_lim - g_tok_used)
+        g_tpd_pct = round((g_tpd_rem / g_tpd_lim) * 100.0, 1) if g_tpd_lim > 0 else 0.0
+        g_cd_sec = _get_model_cooldown_remaining(f"groq:{gm_name}")
+
+        if not groq_configured:
+            g_status = "UNCONFIGURED"
+        elif g_rpd_rem == 0 or g_tpd_rem == 0 or g_cd_sec > 300:
+            g_status = "EXHAUSTED"
+        elif g_cd_sec > 0:
+            g_status = "COOLDOWN"
+        elif gm_name == active_groq_model:
+            g_status = "ACTIVE"
+        elif g_row and g_row.last_status == "RATE_LIMITED":
+            g_status = "RATE_LIMITED"
+        else:
+            g_status = "STANDBY"
+
+        agg_groq_rpd_limit += g_rpd_lim
+        agg_groq_rpd_used += g_rpd_used
+        agg_groq_tpd_limit += g_tpd_lim
+        agg_groq_tpd_used += g_tok_used
+        if g_row:
+            groq_ok_today += int(g_row.requests_succeeded or 0)
+            groq_429_today += int(g_row.requests_rate_limited or 0)
+            if g_row.last_called_at and (groq_latest_dt is None or g_row.last_called_at > groq_latest_dt):
+                groq_latest_dt = g_row.last_called_at
+
+        groq_models_payload.append(
+            {
+                "model_name": gm_name,
+                "display_name": g_meta["display_name"],
+                "priority_rank": g_idx + 1,
+                "is_active_now": (gm_name == active_groq_model) and groq_configured,
+                "status": g_status,
+                "cooldown_remaining_sec": g_cd_sec,
+                "rpm_used": g_rpm_used,
+                "rpm_limit": g_rpm_lim,
+                "rpm_remaining_pct": g_rpm_pct,
+                "rpm_reset_in_seconds": g_rpm_reset,
+                "tpm_used": g_tpm_used,
+                "tpm_limit": g_tpm_lim,
+                "tpm_remaining_pct": g_tpm_pct,
+                "tpm_reset_in_seconds": g_tpm_reset,
+                "rpd_used": g_rpd_used,
+                "rpd_limit": g_rpd_lim,
+                "rpd_remaining": g_rpd_rem,
+                "rpd_remaining_pct": g_rpd_pct,
+                "total_tokens": g_tok_used,
+                "tpd_limit": g_tpd_lim,
+                "tpd_remaining": g_tpd_rem,
+                "tpd_remaining_pct": g_tpd_pct,
+                "last_called_at": g_row.last_called_at.isoformat() if (g_row and g_row.last_called_at) else None,
+                "last_error": g_row.last_error if g_row else "",
+            }
+        )
+
+    active_groq_entry = next(
+        (gm for gm in groq_models_payload if gm["model_name"] == active_groq_model),
+        groq_models_payload[0] if groq_models_payload else None,
     )
-    groq_row = groq_usage_by_model.get(active_groq_model)
-    groq_calls_today = sum(r.requests_total for r in groq_usage_by_model.values())
-    groq_ok_today = sum(r.requests_succeeded for r in groq_usage_by_model.values())
-    groq_429_today = sum(r.requests_rate_limited for r in groq_usage_by_model.values())
-    groq_tokens_today = sum(r.total_tokens for r in groq_usage_by_model.values())
-    groq_rpm_used, _ = _get_rpm_window_stats(f"groq:{active_groq_model}", now_epoch)
-    groq_cooldown_sec = _get_model_cooldown_remaining(f"groq:{active_groq_model}")
-    groq_rpd_limit = int(groq_meta["rpd_limit"])
-    groq_tpd_limit = int(groq_meta["tpd_limit"])
-    groq_rpd_rem = max(0, groq_rpd_limit - (groq_row.requests_total if groq_row else 0))
-    groq_tpd_rem = max(0, groq_tpd_limit - (groq_row.total_tokens if groq_row else 0))
-    groq_rpd_pct = round((groq_rpd_rem / groq_rpd_limit) * 100.0, 1) if groq_rpd_limit > 0 else 0.0
-    groq_tpd_pct = round((groq_tpd_rem / groq_tpd_limit) * 100.0, 1) if groq_tpd_limit > 0 else 0.0
-    groq_latest_dt = max((r.last_called_at for r in groq_usage_by_model.values() if r.last_called_at), default=None)
+    agg_groq_rpd_rem = max(0, agg_groq_rpd_limit - agg_groq_rpd_used)
+    agg_groq_tpd_rem = max(0, agg_groq_tpd_limit - agg_groq_tpd_used)
+    agg_groq_rpd_pct = round((agg_groq_rpd_rem / agg_groq_rpd_limit) * 100.0, 1) if agg_groq_rpd_limit > 0 else 0.0
+    agg_groq_tpd_pct = round((agg_groq_tpd_rem / agg_groq_tpd_limit) * 100.0, 1) if agg_groq_tpd_limit > 0 else 0.0
 
     if not groq_configured:
         groq_status = "UNCONFIGURED"
-    elif groq_cooldown_sec > 0:
-        groq_status = "COOLDOWN"
-    elif groq_tpd_rem == 0 or groq_rpd_rem == 0:
+    elif agg_groq_tpd_rem == 0 or agg_groq_rpd_rem == 0 or all(m["status"] == "EXHAUSTED" for m in groq_models_payload):
         groq_status = "EXHAUSTED"
-    elif groq_row and groq_row.last_status == "RATE_LIMITED":
-        groq_status = "RATE_LIMITED"
+    elif active_groq_entry and active_groq_entry["cooldown_remaining_sec"] > 0:
+        groq_status = "COOLDOWN"
+    elif any(m["cooldown_remaining_sec"] > 0 for m in groq_models_payload) or last_groq_switch:
+        groq_status = "SWITCHED" if last_groq_switch else "ACTIVE"
     else:
         groq_status = "ACTIVE"
 
@@ -982,22 +1205,27 @@ def get_ai_quota_snapshot() -> Dict[str, Any]:
             "configured": groq_configured,
             "status": groq_status,
             "active_model": active_groq_model,
-            "active_model_display": groq_meta["display_name"],
+            "active_model_display": active_groq_entry["display_name"] if active_groq_entry else active_groq_model,
             "fallback_mode": "groq_parallel" if groq_configured else "dual_gemini",
-            "calls_today": groq_calls_today,
+            "last_switch": last_groq_switch,
+            "calls_today": agg_groq_rpd_used,
             "requests_succeeded": groq_ok_today,
             "requests_rate_limited": groq_429_today,
-            "rpm_used": groq_rpm_used,
-            "rpm_limit": int(groq_meta["rpm_limit"]),
-            "rpd_limit": groq_rpd_limit,
-            "rpd_remaining_pct": groq_rpd_pct,
-            "tpm_limit": int(groq_meta["tpm_limit"]),
-            "tpd_limit": groq_tpd_limit,
-            "total_tokens_today": groq_tokens_today,
-            "tpd_remaining_pct": groq_tpd_pct,
-            "cooldown_remaining_sec": groq_cooldown_sec,
+            "rpm_used": active_groq_entry["rpm_used"] if active_groq_entry else 0,
+            "rpm_limit": active_groq_entry["rpm_limit"] if active_groq_entry else 10,
+            "tpm_used": active_groq_entry["tpm_used"] if active_groq_entry else 0,
+            "tpm_limit": active_groq_entry["tpm_limit"] if active_groq_entry else 8000,
+            "rpd_limit": agg_groq_rpd_limit,
+            "rpd_remaining": agg_groq_rpd_rem,
+            "rpd_remaining_pct": agg_groq_rpd_pct,
+            "tpd_limit": agg_groq_tpd_limit,
+            "tpd_remaining": agg_groq_tpd_rem,
+            "total_tokens_today": agg_groq_tpd_used,
+            "tpd_remaining_pct": agg_groq_tpd_pct,
+            "cooldown_remaining_sec": active_groq_entry["cooldown_remaining_sec"] if active_groq_entry else 0,
             "last_called_at": groq_latest_dt.isoformat() if groq_latest_dt else None,
-            "last_error": groq_row.last_error if groq_row else "",
+            "last_error": active_groq_entry["last_error"] if active_groq_entry else "",
+            "models": groq_models_payload,
         },
         "tracking_note": (
             "Tracks live Gemini requests routed through this backend (paper generation, diagram vision, PYQ, ingestion). "

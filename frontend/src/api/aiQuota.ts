@@ -46,6 +46,33 @@ export interface AIQuotaFeatureBreakdown {
   calls_today: number;
 }
 
+export interface AIQuotaGroqModelEntry {
+  model_name: string;
+  display_name: string;
+  priority_rank: number;
+  is_active_now: boolean;
+  status: 'ACTIVE' | 'COOLDOWN' | 'RATE_LIMITED' | 'EXHAUSTED' | 'STANDBY' | 'UNCONFIGURED' | string;
+  cooldown_remaining_sec: number;
+  rpm_used: number;
+  rpm_limit: number;
+  rpm_remaining_pct: number;
+  rpm_reset_in_seconds: number;
+  tpm_used: number;
+  tpm_limit: number;
+  tpm_remaining_pct: number;
+  tpm_reset_in_seconds: number;
+  rpd_used: number;
+  rpd_limit: number;
+  rpd_remaining: number;
+  rpd_remaining_pct: number;
+  total_tokens: number;
+  tpd_limit: number;
+  tpd_remaining: number;
+  tpd_remaining_pct: number;
+  last_called_at: string | null;
+  last_error: string;
+}
+
 export interface AIQuotaSnapshot {
   configured: boolean;
   health_status: 'HEALTHY' | 'SWITCHED' | 'CRITICAL' | 'UNCONFIGURED' | string;
@@ -80,24 +107,29 @@ export interface AIQuotaSnapshot {
   feature_breakdown: AIQuotaFeatureBreakdown[];
   groq?: {
     configured: boolean;
-    status: 'ACTIVE' | 'COOLDOWN' | 'RATE_LIMITED' | 'EXHAUSTED' | 'UNCONFIGURED' | string;
+    status: 'ACTIVE' | 'SWITCHED' | 'COOLDOWN' | 'RATE_LIMITED' | 'EXHAUSTED' | 'UNCONFIGURED' | string;
     active_model: string;
     active_model_display: string;
     fallback_mode: 'groq_parallel' | 'dual_gemini' | string;
+    last_switch?: AIQuotaSwitchEvent | null;
     calls_today: number;
     requests_succeeded: number;
     requests_rate_limited: number;
     rpm_used: number;
     rpm_limit: number;
-    rpd_limit: number;
-    rpd_remaining_pct: number;
+    tpm_used?: number;
     tpm_limit: number;
+    rpd_limit: number;
+    rpd_remaining?: number;
+    rpd_remaining_pct: number;
     tpd_limit: number;
+    tpd_remaining?: number;
     total_tokens_today: number;
     tpd_remaining_pct: number;
     cooldown_remaining_sec: number;
     last_called_at: string | null;
     last_error: string;
+    models?: AIQuotaGroqModelEntry[];
   };
   tracking_note: string;
 }

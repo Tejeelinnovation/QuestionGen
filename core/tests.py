@@ -748,9 +748,29 @@ class AIQuotaMeterTests(TestCase):
         self.assertEqual(snap["groq"]["status"], "ACTIVE")
         self.assertEqual(snap["groq"]["calls_today"], 1)
         self.assertEqual(snap["groq"]["total_tokens_today"], 1000)
+        self.assertEqual(snap["groq"]["rpd_limit"], 300)
+        self.assertEqual(snap["groq"]["tpd_limit"], 600000)
+        self.assertEqual(len(snap["groq"]["models"]), 3)
         # Ensure Groq telemetry stays separate from Gemini model table & aggregate RPD count
         self.assertTrue(all(not m["model_name"].startswith("groq:") for m in snap["models"]))
         self.assertEqual(snap["summary"]["total_calls_today"], 0)
+
+        # Proactive 8K TPM rotation moves qwen/qwen3.8-27b ahead of 120b BEFORE 429 occurs
+        from core.ai_quota import record_groq_switch, select_ready_groq_models, get_groq_model_chain
+
+        record_groq_call(
+            "openai/gpt-oss-120b",
+            status="OK",
+            feature="paper_generation",
+            usage_metadata={"prompt_tokens": 2000, "completion_tokens": 4200, "total_tokens": 6200},
+        )
+        rotated, all_blocked = select_ready_groq_models(get_groq_model_chain())
+        self.assertFalse(all_blocked)
+        self.assertEqual(rotated[0], "qwen/qwen3.8-27b")
+        record_groq_switch("openai/gpt-oss-120b", "qwen/qwen3.8-27b", reason="Proactive 8K TPM rotation")
+        snap2 = get_ai_quota_snapshot()
+        self.assertEqual(snap2["groq"]["last_switch"]["to_model"], "qwen/qwen3.8-27b")
+        clear_all_ai_cooldowns()
 
 
 

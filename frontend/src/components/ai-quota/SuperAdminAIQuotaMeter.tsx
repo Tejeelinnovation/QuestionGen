@@ -125,6 +125,31 @@ export const SuperAdminAIQuotaMeter: React.FC<SuperAdminAIQuotaMeterProps> = ({ 
 
     const activeLive = liveModels.find((m) => m.is_active_now) || liveModels[0];
 
+    const liveGroq = snapshot.groq
+      ? {
+          ...snapshot.groq,
+          cooldown_remaining_sec:
+            snapshot.groq.cooldown_remaining_sec > 0
+              ? Math.max(0, snapshot.groq.cooldown_remaining_sec - elapsedSec)
+              : 0,
+          models: snapshot.groq.models?.map((gm) => ({
+            ...gm,
+            rpm_reset_in_seconds:
+              gm.rpm_used > 0 && gm.rpm_reset_in_seconds > 0
+                ? Math.max(0, gm.rpm_reset_in_seconds - elapsedSec)
+                : 0,
+            tpm_reset_in_seconds:
+              gm.tpm_used > 0 && gm.tpm_reset_in_seconds > 0
+                ? Math.max(0, gm.tpm_reset_in_seconds - elapsedSec)
+                : 0,
+            cooldown_remaining_sec:
+              gm.cooldown_remaining_sec > 0
+                ? Math.max(0, gm.cooldown_remaining_sec - elapsedSec)
+                : 0,
+          })),
+        }
+      : undefined;
+
     return {
       ...snapshot,
       daily_reset_in_seconds: Math.max(0, snapshot.daily_reset_in_seconds - elapsedSec),
@@ -133,6 +158,7 @@ export const SuperAdminAIQuotaMeter: React.FC<SuperAdminAIQuotaMeterProps> = ({ 
         active_rpm_reset_in_seconds: activeLive ? activeLive.rpm_reset_in_seconds : 0,
       },
       models: liveModels,
+      groq: liveGroq,
     };
   }, [snapshot, elapsedSec]);
 

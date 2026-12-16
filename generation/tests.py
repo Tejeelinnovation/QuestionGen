@@ -861,8 +861,22 @@ class TierCalibrationAndVariantTests(TestCase):
             groq_out = llm._call_groq_provider("test prompt")
         self.assertEqual(groq_out, '[{"index": 0}]')
         self.assertEqual(mock_post.call_count, 2)
-        ready_after, _ = select_ready_groq_models(["openai/gpt-oss-120b", "openai/gpt-oss-20b"])
-        self.assertEqual(ready_after, ["openai/gpt-oss-20b"])
+        ready_after, _ = select_ready_groq_models(["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"])
+        self.assertEqual(ready_after, ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"])
+
+        # Daily TPD exhaustion benches the model beyond 300s (so it isn't retried every 3 min)
+        from core.ai_quota import _get_model_cooldown_remaining
+
+        resp_tpd_429 = MagicMock(
+            status_code=429,
+            text="Rate limit reached for tokens per day (TPD): Limit 200000",
+            headers={},
+        )
+        with override_settings(GROQ_API_KEY="gsk_fake_key"), patch(
+            "generation.services.llm_generation.requests.post", side_effect=[resp_tpd_429, resp_200]
+        ):
+            llm._call_groq_provider("daily test")
+        self.assertGreater(_get_model_cooldown_remaining("groq:qwen/qwen3.8-27b"), 3000)
         clear_all_ai_cooldowns()
 
         # 1. When Groq succeeds, Gemini is NOT called

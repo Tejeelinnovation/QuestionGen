@@ -263,27 +263,47 @@ export const AIQuotaMeterTablet: React.FC<AIQuotaMeterTabletProps> = ({
       </div>
 
       {snapshot.groq && (
-        <div className="rounded-card border border-border bg-surface p-3.5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Zap className={`w-4 h-4 shrink-0 ${snapshot.groq.configured ? 'text-forest' : 'text-ink/50'}`} />
-            <div className="min-w-0">
-              <div className="font-heading font-bold text-xs text-ink truncate">
-                Lane-2 Paraphraser:{' '}
-                {snapshot.groq.configured ? snapshot.groq.active_model_display : 'Dual-Gemini Fallback'}
-              </div>
-              <div className="font-mono text-[10px] text-ink/60 truncate">
-                {snapshot.groq.configured
-                  ? `${snapshot.groq.calls_today} calls • ${formatCompactTokens(snapshot.groq.total_tokens_today)}/${formatCompactTokens(snapshot.groq.tpd_limit)} tok`
-                  : 'Set GROQ_API_KEY for Groq burst lane'}
+        <div className="rounded-card border border-border bg-surface p-4 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Zap className={`w-4 h-4 shrink-0 ${snapshot.groq.configured ? 'text-forest' : 'text-ink/50'}`} />
+              <div className="min-w-0">
+                <div className="font-heading font-bold text-xs text-ink truncate">
+                  Lane-2 Groq Pool:{' '}
+                  {snapshot.groq.configured ? snapshot.groq.active_model_display : 'Dual-Gemini Fallback'}
+                </div>
+                <div className="font-mono text-[10px] text-ink/60 truncate">
+                  {snapshot.groq.configured
+                    ? `${snapshot.groq.calls_today}/${snapshot.groq.rpd_limit} RPD • ${formatCompactTokens(snapshot.groq.total_tokens_today)}/${formatCompactTokens(snapshot.groq.tpd_limit)} TPD`
+                    : 'Set GROQ_API_KEY for 3-model Groq rotation'}
+                </div>
               </div>
             </div>
+            {snapshot.groq.configured && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <AIQuotaRing remainingPct={snapshot.groq.tpd_remaining_pct} size={30} strokeWidth={3} />
+                <span className="font-mono text-[11px] font-bold text-ink">
+                  {formatPercentLeft(snapshot.groq.tpd_remaining_pct)}
+                </span>
+              </div>
+            )}
           </div>
-          {snapshot.groq.configured && (
-            <div className="flex items-center gap-1.5 shrink-0">
-              <AIQuotaRing remainingPct={snapshot.groq.tpd_remaining_pct} size={28} strokeWidth={3} />
-              <span className="font-mono text-[11px] font-bold text-ink">
-                {formatPercentLeft(snapshot.groq.tpd_remaining_pct)}
-              </span>
+
+          {snapshot.groq.configured && snapshot.groq.models && snapshot.groq.models.length > 0 && (
+            <div className="grid grid-cols-3 gap-2 pt-2 border-t border-border/60">
+              {snapshot.groq.models.map((gm) => (
+                <div
+                  key={gm.model_name}
+                  className={`rounded-sm border p-2 ${
+                    gm.is_active_now ? 'border-forest/40 bg-forest/5' : 'border-border bg-bg/40'
+                  }`}
+                >
+                  <div className="font-heading font-bold text-[11px] text-ink truncate">{gm.display_name}</div>
+                  <div className="font-mono text-[10px] text-ink/60 mt-0.5">
+                    {gm.rpd_used}/{gm.rpd_limit} • {formatPercentLeft(gm.tpd_remaining_pct)}
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </div>

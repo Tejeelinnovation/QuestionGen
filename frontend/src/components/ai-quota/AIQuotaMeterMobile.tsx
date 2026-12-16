@@ -224,21 +224,37 @@ export const AIQuotaMeterMobile: React.FC<AIQuotaMeterMobileProps> = ({
       </div>
 
       {snapshot.groq && (
-        <div className="rounded-card border border-border bg-surface p-3 space-y-1.5">
+        <div className="rounded-card border border-border bg-surface p-3 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
               <Zap className={`w-3.5 h-3.5 shrink-0 ${snapshot.groq.configured ? 'text-forest' : 'text-ink/50'}`} />
-              <span className="font-heading font-bold text-xs text-ink truncate">Lane-2 Paraphraser</span>
+              <span className="font-heading font-bold text-xs text-ink truncate">Lane-2 Groq Pool</span>
             </div>
             <span className={`pill text-[10px] ${snapshot.groq.configured ? 'pill-forest' : 'pill-muted'}`}>
-              {snapshot.groq.configured ? 'Groq Active' : 'Dual Gemini'}
+              {snapshot.groq.configured
+                ? `${formatPercentLeft(snapshot.groq.tpd_remaining_pct)} TPD`
+                : 'Dual Gemini'}
             </span>
           </div>
           <div className="font-mono text-[10px] text-ink/60">
             {snapshot.groq.configured
-              ? `${snapshot.groq.active_model_display} • ${formatPercentLeft(snapshot.groq.tpd_remaining_pct)} TPD left`
+              ? `${snapshot.groq.active_model_display} • ${snapshot.groq.calls_today}/${snapshot.groq.rpd_limit} RPD`
               : 'Using secondary Gemini model automatically'}
           </div>
+          {snapshot.groq.configured && snapshot.groq.models && snapshot.groq.models.length > 0 && (
+            <div className="space-y-1 pt-1.5 border-t border-border/50">
+              {snapshot.groq.models.map((gm) => (
+                <div key={gm.model_name} className="flex items-center justify-between text-[10px] font-mono text-ink/75">
+                  <span className={`truncate ${gm.is_active_now ? 'font-bold text-forest' : ''}`}>
+                    #{gm.priority_rank} {gm.display_name}
+                  </span>
+                  <span className="shrink-0">
+                    {gm.rpd_used}/{gm.rpd_limit} • {formatPercentLeft(gm.tpd_remaining_pct)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
