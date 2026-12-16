@@ -20,7 +20,7 @@ import logging
 import re
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from django.db import close_old_connections, transaction
 from django.db.models import Q
@@ -144,6 +144,15 @@ def _select_bank_questions_for_tier(
     raise ValueError(last_err)
 
 
+def _cognitive_band_for_tier(tier: int) -> Tuple[str, int]:
+    """Map tier 1..10 to its canonical Cognitive Band key and preferred anchor tier."""
+    if tier <= 3:
+        return "FOUNDATION", 2
+    if tier <= 7:
+        return "CORE", 5
+    return "CHALLENGE", 9
+
+
 def generate_tier_versions_for_paper(
     *,
     paper: Paper,
@@ -155,10 +164,13 @@ def generate_tier_versions_for_paper(
     extracted_text: str = "",
     should_cancel: Optional[Callable[[], bool]] = None,
     sub_progress_callback: Optional[Callable[[str, int, int], None]] = None,
+    anchor_questions: Optional[List[Dict[str, Any]]] = None,
+    anchor_tier: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Generate 1 master + `variant_count` paraphrased/inverted PaperVersion records
-    for a single exact `tier` (1..10). Uses saved PDF text if present, else Syllabus QBM.
+    for a single exact `tier` (1..10). Uses saved PDF text (or band anchor
+    calibration when multi-tier PDF generation runs across bands) or Syllabus QBM.
     """
     if should_cancel and should_cancel():
         raise JobCancelledError("Cancelled by user.")
@@ -171,7 +183,20 @@ def generate_tier_versions_for_paper(
         (paper.specifications or {}).get("source_mode") == "pdf" or (extracted_text or "").strip()
     )
 
-    if is_pdf_mode:
+    if is_pdf_mode and anchor_questions:
+        master_questions = ParaphraseAndInversionService.calibrate_master_for_tier(
+            anchor_questions,
+            source_tier=anchor_tier or tier,
+            target_tier=tier,
+            paced_delay_sec=1.2,
+            should_cancel=should_cancel,
+            progress_callback=(
+                lambda b_i, b_tot: sub_progress_callback("calibrate", b_i, b_tot)
+                if sub_progress_callback
+                else None
+            ),
+        )
+    elif is_pdf_mode:
         llm = LLMQuestionGenerationService()
         mark_dist = tier_constraints.get("mark_distribution") or []
         target_qty = (
@@ -202,7 +227,7 @@ def generate_tier_versions_for_paper(
             chapter=paper.chapter,
             constraints=llm_constraints,
             paced=True,
-            paced_delay_sec=3.0,
+            paced_delay_sec=2.0,
             should_cancel=should_cancel,
         )
         master_questions = format_drafts_for_review(drafts, paper)
@@ -216,7 +241,7 @@ def generate_tier_versions_for_paper(
     if should_cancel and should_cancel():
         raise JobCancelledError("Cancelled by user.")
 
-    if sub_progress_callback:
+    if sub_progress_callback and not (is_pdf_mode and anchor_questions):
         sub_progress_callback("master", 1, 1)
 
     if not master_questions:
@@ -249,7 +274,7 @@ def generate_tier_versions_for_paper(
         variants_map = ParaphraseAndInversionService.generate_question_variants_map(
             sanitized_master,
             variants_per_question=variants_per_q,
-            paced_delay_sec=1.5,
+            paced_delay_sec=1.2,
             should_cancel=should_cancel,
             progress_callback=(
                 lambda b_i, b_tot: sub_progress_callback("paraphrase", b_i, b_tot)
@@ -449,7 +474,38 @@ class AsyncTieredGenerationRunner:
             auto_finalize = bool(cfg.get("auto_finalize", False))
             base_constraints = dict(cfg.get("base_constraints") or {})
 
-            # Compute granular sub-steps across all selected tiers for accurate live progress % & ETA
+            extracted_text, total_pages = AsyncPaperGenerationRunner._resolve_extracted_text(paper)
+            is_pdf_mode = bool(
+                (paper.specifications or {}).get("source_mode") == "pdf" or (extracted_text or "").strip()
+            )
+            use_banded_mode = is_pdf_mode and len(tier_configs) >= 4
+
+            # Order tiers per cognitive band so each band's anchor runs first,
+            # allowing sibling tiers in the same band to calibrate cleanly without
+            # re-reading multi-page PDF chunks 10 separate times.
+            ordered_plan: List[Dict[str, Any]] = []
+            if use_banded_mode:
+                by_band: Dict[str, List[Dict[str, int]]] = {"FOUNDATION": [], "CORE": [], "CHALLENGE": []}
+                band_center: Dict[str, int] = {"FOUNDATION": 2, "CORE": 5, "CHALLENGE": 9}
+                for tc in tier_configs:
+                    b_key, b_pref = _cognitive_band_for_tier(int(tc["tier"]))
+                    band_center[b_key] = b_pref
+                    by_band[b_key].append(tc)
+                for b_key in ("FOUNDATION", "CORE", "CHALLENGE"):
+                    items = by_band[b_key]
+                    if not items:
+                        continue
+                    pref = band_center[b_key]
+                    anchor_tc = min(items, key=lambda x: (abs(int(x["tier"]) - pref), int(x["tier"])))
+                    ordered_plan.append({"tc": anchor_tc, "band": b_key, "is_anchor": True})
+                    for sib in items:
+                        if sib["tier"] != anchor_tc["tier"]:
+                            ordered_plan.append({"tc": sib, "band": b_key, "is_anchor": False})
+            else:
+                for tc in tier_configs:
+                    ordered_plan.append({"tc": tc, "band": "", "is_anchor": True})
+
+            # Compute granular sub-steps across all selected tiers matching batch_size=15
             est_qty = int(
                 base_constraints.get("total_question_count")
                 or base_constraints.get("quantity")
@@ -457,14 +513,14 @@ class AsyncTieredGenerationRunner:
                 or sum(int(t.get("count", 0)) for t in (base_constraints.get("mark_distribution") or []))
                 or 8
             )
-            paraphrase_batches_est = max(1, (est_qty + 7) // 8)
+            batch_est = max(1, (est_qty + 14) // 15)
             total_units = sum(
-                1 + (paraphrase_batches_est if int(tc.get("variant_count", 1)) > 1 else 0)
-                for tc in tier_configs
+                (1 if plan["is_anchor"] else batch_est)
+                + (batch_est if int(plan["tc"].get("variant_count", 1)) > 1 else 0)
+                for plan in ordered_plan
             )
             total_units = max(1, total_units)
 
-            extracted_text, total_pages = AsyncPaperGenerationRunner._resolve_extracted_text(paper)
             job.status = GenerationJobStatus.RUNNING
             job.started_at = timezone.now()
             job.total_pages = total_pages or job.total_pages
@@ -483,6 +539,7 @@ class AsyncTieredGenerationRunner:
 
             summary_list: List[Dict[str, Any]] = []
             first_master_questions: List[Dict[str, Any]] = []
+            band_anchors: Dict[str, Tuple[int, List[Dict[str, Any]]]] = {}
             total_sets_created = 0
             completed_units = 0
             exec_started_at = time.monotonic()
@@ -494,15 +551,18 @@ class AsyncTieredGenerationRunner:
                 if done >= 1:
                     elapsed = max(0.5, time.monotonic() - exec_started_at)
                     return max(1, int(round((elapsed / done) * rem)))
-                return rem * 6
+                return rem * 5
 
-            for idx, tc in enumerate(tier_configs):
+            for idx, plan in enumerate(ordered_plan):
                 if should_cancel():
                     raise JobCancelledError("Cancelled by user.")
+                tc = plan["tc"]
+                band_key = plan["band"]
+                is_anchor = bool(plan["is_anchor"])
                 t_num = int(tc["tier"])
                 v_cnt = int(tc.get("variant_count", 1))
                 t_label = get_proficiency_label(t_num)
-                tier_tag = f"{t_label} (#{t_num}) • {idx + 1}/{len(tier_configs)}"
+                tier_tag = f"{t_label} (#{t_num}) • {idx + 1}/{len(ordered_plan)}"
 
                 PaperGenerationJob.objects.filter(pk=job.pk).exclude(
                     status=GenerationJobStatus.CANCELLED
@@ -511,32 +571,42 @@ class AsyncTieredGenerationRunner:
                     total_chunks=total_units,
                     current_page_range=tier_tag[:64],
                     current_stage=(
-                        f"Selecting questions for {t_label} (Tier {t_num}/10, {v_cnt} set"
-                        f"{'s' if v_cnt > 1 else ''})..."
+                        (
+                            f"Generating baseline pool for {t_label} (Tier {t_num}/10, {v_cnt} set{'s' if v_cnt > 1 else ''})..."
+                            if is_anchor
+                            else f"Calibrating {t_label} (Tier {t_num}/10, {v_cnt} set{'s' if v_cnt > 1 else ''}) from band anchor..."
+                        )
                     )[:160],
                     eta_seconds=_compute_eta(completed_units, total_units),
                     updated_at=timezone.now(),
                 )
 
-                paraphrase_progress_offset = completed_units
+                tier_start_offset = completed_units
+                master_done_offset = tier_start_offset + (1 if is_anchor else batch_est)
 
                 def on_sub_progress(phase: str, step_i: int, step_total: int) -> None:
-                    nonlocal completed_units, total_units
+                    nonlocal completed_units, total_units, master_done_offset
                     if should_cancel():
                         return
                     if phase == "master":
-                        completed_units = paraphrase_progress_offset + 1
+                        master_done_offset = tier_start_offset + 1
+                        completed_units = min(total_units, master_done_offset)
                         stage_msg = (
-                            f"{t_label} (#{t_num}): Selected baseline questions"
+                            f"{t_label} (#{t_num}): Built baseline questions"
                             + (f" — paraphrasing {v_cnt} sets..." if v_cnt > 1 else "...")
                         )
+                    elif phase == "calibrate":
+                        if step_total != batch_est:
+                            total_units = max(completed_units + 1, total_units + (step_total - batch_est))
+                        master_done_offset = tier_start_offset + step_total
+                        completed_units = min(total_units, tier_start_offset + step_i)
+                        stage_msg = (
+                            f"{t_label} (#{t_num}): Calibrating difficulty batch {step_i}/{step_total}..."
+                        )
                     else:
-                        # Adjust total_units cleanly if actual question count differed from initial estimate
-                        if step_total != paraphrase_batches_est and idx < len(tier_configs):
-                            extra_delta = step_total - paraphrase_batches_est
-                            if extra_delta != 0:
-                                total_units = max(completed_units + 1, total_units + extra_delta)
-                        completed_units = min(total_units, paraphrase_progress_offset + 1 + step_i)
+                        if step_total != batch_est:
+                            total_units = max(completed_units + 1, total_units + (step_total - batch_est))
+                        completed_units = min(total_units, master_done_offset + step_i)
                         stage_msg = (
                             f"{t_label} (#{t_num}): Writing paraphrased batch {step_i}/{step_total}..."
                         )
@@ -552,6 +622,7 @@ class AsyncTieredGenerationRunner:
                         updated_at=timezone.now(),
                     )
 
+                anchor_pair = band_anchors.get(band_key) if (band_key and not is_anchor) else None
                 tier_res = generate_tier_versions_for_paper(
                     paper=paper,
                     tier=t_num,
@@ -562,7 +633,11 @@ class AsyncTieredGenerationRunner:
                     extracted_text=extracted_text,
                     should_cancel=should_cancel,
                     sub_progress_callback=on_sub_progress,
+                    anchor_questions=anchor_pair[1] if anchor_pair else None,
+                    anchor_tier=anchor_pair[0] if anchor_pair else None,
                 )
+                if band_key and is_anchor and tier_res.get("master_questions"):
+                    band_anchors[band_key] = (t_num, tier_res["master_questions"])
                 total_sets_created += tier_res["variant_count"]
                 if not first_master_questions:
                     first_master_questions = tier_res.get("master_questions") or []
@@ -590,6 +665,7 @@ class AsyncTieredGenerationRunner:
             job.refresh_from_db()
             if job.status == GenerationJobStatus.CANCELLED:
                 return
+            summary_list.sort(key=lambda item: int(item["tier"]))
             final_cfg = dict(job.constraints or {})
             final_cfg["created_versions_summary"] = summary_list
             job.constraints = final_cfg

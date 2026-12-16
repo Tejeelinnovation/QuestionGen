@@ -26,7 +26,25 @@ from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
-# Ordered defaults reflecting Google Gemini Free Tier baselines & fallback chain
+# Active Gemini 3.x fallback priority order (no retired 1.5/2.5 defaults)
+ACTIVE_FALLBACK_MODELS: Tuple[str, ...] = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
+)
+
+DEPRECATED_MODEL_ALIASES: Tuple[str, ...] = (
+    "gemini-flash-latest",
+    "gemini-1.5-flash",
+    "gemini-2.0-flash",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+)
+
+# Ordered defaults reflecting Google Gemini Free Tier baselines & active fallback chain
 KNOWN_MODEL_DEFAULTS: List[Dict[str, Any]] = [
     {
         "model_name": "gemini-3.5-flash-lite",
@@ -61,8 +79,8 @@ KNOWN_MODEL_DEFAULTS: List[Dict[str, Any]] = [
         "tier_label": "Preview Flash",
     },
     {
-        "model_name": "gemini-2.5-flash",
-        "display_name": "Gemini 2.5 Flash",
+        "model_name": "gemini-3.6-flash",
+        "display_name": "Gemini 3.6 Flash",
         "rpm_limit": 10,
         "rpd_limit": 250,
         "tpm_limit": 250000,
@@ -75,14 +93,6 @@ KNOWN_MODEL_DEFAULTS: List[Dict[str, Any]] = [
         "rpd_limit": 250,
         "tpm_limit": 250000,
         "tier_label": "Ingestion Vision",
-    },
-    {
-        "model_name": "gemini-1.5-flash",
-        "display_name": "Gemini 1.5 Flash",
-        "rpm_limit": 15,
-        "rpd_limit": 1000,
-        "tpm_limit": 250000,
-        "tier_label": "Legacy Fallback",
     },
 ]
 
@@ -145,37 +155,77 @@ def get_pt_now_and_reset() -> Tuple[date, str, int]:
     return pt_now.date(), pt_now.isoformat(), reset_seconds
 
 
-def _get_configured_chain() -> Tuple[bool, str, List[str]]:
-    """Read Gemini API configuration & effective fallback priority chain."""
-    api_key = ""
-    primary_model = "gemini-3.5-flash-lite"
+def get_active_model_chain(primary_model: Optional[str] = None) -> List[str]:
+    """
+    Build deduplicated active Gemini model priority chain.
+    Automatically upgrades retired/deprecated aliases to gemini-3.5-flash-lite
+    so dead 404 endpoints are never probed during generation or OCR.
+    """
+    cfg_primary = "gemini-3.5-flash-lite"
     env_fallbacks = ""
     try:
         if settings.configured:
-            api_key = getattr(settings, "GEMINI_API_KEY", "") or ""
-            primary_model = getattr(settings, "GEMINI_MODEL_NAME", "") or primary_model
+            cfg_primary = getattr(settings, "GEMINI_MODEL_NAME", "") or cfg_primary
             env_fallbacks = getattr(settings, "GEMINI_FALLBACK_MODELS", "") or ""
     except Exception:
         pass
 
-    api_key = (api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
-    primary_model = normalize_model_name(
-        os.environ.get("GEMINI_MODEL_NAME") or os.environ.get("GEMINI_MODEL") or primary_model
+    raw_primary = normalize_model_name(
+        primary_model
+        or os.environ.get("GEMINI_MODEL_NAME")
+        or os.environ.get("GEMINI_MODEL")
+        or cfg_primary
     ) or "gemini-3.5-flash-lite"
+    if raw_primary in DEPRECATED_MODEL_ALIASES:
+        raw_primary = "gemini-3.5-flash-lite"
+
     env_fallbacks = env_fallbacks or os.environ.get("GEMINI_FALLBACK_MODELS", "")
-
-    raw: List[str] = [primary_model]
+    raw_candidates: List[str] = [raw_primary]
     if env_fallbacks:
-        raw.extend(normalize_model_name(x) for x in env_fallbacks.split(","))
-    raw.extend(m["model_name"] for m in KNOWN_MODEL_DEFAULTS)
+        raw_candidates.extend(normalize_model_name(x) for x in env_fallbacks.split(","))
+    raw_candidates.extend(ACTIVE_FALLBACK_MODELS)
 
-    seen = set()
+    seen: set[str] = set()
     chain: List[str] = []
-    for m in raw:
-        if m and m not in seen:
+    for m in raw_candidates:
+        if m and m not in DEPRECATED_MODEL_ALIASES and m not in seen:
             seen.add(m)
             chain.append(m)
+    return chain
 
+
+def select_ready_models(chain: List[str]) -> Tuple[List[str], bool]:
+    """
+    Return ready (non-cooled-down) models in strict priority order.
+    If every model is currently in cooldown, returns models sorted by
+    shortest remaining cooldown with `all_cooled=True`.
+    """
+    ready: List[str] = []
+    cooled: List[Tuple[int, str]] = []
+    for m in chain:
+        rem = _get_model_cooldown_remaining(m)
+        if rem <= 0:
+            ready.append(m)
+        else:
+            cooled.append((rem, m))
+    if ready:
+        return ready, False
+    cooled.sort(key=lambda item: item[0])
+    return [m for _, m in cooled] or list(chain), True
+
+
+def _get_configured_chain() -> Tuple[bool, str, List[str]]:
+    """Read Gemini API configuration & effective fallback priority chain."""
+    api_key = ""
+    try:
+        if settings.configured:
+            api_key = getattr(settings, "GEMINI_API_KEY", "") or ""
+    except Exception:
+        pass
+
+    api_key = (api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
+    chain = get_active_model_chain()
+    primary_model = chain[0] if chain else "gemini-3.5-flash-lite"
     return bool(api_key), primary_model, chain
 
 

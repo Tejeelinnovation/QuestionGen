@@ -367,8 +367,8 @@ class ParaphraseAndInversionService:
         """
         Generate `variants_per_question` distinct verified rewrites (+ selective
         answer-to-question inversions) for each question index `0..len-1`.
-        Uses batched text-only Gemini calls (~8 questions/call), reporting sub-batch
-        progress, checking cancellation cleanly, and failing over quickly on 503/429.
+        Uses larger batched text-only Gemini calls (15 questions/call, with clean
+        half-split retry if needed), checking cancellation cleanly.
         """
         from papers.services.job_utils import JobCancelledError, sleep_with_cancel
 
@@ -390,24 +390,13 @@ class ParaphraseAndInversionService:
                 progress_callback(1, 1)
             return result_map
 
-        batch_size = 8
-        last_call_at = 0.0
-        total_batches = max(1, (len(master_questions) + batch_size - 1) // batch_size)
-
-        for batch_i, start in enumerate(range(0, len(master_questions), batch_size), start=1):
-            if should_cancel and should_cancel():
-                raise JobCancelledError("Cancelled by user.")
-            batch = master_questions[start : start + batch_size]
-            if last_call_at > 0:
-                gap = paced_delay_sec - (time.monotonic() - last_call_at)
-                if gap > 0:
-                    sleep_with_cancel(gap, should_cancel)
-
+        def _request_chunk_variants(sub_indices: List[int]) -> Dict[int, List[Dict[str, Any]]]:
             compact_items = []
-            for local_i, q in enumerate(batch):
+            for q_idx in sub_indices:
+                q = master_questions[q_idx]
                 compact_items.append(
                     {
-                        "index": start + local_i,
+                        "index": q_idx,
                         "question_type": q.get("question_type", "SHORT_ANSWER"),
                         "marks": q.get("marks", 1.0),
                         "question_text": q.get("question_text", ""),
@@ -439,12 +428,11 @@ class ParaphraseAndInversionService:
                 f"INPUT QUESTIONS:\n{json.dumps(compact_items, ensure_ascii=False)}"
             )
 
-            last_call_at = time.monotonic()
             raw = None
             try:
                 raw = llm._call_llm_provider(
                     prompt,
-                    timeout_sec=45,
+                    timeout_sec=55,
                     fast_failover_on_503=True,
                     should_cancel=should_cancel,
                 )
@@ -454,7 +442,7 @@ class ParaphraseAndInversionService:
                 logger.warning("Batch paraphrase Gemini call error: %s", exc)
 
             parsed = LLMQuestionGenerationService._robust_latex_json_repair(raw) if raw else None
-            parsed_by_idx: Dict[int, List[Dict[str, Any]]] = {}
+            parsed_map: Dict[int, List[Dict[str, Any]]] = {}
             if isinstance(parsed, list):
                 for entry in parsed:
                     if isinstance(entry, dict) and "index" in entry and isinstance(entry.get("variants"), list):
@@ -468,10 +456,36 @@ class ParaphraseAndInversionService:
                                 clean_v = cls._validate_ai_variant(master_questions[q_idx], raw_v)
                                 if clean_v is not None:
                                     valid_list.append(clean_v)
-                        parsed_by_idx[q_idx] = valid_list
+                        parsed_map[q_idx] = valid_list
+            return parsed_map
 
-            for local_i, q in enumerate(batch):
-                q_idx = start + local_i
+        batch_size = 15
+        last_call_at = 0.0
+        total_batches = max(1, (len(master_questions) + batch_size - 1) // batch_size)
+
+        for batch_i, start in enumerate(range(0, len(master_questions), batch_size), start=1):
+            if should_cancel and should_cancel():
+                raise JobCancelledError("Cancelled by user.")
+            end_idx = min(len(master_questions), start + batch_size)
+            sub_indices = list(range(start, end_idx))
+
+            if last_call_at > 0:
+                gap = paced_delay_sec - (time.monotonic() - last_call_at)
+                if gap > 0:
+                    sleep_with_cancel(gap, should_cancel)
+
+            last_call_at = time.monotonic()
+            parsed_by_idx = _request_chunk_variants(sub_indices)
+
+            # Resilient split-half recovery only if a large batch returned empty
+            if not parsed_by_idx and len(sub_indices) > 8:
+                mid = len(sub_indices) // 2
+                left_map = _request_chunk_variants(sub_indices[:mid])
+                right_map = _request_chunk_variants(sub_indices[mid:])
+                parsed_by_idx = {**left_map, **right_map}
+
+            for q_idx in sub_indices:
+                q = master_questions[q_idx]
                 collected = parsed_by_idx.get(q_idx, [])[:variants_per_question]
                 if len(collected) < variants_per_question:
                     needed = variants_per_question - len(collected)
@@ -486,6 +500,154 @@ class ParaphraseAndInversionService:
                     pass
 
         return result_map
+
+    @classmethod
+    def calibrate_master_for_tier(
+        cls,
+        anchor_questions: List[Dict[str, Any]],
+        *,
+        source_tier: int,
+        target_tier: int,
+        llm_service: Optional[LLMQuestionGenerationService] = None,
+        paced_delay_sec: float = 1.2,
+        progress_callback: Optional[Callable[[int, int], None]] = None,
+        should_cancel: Optional[Callable[[], bool]] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Recalibrate an anchor tier's master questions cleanly to `target_tier`
+        (1..10) using compact text-only Gemini calls instead of re-reading full
+        multi-page PDF context. Preserves exact marks, question_type, language,
+        diagrams, and math/code blocks while varying depth/numbers for zero clones.
+        """
+        from papers.services.job_utils import JobCancelledError, sleep_with_cancel
+
+        if not anchor_questions:
+            return []
+
+        target_tier = max(1, min(10, int(target_tier)))
+        profile = TIER_CALIBRATION_PROFILES[target_tier]
+        target_label = get_proficiency_label(target_tier)
+
+        if should_cancel and should_cancel():
+            raise JobCancelledError("Cancelled by user.")
+
+        llm = llm_service or LLMQuestionGenerationService()
+        has_key = bool((llm.api_key or "").strip())
+
+        def _offline_adjust(q: Dict[str, Any]) -> Dict[str, Any]:
+            clone = copy.deepcopy(q)
+            clone["difficulty"] = profile["difficulty"]
+            clone["learner_level"] = profile["learner_level"]
+            fb = cls._build_safe_fallback_variants(clone, 1)
+            if fb:
+                clone["question_text"] = fb[0]["question_text"]
+                clone["options"] = fb[0]["options"]
+                clone["correct_answer"] = fb[0]["correct_answer"]
+            return clone
+
+        if not has_key:
+            calibrated = [_offline_adjust(q) for q in anchor_questions]
+            if progress_callback:
+                progress_callback(1, 1)
+            return calibrated
+
+        batch_size = 15
+        last_call_at = 0.0
+        total_batches = max(1, (len(anchor_questions) + batch_size - 1) // batch_size)
+        calibrated_out: List[Dict[str, Any]] = []
+
+        for batch_i, start in enumerate(range(0, len(anchor_questions), batch_size), start=1):
+            if should_cancel and should_cancel():
+                raise JobCancelledError("Cancelled by user.")
+            batch = anchor_questions[start : start + batch_size]
+
+            if last_call_at > 0:
+                gap = paced_delay_sec - (time.monotonic() - last_call_at)
+                if gap > 0:
+                    sleep_with_cancel(gap, should_cancel)
+
+            compact_items = [
+                {
+                    "index": start + local_i,
+                    "question_type": q.get("question_type", "SHORT_ANSWER"),
+                    "marks": q.get("marks", 1.0),
+                    "question_text": q.get("question_text", ""),
+                    "options": q.get("options"),
+                    "correct_answer": q.get("correct_answer", ""),
+                    "has_diagram": bool(q.get("diagram")),
+                    "topic_name": q.get("topic_name", ""),
+                }
+                for local_i, q in enumerate(batch)
+            ]
+
+            prompt = (
+                "You are calibrating an examination paper between proficiency tiers WITHOUT losing accuracy or marks.\n"
+                f"SOURCE TIER: {source_tier}/10 -> TARGET TIER: {target_tier}/10 ({target_label})\n"
+                f"TARGET DIFFICULTY: {profile['difficulty']} | LEARNER LEVEL: {profile['learner_level']} | BLOOM FOCUS: {profile['bloom_level']}\n"
+                f"PEDAGOGICAL DIRECTIVE: {profile['guidance']}\n\n"
+                "MANDATORY RULES FOR EVERY QUESTION:\n"
+                "1. Preserve the EXACT same topic/concept, question_type, marks, original language (English/Hindi/Urdu/Sanskrit), "
+                "LaTeX math ($...$), and any ```smiles/cladogram/mapwork``` fenced blocks.\n"
+                "2. Calibrate cognitive depth, wording, numerical values, and distractors authentically to match the Target Tier "
+                "(use fresh examples/constants where numeric/coding so students cannot share identical numbers across adjacent tiers).\n"
+                "3. Keep MCQs strictly with 4 valid options A, B, C, D and matching correct_answer letter.\n"
+                "4. If \"has_diagram\" is true, keep the question anchored to the attached diagram.\n"
+                "5. Return ONLY a valid JSON array:\n"
+                "[{\"index\": 0, \"question_text\": \"...\", \"options\": {\"A\": \"...\", \"B\": \"...\", \"C\": \"...\", \"D\": \"...\"} or null, \"correct_answer\": \"...\"}]\n\n"
+                f"INPUT QUESTIONS:\n{json.dumps(compact_items, ensure_ascii=False)}"
+            )
+
+            last_call_at = time.monotonic()
+            raw = None
+            try:
+                raw = llm._call_llm_provider(
+                    prompt,
+                    timeout_sec=50,
+                    fast_failover_on_503=True,
+                    should_cancel=should_cancel,
+                )
+            except JobCancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Tier calibration batch error (tier %s): %s", target_tier, exc)
+
+            parsed = LLMQuestionGenerationService._robust_latex_json_repair(raw) if raw else None
+            parsed_by_idx: Dict[int, Dict[str, Any]] = {}
+            if isinstance(parsed, list):
+                for entry in parsed:
+                    if not isinstance(entry, dict) or "index" not in entry:
+                        continue
+                    try:
+                        q_idx = int(entry["index"])
+                    except (TypeError, ValueError):
+                        continue
+                    if 0 <= q_idx < len(anchor_questions):
+                        clean_v = cls._validate_ai_variant(anchor_questions[q_idx], entry)
+                        if clean_v is not None:
+                            parsed_by_idx[q_idx] = clean_v
+
+            for local_i, orig_q in enumerate(batch):
+                q_idx = start + local_i
+                upd = parsed_by_idx.get(q_idx)
+                if upd:
+                    item = copy.deepcopy(orig_q)
+                    item["question_text"] = upd["question_text"]
+                    item["options"] = upd["options"]
+                    item["correct_answer"] = upd["correct_answer"]
+                    item["difficulty"] = profile["difficulty"]
+                    item["learner_level"] = profile["learner_level"]
+                    calibrated_out.append(item)
+                else:
+                    calibrated_out.append(_offline_adjust(orig_q))
+
+            gc.collect()
+            if progress_callback:
+                try:
+                    progress_callback(batch_i, total_batches)
+                except Exception:
+                    pass
+
+        return calibrated_out
 
 
 class VariantPaperBuilder:

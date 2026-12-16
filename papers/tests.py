@@ -2340,6 +2340,183 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
         self.assertTrue(PaperVersion.objects.filter(pk=existing_ver.id).exists())
         self.assertEqual(PaperGenerationJob.objects.get(pk=gen_job_id).status, GenerationJobStatus.CANCELLED)
 
+    def test_multi_page_batch_vision_ocr_and_single_page_fallback(self):
+        """
+        Universal multi-page OCR batches up to 3 scanned pages per Vision call
+        while preserving page order and falling back safely per missing page.
+        """
+        import json
+        from unittest.mock import patch
+        import pymupdf
+        from core.ai_quota import clear_all_ai_cooldowns
+        from papers.services.pdf_harvester import PdfInspectionService
+
+        clear_all_ai_cooldowns()
+
+        # Build a 4-page blank/scanned PDF in RAM (0 selectable text words -> triggers OCR on all 4 pages)
+        doc = pymupdf.open()
+        for idx in range(4):
+            page = doc.new_page(width=400, height=500)
+            page.draw_rect(pymupdf.Rect(50, 50, 200, 180), color=(0, 0, 0), width=2)
+        pdf_bytes = doc.tobytes()
+        doc.close()
+
+        vision_calls: list[int] = []
+
+        class _MockResp:
+            def __init__(self, payload: dict):
+                self.status_code = 200
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        def _fake_vision_post(url, json=None, timeout=None):
+            parts = json["contents"][0]["parts"]
+            img_parts = [p for p in parts if "inline_data" in p]
+            vision_calls.append(len(img_parts))
+
+            # Call 1 receives 3 pages ([1, 2, 3]); return pages 1 & 2 cleanly, intentionally omit 3 to test fallback!
+            if len(vision_calls) == 1:
+                body = {
+                    "pages": [
+                        {"page_number": 1, "text": "Handwritten Page One Notes", "diagrams": []},
+                        {"page_number": 2, "text": "Handwritten Page Two Notes", "diagrams": []},
+                    ]
+                }
+            # Call 2 is the automatic single-page fallback specifically for Page 3!
+            elif len(vision_calls) == 2:
+                body = {"text": "Handwritten Page Three Recovered", "diagrams": []}
+            # Call 3 receives remaining Page 4!
+            else:
+                body = {"text": "Handwritten Page Four Notes", "diagrams": []}
+
+            import json as _json
+            return _MockResp({"candidates": [{"content": {"parts": [{"text": _json.dumps(body)}]}}]})
+
+        with patch.object(PdfInspectionService, "_get_gemini_api_key", return_value="fake-key"), \
+             patch("requests.post", side_effect=_fake_vision_post):
+            result = PdfInspectionService.inspect_pdf(
+                file_bytes=pdf_bytes,
+                filename="notes_4p.pdf",
+                full_scan=True,
+                paced_vision=False,
+            )
+
+        # 3 calls total: [3 pages batch] -> [1 missing page fallback] -> [1 remaining page]
+        self.assertEqual(vision_calls, [3, 1, 1])
+        self.assertEqual(result["page_count"], 4)
+        txt = result["extracted_text"]
+        self.assertIn("--- [Page 1 OCR] ---\nHandwritten Page One Notes", txt)
+        self.assertIn("--- [Page 2 OCR] ---\nHandwritten Page Two Notes", txt)
+        self.assertIn("--- [Page 3 OCR] ---\nHandwritten Page Three Recovered", txt)
+        self.assertIn("--- [Page 4 OCR] ---\nHandwritten Page Four Notes", txt)
+        # Strictly preserved 1 -> 2 -> 3 -> 4 ordering
+        self.assertLess(txt.index("[Page 1 OCR]"), txt.index("[Page 2 OCR]"))
+        self.assertLess(txt.index("[Page 2 OCR]"), txt.index("[Page 3 OCR]"))
+        self.assertLess(txt.index("[Page 3 OCR]"), txt.index("[Page 4 OCR]"))
+        clear_all_ai_cooldowns()
+
+    def test_banded_multi_tier_pdf_generation_avoids_duplicate_pdf_scans(self):
+        """
+        Generating >= 4 PDF tiers reads full PDF chunks only once per active cognitive band
+        (Anchors 2, 5, 10) and calibrates sibling tiers (1, 3, 6) cleanly without re-reading PDF.
+        """
+        from unittest.mock import patch
+        from rest_framework.test import APIClient
+        from generation.interfaces import QuestionDraft
+        from papers.models import GenerationJobStatus, Paper, PaperVersion
+        from papers.services.tiered_generation import AsyncTieredGenerationRunner
+
+        paper = Paper.objects.create(
+            title="Universal Banded Exam",
+            created_by=self.teacher,
+            school=self.school,
+            duration_minutes=60,
+            total_question_count=2,
+            specifications={
+                "source_mode": "pdf",
+                "extracted_text": "--- [Page 1 OCR] ---\nComplete educational source material.",
+                "pdf_filename": "notes.pdf",
+                "pdf_page_count": 40,
+            },
+        )
+
+        client = APIClient()
+        client.force_authenticate(user=self.teacher)
+        payload = {
+            "tier_configs": [
+                {"tier": 1, "variant_count": 2},
+                {"tier": 2, "variant_count": 2},
+                {"tier": 3, "variant_count": 2},
+                {"tier": 5, "variant_count": 2},
+                {"tier": 6, "variant_count": 2},
+                {"tier": 10, "variant_count": 2},
+            ],
+            "auto_finalize": True,
+            "constraints": {
+                "total_marks": 3,
+                "mark_distribution": [
+                    {"marks": 1, "count": 1, "question_types": ["MCQ"]},
+                    {"marks": 2, "count": 1, "question_types": ["SHORT_ANSWER"]},
+                ],
+            },
+        }
+
+        with patch("papers.services.tiered_generation.threading.Thread") as mock_t:
+            mock_t.return_value.start.return_value = None
+            res = client.post(f"/api/papers/{paper.id}/generate-tiered-async/", payload, format="json")
+            self.assertEqual(res.status_code, status.HTTP_202_ACCEPTED)
+            job_id = res.data["job_id"]
+
+        fake_drafts = [
+            QuestionDraft(
+                question_text="Which property holds true?",
+                question_type="MCQ",
+                marks=1.0,
+                difficulty="MEDIUM",
+                learner_level="INTERMEDIATE",
+                options={"A": "Alpha", "B": "Beta", "C": "Gamma", "D": "Delta"},
+                correct_answer="A",
+            ),
+            QuestionDraft(
+                question_text="Derive the governing relationship cleanly.",
+                question_type="SHORT_ANSWER",
+                marks=2.0,
+                difficulty="MEDIUM",
+                learner_level="INTERMEDIATE",
+                options=None,
+                correct_answer="Step-by-step relation.",
+            ),
+        ]
+
+        with patch(
+            "generation.services.llm_generation.LLMQuestionGenerationService.generate_questions",
+            return_value=fake_drafts,
+        ) as mock_full_pdf_gen, patch(
+            "generation.services.tier_variant_engine.ParaphraseAndInversionService.calibrate_master_for_tier",
+            side_effect=lambda q_list, **kw: [dict(q) for q in q_list],
+        ) as mock_calibrate, patch(
+            "generation.services.tier_variant_engine.ParaphraseAndInversionService.generate_question_variants_map",
+            return_value={
+                0: [{"question_text": "Alt Q1?", "options": {"A": "Alpha", "B": "Beta", "C": "Gamma", "D": "Delta"}, "correct_answer": "A", "variant_mode": "PARAPHRASED", "inversion_applied": False}],
+                1: [{"question_text": "Explain governing relation.", "options": None, "correct_answer": "Step-by-step relation.", "variant_mode": "PARAPHRASED", "inversion_applied": False}],
+            },
+        ):
+            AsyncTieredGenerationRunner.execute_job(job_id)
+
+        # Full PDF LLM generation ran ONLY 3 times (Foundation Anchor 2, Core Anchor 5, Challenge Anchor 10)
+        self.assertEqual(mock_full_pdf_gen.call_count, 3)
+        # Sibling calibration ran cleanly for Tiers 1, 3 (from 2) and Tier 6 (from 5) = 3 times
+        self.assertEqual(mock_calibrate.call_count, 3)
+
+        poll = client.get(f"/api/papers/{paper.id}/generation-jobs/{job_id}/")
+        self.assertEqual(poll.status_code, status.HTTP_200_OK)
+        self.assertEqual(poll.data["status"], GenerationJobStatus.COMPLETED)
+        self.assertEqual([item["tier"] for item in poll.data["tier_summary"]], [1, 2, 3, 5, 6, 10])
+        self.assertEqual(PaperVersion.objects.filter(paper=paper).count(), 12)
+
+
 
 
 

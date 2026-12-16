@@ -125,7 +125,7 @@ class AsyncPdfInspectionRunner:
                     pass
             raise
 
-        est_sec = max(3, int(total_pages * (4.8 if is_scanned_likely else 0.7)))
+        est_sec = max(3, int(total_pages * (2.2 if is_scanned_likely else 0.6)))
         job = PdfInspectionJob.objects.create(
             created_by=user if getattr(user, "is_authenticated", False) else None,
             filename=filename[:255],

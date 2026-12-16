@@ -777,30 +777,26 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
         Executes request against the primary LLM provider (Gemini API).
         Implements multi-model fallback, fast 503 failover, and cancellation checks.
         """
+        from core.ai_quota import get_active_model_chain, select_ready_models
         from papers.services.job_utils import JobCancelledError, sleep_with_cancel
 
-        primary_model = self.model_name.replace("models/", "")
-        # Automatically upgrade deprecated model aliases to active production models
-        if primary_model in ("gemini-flash-latest", "gemini-1.5-flash", "gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"):
-            primary_model = "gemini-3.5-flash-lite"
-        models_to_try = [primary_model, "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-1.5-flash"]
-        seen = set()
-        deduped_models = []
-        for m in models_to_try:
-            if m and m not in seen:
-                seen.add(m)
-                deduped_models.append(m)
+        full_chain = get_active_model_chain(self.model_name)
+        deduped_models, all_cooled = select_ready_models(full_chain)
+        if all_cooled:
+            sleep_with_cancel(1.5, should_cancel)
+            deduped_models = deduped_models[:2]
 
-        max_attempts = 2 if fast_failover_on_503 else 3
+        max_attempts = 1 if (fast_failover_on_503 and len(deduped_models) > 1) else 2
 
         for model_idx, model in enumerate(deduped_models):
             if should_cancel and should_cancel():
                 raise JobCancelledError("Cancelled by user.")
-            if model_idx > 0:
+            if model_idx > 0 or (full_chain and model != full_chain[0]):
+                prev_m = deduped_models[model_idx - 1] if model_idx > 0 else full_chain[0]
                 record_model_switch(
-                    deduped_models[model_idx - 1],
+                    prev_m,
                     model,
-                    reason="Fallback after rate limit or error",
+                    reason="Fallback after rate limit or active cooldown",
                     feature="paper_generation",
                 )
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={self.api_key}"
@@ -820,7 +816,8 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                 },
             }
 
-            for attempt in range(max_attempts):
+            attempts_for_model = 2 if (model_idx == len(deduped_models) - 1 and max_attempts == 1) else max_attempts
+            for attempt in range(attempts_for_model):
                 if should_cancel and should_cancel():
                     raise JobCancelledError("Cancelled by user.")
                 try:
@@ -846,22 +843,21 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                             error_message=f"HTTP {resp.status_code}",
                             cooldown_seconds=60.0,
                         )
+                        has_more_models = model_idx + 1 < len(deduped_models)
                         logger.warning(f"Demand throttle (HTTP {resp.status_code}) on model {model}. Failing over / retrying cleanly...")
-                        if fast_failover_on_503 and resp.status_code == 503:
-                            # Switch immediately to next healthy fallback model after 1 brief check
-                            if attempt == 0:
-                                sleep_with_cancel(1.5, should_cancel)
-                                continue
+                        if has_more_models:
+                            # Immediately jump to next non-cooled fallback model (zero sleep waste)
                             break
-                        sleep_with_cancel(2.5 * (attempt + 1), should_cancel)
-                        continue
+                        if attempt + 1 < attempts_for_model:
+                            sleep_with_cancel(2.0 * (attempt + 1), should_cancel)
+                            continue
                     else:
                         record_gemini_call(
                             model,
                             status="NOT_FOUND" if resp.status_code == 404 else "ERROR",
                             feature="paper_generation",
                             error_message=f"HTTP {resp.status_code}: {resp.text[:120]}",
-                            cooldown_seconds=300.0 if resp.status_code == 404 else 60.0,
+                            cooldown_seconds=600.0 if resp.status_code == 404 else 60.0,
                         )
                         logger.warning(f"Model {model} returned status {resp.status_code}: {resp.text[:120]}")
                         break
@@ -874,7 +870,8 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                         cooldown_seconds=60.0,
                     )
                     logger.warning(f"Network error on model {model} (attempt {attempt + 1}): {e}")
-                    sleep_with_cancel(1.5 * (attempt + 1), should_cancel)
+                    if attempt + 1 < attempts_for_model:
+                        sleep_with_cancel(1.5 * (attempt + 1), should_cancel)
 
         return None
 

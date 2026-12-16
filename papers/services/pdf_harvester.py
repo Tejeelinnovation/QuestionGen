@@ -141,39 +141,50 @@ class PdfInspectionService:
         *,
         api_key: str,
         prompt: str,
-        b64_jpeg: str,
+        b64_jpeg: Optional[str] = None,
+        b64_jpegs: Optional[List[str]] = None,
         timeout: int = 35,
         feature: str = "pdf_diagram_vision",
+        should_cancel: Optional[Callable[[], bool]] = None,
     ) -> Optional[Any]:
-        """Call Gemini Vision JSON endpoint across fallback chain with quota telemetry."""
+        """Call Gemini Vision JSON endpoint across healthy fallback chain with 60s cooldown skipping."""
         import requests
-        from core.ai_quota import record_gemini_call, record_model_switch
+        from core.ai_quota import (
+            get_active_model_chain,
+            record_gemini_call,
+            record_model_switch,
+            select_ready_models,
+        )
+        from papers.services.job_utils import JobCancelledError
 
-        try:
-            from pyq.services.llm_client import get_model_priority_chain
-            models_to_try = get_model_priority_chain()[:4]
-        except Exception:
-            models_to_try = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash"]
+        images = [img for img in (b64_jpegs if b64_jpegs is not None else [b64_jpeg]) if img]
+        if not images:
+            return None
+
+        full_chain = get_active_model_chain()[:5]
+        models_to_try, all_cooled = select_ready_models(full_chain)
+        if all_cooled:
+            models_to_try = models_to_try[:2]
+
+        parts: List[Dict[str, Any]] = [{"text": prompt}]
+        for img_b64 in images:
+            parts.append({"inline_data": {"mime_type": "image/jpeg", "data": img_b64}})
 
         payload = {
-            "contents": [
-                {
-                    "parts": [
-                        {"text": prompt},
-                        {"inline_data": {"mime_type": "image/jpeg", "data": b64_jpeg}},
-                    ]
-                }
-            ],
+            "contents": [{"parts": parts}],
             "generationConfig": {"response_mime_type": "application/json", "temperature": 0.1},
         }
 
         resp_json = None
         for idx_m, model in enumerate(models_to_try):
-            if idx_m > 0:
+            if should_cancel and should_cancel():
+                raise JobCancelledError("Cancelled by user.")
+            if idx_m > 0 or (full_chain and model != full_chain[0]):
+                prev_m = models_to_try[idx_m - 1] if idx_m > 0 else full_chain[0]
                 record_model_switch(
-                    models_to_try[idx_m - 1],
+                    prev_m,
                     model,
-                    reason="PDF Vision fallback",
+                    reason="PDF Vision fallback / cooldown",
                     feature=feature,
                 )
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
@@ -188,12 +199,17 @@ class PdfInspectionService:
                         usage_metadata=resp_json.get("usageMetadata") if isinstance(resp_json, dict) else None,
                     )
                     break
+                cooldown_s = 600.0 if res.status_code == 404 else (60.0 if res.status_code in (429, 503) else None)
                 record_gemini_call(
                     model,
-                    status="RATE_LIMITED" if res.status_code in (429, 503) else "ERROR",
+                    status=(
+                        "RATE_LIMITED"
+                        if res.status_code in (429, 503)
+                        else ("NOT_FOUND" if res.status_code == 404 else "ERROR")
+                    ),
                     feature=feature,
                     error_message=f"HTTP {res.status_code}",
-                    cooldown_seconds=60.0 if res.status_code in (429, 503) else None,
+                    cooldown_seconds=cooldown_s,
                 )
             except Exception as net_err:
                 record_gemini_call(
@@ -201,6 +217,7 @@ class PdfInspectionService:
                     status="ERROR",
                     feature=feature,
                     error_message=str(net_err)[:200],
+                    cooldown_seconds=30.0,
                 )
                 logger.debug(f"Vision model {model} error: {net_err}")
 
@@ -348,6 +365,7 @@ class PdfInspectionService:
         page: pymupdf.Page,
         page_num: int,
         inspection_id: Optional[str] = None,
+        should_cancel: Optional[Callable[[], bool]] = None,
     ) -> Tuple[str, List[Dict[str, Any]], bool]:
         """
         Combined single-call Gemini Vision OCR + diagram bounding-box detection for
@@ -378,6 +396,7 @@ class PdfInspectionService:
                 b64_jpeg=b64_img,
                 timeout=45,
                 feature="pdf_diagram_vision",
+                should_cancel=should_cancel,
             )
             del b64_img
 
@@ -389,8 +408,133 @@ class PdfInspectionService:
             cropped_figs = cls._crop_vision_boxes_from_page(page, raw_diagrams, page_num, inspection_id)
             return ocr_text, cropped_figs, True
         except Exception as exc:
+            from papers.services.job_utils import JobCancelledError
+            if isinstance(exc, JobCancelledError):
+                raise
             logger.warning(f"Combined OCR+Diagram Vision error on page {page_num}: {exc}")
             return "", [], False
+
+    @classmethod
+    def _ocr_batch_with_gemini(
+        cls,
+        doc: pymupdf.Document,
+        page_nums: List[int],
+        inspection_id: Optional[str] = None,
+        should_cancel: Optional[Callable[[], bool]] = None,
+    ) -> Dict[int, Tuple[str, List[Dict[str, Any]], bool]]:
+        """
+        Universal multi-page Vision OCR + diagram detector (up to 3 pages per call).
+        Preserves exact 1280px per-page quality while cutting Vision calls ~3x, and
+        automatically falls back to single-page OCR for any missing page in the batch.
+        """
+        from papers.services.job_utils import JobCancelledError
+
+        results: Dict[int, Tuple[str, List[Dict[str, Any]], bool]] = {}
+        clean_nums = [int(p) for p in page_nums if 1 <= int(p) <= len(doc)]
+        if not clean_nums:
+            return results
+
+        if len(clean_nums) == 1:
+            p_num = clean_nums[0]
+            page = doc[p_num - 1]
+            results[p_num] = cls._ocr_and_detect_diagrams_with_gemini(
+                page, p_num, inspection_id, should_cancel=should_cancel
+            )
+            cls._shrink_mupdf_store()
+            return results
+
+        api_key = cls._get_gemini_api_key()
+        if not api_key:
+            return {p: ("", [], False) for p in clean_nums}
+
+        b64_list: List[str] = []
+        try:
+            for p_num in clean_nums:
+                if should_cancel and should_cancel():
+                    raise JobCancelledError("Cancelled by user.")
+                page = doc[p_num - 1]
+                b64_list.append(cls._render_page_jpeg_b64(page, max_dim_px=1280, quality=82))
+                cls._shrink_mupdf_store()
+
+            page_list_str = ", ".join(str(p) for p in clean_nums)
+            prompt = (
+                f"You are reading {len(clean_nums)} scanned/handwritten educational notebook or textbook pages.\n"
+                f"The attached images correspond strictly in order to page numbers: [{page_list_str}].\n"
+                "Return ONLY a valid JSON object with a single key \"pages\" containing one entry per page:\n"
+                "{\n"
+                "  \"pages\": [\n"
+                "    {\n"
+                "      \"page_number\": <integer from the list above>,\n"
+                "      \"text\": \"<Complete, accurate transcription of ALL handwritten/printed text, headings, definitions, questions, derivations, and mathematical/chemical equations on THAT page (preserve native Hindi/Urdu/Sanskrit/English script and formulas in LaTeX $...$)>\",\n"
+                "      \"diagrams\": [{\"caption\": string, \"diagram_type\": string, \"box_2d\": [ymin, xmin, ymax, xmax]}]\n"
+                "    }\n"
+                "  ]\n"
+                "}\n"
+                "CRITICAL: Keep content strictly mapped to each page's image and exclude watermarks/page numbers from diagrams."
+            )
+            parsed = cls._invoke_vision_gemini_json(
+                api_key=api_key,
+                prompt=prompt,
+                b64_jpegs=b64_list,
+                timeout=65,
+                feature="pdf_diagram_vision",
+                should_cancel=should_cancel,
+            )
+        except JobCancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(f"Batch Vision OCR exception on pages {clean_nums}: {exc}")
+            parsed = None
+        finally:
+            b64_list.clear()
+
+        raw_pages: List[Dict[str, Any]] = []
+        if isinstance(parsed, dict) and isinstance(parsed.get("pages"), list):
+            raw_pages = [p for p in parsed["pages"] if isinstance(p, dict)]
+        elif isinstance(parsed, list):
+            raw_pages = [p for p in parsed if isinstance(p, dict)]
+
+        matched_by_page: Dict[int, Dict[str, Any]] = {}
+        expected_set = set(clean_nums)
+        unkeyed_items: List[Dict[str, Any]] = []
+        for item in raw_pages:
+            raw_pnum = item.get("page_number") or item.get("page")
+            try:
+                p_int = int(raw_pnum)
+            except (TypeError, ValueError):
+                unkeyed_items.append(item)
+                continue
+            if p_int in expected_set and p_int not in matched_by_page:
+                matched_by_page[p_int] = item
+
+        if not matched_by_page and len(raw_pages) == len(clean_nums):
+            for p_num, item in zip(clean_nums, raw_pages):
+                matched_by_page[p_num] = item
+        elif unkeyed_items and len(matched_by_page) + len(unkeyed_items) == len(clean_nums):
+            missing_nums = [p for p in clean_nums if p not in matched_by_page]
+            for p_num, item in zip(missing_nums, unkeyed_items):
+                matched_by_page[p_num] = item
+
+        for p_num in clean_nums:
+            item = matched_by_page.get(p_num)
+            if isinstance(item, dict):
+                ocr_text = str(item.get("text") or "").strip()
+                raw_diagrams = item.get("diagrams") if isinstance(item.get("diagrams"), list) else []
+                page = doc[p_num - 1]
+                cropped_figs = cls._crop_vision_boxes_from_page(page, raw_diagrams, p_num, inspection_id)
+                cls._shrink_mupdf_store()
+                results[p_num] = (ocr_text, cropped_figs, True)
+            else:
+                # Safe single-page fallback only for any page missing from the batch response
+                if should_cancel and should_cancel():
+                    raise JobCancelledError("Cancelled by user.")
+                page = doc[p_num - 1]
+                results[p_num] = cls._ocr_and_detect_diagrams_with_gemini(
+                    page, p_num, inspection_id, should_cancel=should_cancel
+                )
+                cls._shrink_mupdf_store()
+
+        return results
 
     @classmethod
     def _detect_subject_and_title(cls, extracted_text: str, filename: str) -> tuple[str, str]:
@@ -698,7 +842,7 @@ class PdfInspectionService:
             doc = pymupdf.open(file_path) if file_path else pymupdf.open(stream=file_bytes, filetype="pdf")
             try:
                 page_count = len(doc)
-                full_text_parts: List[str] = []
+                page_text_by_num: Dict[int, str] = {}
                 detected_figures: List[Dict[str, Any]] = []
                 total_words = 0
                 ocr_pages_count = 0
@@ -706,8 +850,104 @@ class PdfInspectionService:
                 last_vision_at = 0.0
                 has_api_key = bool(cls._get_gemini_api_key())
                 scan_started_at = time.monotonic()
+                ocr_batch_size = 3
+                pending_ocr_pages: List[Tuple[int, str]] = []
 
                 from papers.services.job_utils import JobCancelledError, sleep_with_cancel
+
+                def _emit_progress(cur_page: int, label_override: Optional[str] = None) -> None:
+                    if not progress_callback:
+                        return
+                    try:
+                        rem_pages = max(0, page_count - cur_page)
+                        elapsed = max(0.1, time.monotonic() - scan_started_at)
+                        avg_sec = elapsed / max(1, cur_page)
+                        if cur_page < 2 and ocr_pages_count == 0:
+                            avg_sec = max(0.3, avg_sec)
+                        progress_callback(
+                            {
+                                "processed_pages": cur_page,
+                                "total_pages": page_count,
+                                "figures_found": len(detected_figures),
+                                "ocr_pages_count": ocr_pages_count,
+                                "stage": label_override
+                                or (
+                                    f"Scanning Page {cur_page} of {page_count} "
+                                    f"({'Batch OCR + Diagrams' if ocr_pages_count > 0 else 'Text & Diagrams'})..."
+                                ),
+                                "eta_seconds": int(round(rem_pages * avg_sec)),
+                            }
+                        )
+                    except Exception:
+                        pass
+
+                def _flush_pending_ocr() -> None:
+                    nonlocal total_words, ocr_pages_count, vision_calls_made, last_vision_at
+                    if not pending_ocr_pages:
+                        return
+                    batch_snapshot = list(pending_ocr_pages)
+                    pending_ocr_pages.clear()
+
+                    if paced_vision and vision_calls_made > 0 and last_vision_at > 0:
+                        gap = pace_delay_sec - (time.monotonic() - last_vision_at)
+                        if gap > 0:
+                            sleep_with_cancel(gap, should_cancel)
+
+                    if should_cancel and should_cancel():
+                        raise JobCancelledError("Cancelled by user.")
+                    last_vision_at = time.monotonic()
+                    vision_calls_made += 1
+
+                    p_nums = [p_n for p_n, _ in batch_snapshot]
+                    batch_out = cls._ocr_batch_with_gemini(
+                        doc,
+                        p_nums,
+                        inspection_id=inspection_id,
+                        should_cancel=should_cancel,
+                    )
+
+                    for p_n, raw_p_txt in batch_snapshot:
+                        ocr_text, v_figs, ocr_ok = batch_out.get(p_n, ("", [], False))
+                        if ocr_ok:
+                            ocr_pages_count += 1
+                            if ocr_text:
+                                page_text_by_num[p_n] = f"--- [Page {p_n} OCR] ---\n{ocr_text}"
+                                total_words += len(ocr_text.split())
+                            elif raw_p_txt.strip():
+                                page_text_by_num[p_n] = f"--- [Page {p_n}] ---\n{raw_p_txt.strip()}"
+                                total_words += len(raw_p_txt.split())
+                            for vf in v_figs:
+                                detected_figures.append(
+                                    {
+                                        "figure_id": vf["figure_id"],
+                                        "page_number": p_n,
+                                        "width": vf["width"],
+                                        "height": vf["height"],
+                                        "caption": vf["caption"],
+                                        "thumbnail_b64": vf["thumbnail_b64"],
+                                        "mime_type": "image/png",
+                                    }
+                                )
+                        else:
+                            if raw_p_txt.strip():
+                                page_text_by_num[p_n] = f"--- [Page {p_n}] ---\n{raw_p_txt.strip()}"
+                                total_words += len(raw_p_txt.split())
+                            cls._extract_local_figures_from_page(
+                                doc,
+                                doc[p_n - 1],
+                                p_n,
+                                raw_p_txt,
+                                inspection_id,
+                                detected_figures,
+                                max_composite_figures=150 if full_scan else 30,
+                            )
+
+                    last_p = p_nums[-1]
+                    range_lbl = f"{p_nums[0]}–{p_nums[-1]}" if len(p_nums) > 1 else str(last_p)
+                    _emit_progress(
+                        last_p,
+                        label_override=f"Batch OCR Pages {range_lbl} of {page_count} ({len(detected_figures)} figures)...",
+                    )
 
                 for page_idx in range(page_count):
                     if should_cancel and should_cancel():
@@ -747,45 +987,16 @@ class PdfInspectionService:
                         is_scanned_page = len(words) < 20
 
                         if is_scanned_page:
-                            can_ocr = has_api_key and (full_scan or ocr_pages_count < 5)
-                            vision_handled = False
-                            if can_ocr:
-                                if paced_vision and vision_calls_made > 0 and last_vision_at > 0:
-                                    gap = pace_delay_sec - (time.monotonic() - last_vision_at)
-                                    if gap > 0:
-                                        sleep_with_cancel(gap, should_cancel)
-
-                                if should_cancel and should_cancel():
-                                    raise JobCancelledError("Cancelled by user.")
-                                last_vision_at = time.monotonic()
-                                vision_calls_made += 1
-                                ocr_text, v_figs, ocr_ok = cls._ocr_and_detect_diagrams_with_gemini(
-                                    page, page_num, inspection_id
-                                )
-                                if ocr_ok:
-                                    vision_handled = True
-                                    ocr_pages_count += 1
-                                    if ocr_text:
-                                        full_text_parts.append(f"--- [Page {page_num} OCR] ---\n{ocr_text}")
-                                        total_words += len(ocr_text.split())
-                                    elif page_text.strip():
-                                        full_text_parts.append(f"--- [Page {page_num}] ---\n{page_text.strip()}")
-                                        total_words += len(words)
-                                    for vf in v_figs:
-                                        detected_figures.append(
-                                            {
-                                                "figure_id": vf["figure_id"],
-                                                "page_number": page_num,
-                                                "width": vf["width"],
-                                                "height": vf["height"],
-                                                "caption": vf["caption"],
-                                                "thumbnail_b64": vf["thumbnail_b64"],
-                                                "mime_type": "image/png",
-                                            }
-                                        )
-                            if not vision_handled:
+                            ocr_budget_ok = full_scan or (ocr_pages_count + len(pending_ocr_pages) < 5)
+                            if has_api_key and ocr_budget_ok:
+                                pending_ocr_pages.append((page_num, page_text))
+                                cap_now = ocr_batch_size if full_scan else min(ocr_batch_size, 5 - ocr_pages_count)
+                                if len(pending_ocr_pages) >= max(1, cap_now) or page_idx == page_count - 1:
+                                    _flush_pending_ocr()
+                            else:
+                                _flush_pending_ocr()
                                 if page_text.strip():
-                                    full_text_parts.append(f"--- [Page {page_num}] ---\n{page_text.strip()}")
+                                    page_text_by_num[page_num] = f"--- [Page {page_num}] ---\n{page_text.strip()}"
                                     total_words += len(words)
                                 cls._extract_local_figures_from_page(
                                     doc,
@@ -796,10 +1007,14 @@ class PdfInspectionService:
                                     detected_figures,
                                     max_composite_figures=150 if full_scan else 30,
                                 )
+                                _emit_progress(page_num)
                         else:
+                            # Flush any preceding scanned batch before digital page
+                            _flush_pending_ocr()
+
                             # Digital text page (0 Gemini calls for text!)
                             total_words += len(words)
-                            full_text_parts.append(f"--- [Page {page_num}] ---\n{page_text.strip()}")
+                            page_text_by_num[page_num] = f"--- [Page {page_num}] ---\n{page_text.strip()}"
 
                             has_images = len(page.get_images()) > 0
                             has_caption = bool(
@@ -855,31 +1070,16 @@ class PdfInspectionService:
                                     detected_figures,
                                     max_composite_figures=150 if full_scan else 30,
                                 )
+                            _emit_progress(page_num)
                     finally:
                         page = None
                         cls._shrink_mupdf_store()
 
-                    if progress_callback:
-                        try:
-                            rem_pages = max(0, page_count - page_num)
-                            elapsed = max(0.1, time.monotonic() - scan_started_at)
-                            measured_avg = elapsed / page_num
-                            avg_sec = measured_avg if page_num >= 2 or ocr_pages_count > 0 else max(0.3, measured_avg)
-                            progress_callback(
-                                {
-                                    "processed_pages": page_num,
-                                    "total_pages": page_count,
-                                    "figures_found": len(detected_figures),
-                                    "ocr_pages_count": ocr_pages_count,
-                                    "stage": (
-                                        f"Scanning Page {page_num} of {page_count} "
-                                        f"({'Handwritten OCR + Diagrams' if ocr_pages_count > 0 else 'Text & Diagrams'})..."
-                                    ),
-                                    "eta_seconds": int(round(rem_pages * avg_sec)),
-                                }
-                            )
-                        except Exception:
-                            pass
+                _flush_pending_ocr()
+                full_text_parts = [
+                    page_text_by_num[p_n] for p_n in sorted(page_text_by_num.keys()) if page_text_by_num[p_n]
+                ]
+                detected_figures.sort(key=lambda f: (int(f.get("page_number") or 0), str(f.get("figure_id") or "")))
 
                 extracted_full_text = "\n\n".join(full_text_parts)
                 detected_subject, detected_title = cls._detect_subject_and_title(

@@ -2,6 +2,7 @@
 Unit tests for the generation app: interfaces, SeededBankGenerationService, and factory.
 """
 
+import json
 from decimal import Decimal
 from django.test import TestCase, override_settings
 
@@ -704,4 +705,125 @@ class TierCalibrationAndVariantTests(TestCase):
         self.assertIn(("T5-S1", 5, "Focused"), tiers_out)
         self.assertIn(("T6-S1", 6, "Capable"), tiers_out)
         self.assertIn(("T10-S1", 10, "Excellent"), tiers_out)
+
+    def test_shared_cooldown_and_active_model_chain_skips_404_and_503(self):
+        from unittest.mock import patch
+        from core.ai_quota import clear_all_ai_cooldowns, get_active_model_chain
+        from generation.services.llm_generation import LLMQuestionGenerationService
+
+        clear_all_ai_cooldowns()
+        chain = get_active_model_chain("gemini-2.5-flash")
+        self.assertEqual(chain[0], "gemini-3.5-flash-lite")
+        self.assertNotIn("gemini-2.5-flash", chain)
+        self.assertNotIn("gemini-1.5-flash", chain)
+
+        called_models: list[str] = []
+
+        class _FakeResp:
+            def __init__(self, code: int, payload: dict):
+                self.status_code = code
+                self._payload = payload
+                self.text = str(payload)
+
+            def json(self):
+                return self._payload
+
+        def _fake_post(url, json=None, timeout=None):
+            m = url.split("/models/")[1].split(":")[0]
+            called_models.append(m)
+            if m == "gemini-3.5-flash-lite":
+                return _FakeResp(503, {"error": "overloaded"})
+            return _FakeResp(
+                200,
+                {"candidates": [{"content": {"parts": [{"text": '[{"question_text":"OK"}]'}]}}]},
+            )
+
+        svc = LLMQuestionGenerationService(api_key="fake-key", model_name="gemini-2.5-flash")
+        with patch("generation.services.llm_generation.requests.post", side_effect=_fake_post):
+            res1 = svc._call_llm_provider("Prompt 1", fast_failover_on_503=True)
+            self.assertEqual(res1, '[{"question_text":"OK"}]')
+            # First call fails over immediately after 503 on 3.5-flash-lite -> 3.5-flash
+            self.assertEqual(called_models, ["gemini-3.5-flash-lite", "gemini-3.5-flash"])
+
+            # Second call within 60s cooldown skips 3.5-flash-lite completely!
+            called_models.clear()
+            res2 = svc._call_llm_provider("Prompt 2", fast_failover_on_503=True)
+            self.assertEqual(res2, '[{"question_text":"OK"}]')
+            self.assertEqual(called_models, ["gemini-3.5-flash"])
+
+        clear_all_ai_cooldowns()
+
+    def test_paraphrase_batch_size_15_and_calibrate_master_for_tier(self):
+        from unittest.mock import patch
+        from generation.services.llm_generation import LLMQuestionGenerationService
+        from generation.services.tier_variant_engine import ParaphraseAndInversionService
+
+        master = [
+            {
+                "question_id": i + 1,
+                "question_text": f"Solve linear equation $x + {i + 1} = {i + 5}$.",
+                "question_type": "SHORT_ANSWER",
+                "marks": 2.0,
+                "difficulty": "EASY",
+                "learner_level": "BEGINNER",
+                "options": None,
+                "correct_answer": "4",
+                "diagram": {"figure_id": "fig_alg"} if i == 0 else None,
+            }
+            for i in range(16)
+        ]
+
+        llm = LLMQuestionGenerationService(api_key="fake-key")
+        call_sizes: list[int] = []
+
+        def _fake_llm(prompt, **kwargs):
+            input_items = json.loads(prompt.split("INPUT QUESTIONS:\n", 1)[1])
+            call_sizes.append(len(input_items))
+            return json.dumps([
+                {
+                    "index": int(item["index"]),
+                    "variants": [
+                        {
+                            "question_text": f"Find the unknown $x$ given $x + {int(item['index']) + 1} = {int(item['index']) + 5}$.",
+                            "options": None,
+                            "correct_answer": "4",
+                            "variant_mode": "PARAPHRASED",
+                            "inversion_applied": False,
+                        }
+                    ],
+                }
+                for item in input_items
+            ])
+
+        with patch.object(llm, "_call_llm_provider", side_effect=_fake_llm):
+            v_map = ParaphraseAndInversionService.generate_question_variants_map(
+                master, variants_per_question=1, llm_service=llm, paced_delay_sec=0.0
+            )
+        # 16 questions -> batched as 15 + 1 (2 calls, not 8+8)
+        self.assertEqual(call_sizes, [15, 1])
+        self.assertEqual(len(v_map), 16)
+
+        # Calibrate Tier 2 -> Tier 7 cleanly
+        def _fake_cal(prompt, **kwargs):
+            input_items = json.loads(prompt.split("INPUT QUESTIONS:\n", 1)[1])
+            return json.dumps([
+                {
+                    "index": int(item["index"]),
+                    "question_text": f"Analyze and rearrange $2x + {int(item['index']) + 3} = {int(item['index']) + 11}$.",
+                    "options": None,
+                    "correct_answer": "4",
+                }
+                for item in input_items
+            ])
+
+        with patch.object(llm, "_call_llm_provider", side_effect=_fake_cal):
+            cal = ParaphraseAndInversionService.calibrate_master_for_tier(
+                master[:2], source_tier=2, target_tier=7, llm_service=llm, paced_delay_sec=0.0
+            )
+        self.assertEqual(len(cal), 2)
+        self.assertEqual(cal[0]["difficulty"], "MEDIUM")
+        self.assertEqual(cal[0]["learner_level"], "INTERMEDIATE")
+        self.assertEqual(cal[0]["marks"], 2.0)
+        self.assertEqual(cal[0]["diagram"], {"figure_id": "fig_alg"})
+
 
