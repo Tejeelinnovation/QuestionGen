@@ -19,6 +19,7 @@ import {
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
+  Zap,
 } from 'lucide-react';
 
 interface AIQuotaMeterTabletProps {
@@ -260,6 +261,33 @@ export const AIQuotaMeterTablet: React.FC<AIQuotaMeterTabletProps> = ({
           ))}
         </div>
       </div>
+
+      {snapshot.groq && (
+        <div className="rounded-card border border-border bg-surface p-3.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Zap className={`w-4 h-4 shrink-0 ${snapshot.groq.configured ? 'text-forest' : 'text-ink/50'}`} />
+            <div className="min-w-0">
+              <div className="font-heading font-bold text-xs text-ink truncate">
+                Lane-2 Paraphraser:{' '}
+                {snapshot.groq.configured ? snapshot.groq.active_model_display : 'Dual-Gemini Fallback'}
+              </div>
+              <div className="font-mono text-[10px] text-ink/60 truncate">
+                {snapshot.groq.configured
+                  ? `${snapshot.groq.calls_today} calls • ${formatCompactTokens(snapshot.groq.total_tokens_today)}/${formatCompactTokens(snapshot.groq.tpd_limit)} tok`
+                  : 'Set GROQ_API_KEY for Groq burst lane'}
+              </div>
+            </div>
+          </div>
+          {snapshot.groq.configured && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <AIQuotaRing remainingPct={snapshot.groq.tpd_remaining_pct} size={28} strokeWidth={3} />
+              <span className="font-mono text-[11px] font-bold text-ink">
+                {formatPercentLeft(snapshot.groq.tpd_remaining_pct)}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="rounded-card border border-border bg-surface-muted/70 px-3.5 py-2.5 text-[11px] text-ink/70 flex items-start gap-2">
         <Info className="w-4 h-4 text-forest shrink-0 mt-0.5" />

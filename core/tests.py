@@ -720,6 +720,38 @@ class AIQuotaMeterTests(TestCase):
         lite_entry = next(m for m in reset_res.data["models"] if m["model_name"] == "gemini-3.5-flash-lite")
         self.assertEqual(lite_entry["cooldown_remaining_sec"], 0)
 
+    def test_secondary_chain_and_groq_telemetry_isolation(self):
+        from django.test import override_settings
+        from core.ai_quota import (
+            clear_all_ai_cooldowns,
+            get_ai_quota_snapshot,
+            get_secondary_model_chain,
+            record_groq_call,
+        )
+
+        clear_all_ai_cooldowns()
+        sec_chain = get_secondary_model_chain("gemini-3.5-flash-lite")
+        self.assertNotEqual(sec_chain[0], "gemini-3.5-flash-lite")
+        self.assertEqual(sec_chain[0], "gemini-3.1-flash-lite")
+        self.assertEqual(sec_chain[-1], "gemini-3.5-flash-lite")
+
+        with override_settings(GROQ_API_KEY="gsk_test_dummy"):
+            record_groq_call(
+                "openai/gpt-oss-20b",
+                status="OK",
+                feature="paper_generation",
+                usage_metadata={"prompt_tokens": 400, "completion_tokens": 600, "total_tokens": 1000},
+            )
+            snap = get_ai_quota_snapshot()
+
+        self.assertTrue(snap["groq"]["configured"])
+        self.assertEqual(snap["groq"]["status"], "ACTIVE")
+        self.assertEqual(snap["groq"]["calls_today"], 1)
+        self.assertEqual(snap["groq"]["total_tokens_today"], 1000)
+        # Ensure Groq telemetry stays separate from Gemini model table & aggregate RPD count
+        self.assertTrue(all(not m["model_name"].startswith("groq:") for m in snap["models"]))
+        self.assertEqual(snap["summary"]["total_calls_today"], 0)
+
 
 
 

@@ -78,6 +78,27 @@ export interface AIQuotaSnapshot {
   };
   models: AIQuotaModelEntry[];
   feature_breakdown: AIQuotaFeatureBreakdown[];
+  groq?: {
+    configured: boolean;
+    status: 'ACTIVE' | 'COOLDOWN' | 'RATE_LIMITED' | 'EXHAUSTED' | 'UNCONFIGURED' | string;
+    active_model: string;
+    active_model_display: string;
+    fallback_mode: 'groq_parallel' | 'dual_gemini' | string;
+    calls_today: number;
+    requests_succeeded: number;
+    requests_rate_limited: number;
+    rpm_used: number;
+    rpm_limit: number;
+    rpd_limit: number;
+    rpd_remaining_pct: number;
+    tpm_limit: number;
+    tpd_limit: number;
+    total_tokens_today: number;
+    tpd_remaining_pct: number;
+    cooldown_remaining_sec: number;
+    last_called_at: string | null;
+    last_error: string;
+  };
   tracking_note: string;
 }
 

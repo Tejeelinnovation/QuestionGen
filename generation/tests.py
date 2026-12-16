@@ -826,4 +826,117 @@ class TierCalibrationAndVariantTests(TestCase):
         self.assertEqual(cal[0]["marks"], 2.0)
         self.assertEqual(cal[0]["diagram"], {"figure_id": "fig_alg"})
 
+    def test_groq_primary_and_dual_gemini_fallback_with_combined_sibling_pass(self):
+        from unittest.mock import MagicMock, patch
+        from django.test import override_settings
+        from core.ai_quota import clear_all_ai_cooldowns, select_ready_groq_models
+        from generation.services.llm_generation import LLMQuestionGenerationService
+        from generation.services.tier_variant_engine import ParaphraseAndInversionService
+
+        clear_all_ai_cooldowns()
+        self.assertEqual(ParaphraseAndInversionService.recommended_variants_per_question(1), 0)
+        self.assertEqual(ParaphraseAndInversionService.recommended_variants_per_question(5), 2)
+        self.assertEqual(ParaphraseAndInversionService.recommended_variants_per_question(6), 2)
+        self.assertEqual(ParaphraseAndInversionService.recommended_variants_per_question(12), 3)
+        self.assertEqual(ParaphraseAndInversionService.recommended_variants_per_question(25), 4)
+
+        llm = LLMQuestionGenerationService(api_key="fake-gemini-key")
+
+        # 0. Verify _call_groq_provider handles HTTP 429 cooldown + fallback to next Groq model cleanly
+        resp_429 = MagicMock(status_code=429, text="TPM limit reached", headers={"retry-after": "30"})
+        resp_200 = MagicMock(
+            status_code=200,
+            json=lambda: {
+                "choices": [{"message": {"content": '[{"index": 0}]'}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150},
+            },
+        )
+        with override_settings(GROQ_API_KEY="gsk_fake_key"), patch(
+            "generation.services.llm_generation.requests.post", side_effect=[resp_429, resp_200]
+        ) as mock_post:
+            groq_out = llm._call_groq_provider("test prompt")
+        self.assertEqual(groq_out, '[{"index": 0}]')
+        self.assertEqual(mock_post.call_count, 2)
+        ready_after, _ = select_ready_groq_models(["openai/gpt-oss-20b", "openai/gpt-oss-120b"])
+        self.assertEqual(ready_after, ["openai/gpt-oss-120b"])
+        clear_all_ai_cooldowns()
+
+        # 1. When Groq succeeds, Gemini is NOT called
+        with override_settings(GROQ_API_KEY="gsk_fake_key"), patch.object(
+            llm, "_call_groq_provider", return_value="[]"
+        ) as mock_groq, patch.object(
+            llm, "_call_llm_provider", return_value='[{"from": "gemini"}]'
+        ) as mock_gem:
+            out = llm.call_paraphrase_provider("hello")
+        self.assertEqual(out, "[]")
+        mock_groq.assert_called_once()
+        mock_gem.assert_not_called()
+
+        # 2. When Groq fails/returns None (e.g. 429 or unconfigured), spills cleanly to secondary Gemini chain
+        with patch.object(llm, "_call_groq_provider", return_value=None), patch.object(
+            llm, "_call_llm_provider", return_value='[{"ok": true}]'
+        ) as mock_gem2:
+            out2 = llm.call_paraphrase_provider("hello")
+        self.assertEqual(out2, '[{"ok": true}]')
+        called_chain = mock_gem2.call_args.kwargs.get("preferred_model_chain")
+        self.assertIsNotNone(called_chain)
+        self.assertEqual(called_chain[0], "gemini-3.1-flash-lite")
+
+        # 3. Single-pass combined calibrate_and_paraphrase_for_tier preserves schema & diagrams
+        anchor_qs = [
+            {
+                "question_id": 101,
+                "question_text": "Solve $x + 2 = 7$.",
+                "question_type": "SHORT_ANSWER",
+                "marks": 3.0,
+                "options": None,
+                "correct_answer": "5",
+                "diagram": {"figure_id": "fig_1"},
+            }
+        ]
+
+        def _fake_combined(prompt, **kwargs):
+            return json.dumps([
+                {
+                    "index": 0,
+                    "master": {
+                        "question_text": "Solve for $x$: $2x + 3 = 13$.",
+                        "options": None,
+                        "correct_answer": "5",
+                    },
+                    "variants": [
+                        {
+                            "question_text": "Determine $x$ satisfying $2x + 3 = 13$.",
+                            "options": None,
+                            "correct_answer": "5",
+                            "variant_mode": "PARAPHRASED",
+                            "inversion_applied": False,
+                        },
+                        {
+                            "question_text": "If $x = 5$ solves $2x + b = 13$, find $b$.",
+                            "options": None,
+                            "correct_answer": "3",
+                            "variant_mode": "INVERTED",
+                            "inversion_applied": True,
+                        },
+                    ],
+                }
+            ])
+
+        with patch.object(llm, "call_paraphrase_provider", side_effect=_fake_combined):
+            cal_master, v_map = ParaphraseAndInversionService.calibrate_and_paraphrase_for_tier(
+                anchor_qs,
+                source_tier=5,
+                target_tier=6,
+                variants_per_question=2,
+                llm_service=llm,
+                paced_delay_sec=0.0,
+            )
+        self.assertEqual(len(cal_master), 1)
+        self.assertEqual(cal_master[0]["marks"], 3.0)
+        self.assertEqual(cal_master[0]["diagram"], {"figure_id": "fig_1"})
+        self.assertIn("2x + 3 = 13", cal_master[0]["question_text"])
+        self.assertEqual(len(v_map[0]), 2)
+        self.assertTrue(v_map[0][1]["inversion_applied"])
+
 

@@ -17,12 +17,14 @@ from __future__ import annotations
 import copy
 import gc
 import logging
+import queue
 import re
 import threading
 import time
+from contextlib import nullcontext
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from django.db import close_old_connections, transaction
+from django.db import close_old_connections, connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -153,50 +155,59 @@ def _cognitive_band_for_tier(tier: int) -> Tuple[str, int]:
     return "CHALLENGE", 9
 
 
-def generate_tier_versions_for_paper(
+def _sanitize_master_questions(
+    raw_questions: List[Dict[str, Any]],
+    *,
+    paper: Paper,
+    tier_constraints: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Normalize master question list into clean PaperVersion JSON snapshot format."""
+    sanitized: List[Dict[str, Any]] = []
+    for idx, q in enumerate(raw_questions):
+        sanitized.append(
+            {
+                "question_id": q.get("question_id") or q.get("id") or (idx + 1),
+                "question_text": str(q.get("question_text") or "").strip(),
+                "question_type": q.get("question_type") or "SHORT_ANSWER",
+                "marks": float(q.get("marks") or 1.0),
+                "difficulty": q.get("difficulty") or tier_constraints["difficulty"],
+                "learner_level": q.get("learner_level") or tier_constraints["learner_level"],
+                "options": copy.deepcopy(q.get("options")),
+                "correct_answer": q.get("correct_answer") or "",
+                "explanation": q.get("explanation") or "",
+                "source_reference": q.get("source_reference") or "",
+                "diagram": copy.deepcopy(q.get("diagram")),
+                "topic_name": q.get("topic_name") or paper.title,
+                "chapter_title": q.get("chapter_title") or "",
+                "subject": q.get("subject") or "",
+            }
+        )
+    return sanitized
+
+
+def build_baseline_master_for_tier(
     *,
     paper: Paper,
     tier: int,
-    variant_count: int,
     base_constraints: Dict[str, Any],
     user: Any,
-    auto_finalize: bool = False,
     extracted_text: str = "",
     should_cancel: Optional[Callable[[], bool]] = None,
-    sub_progress_callback: Optional[Callable[[str, int, int], None]] = None,
-    anchor_questions: Optional[List[Dict[str, Any]]] = None,
-    anchor_tier: Optional[int] = None,
-) -> Dict[str, Any]:
+) -> List[Dict[str, Any]]:
     """
-    Generate 1 master + `variant_count` paraphrased/inverted PaperVersion records
-    for a single exact `tier` (1..10). Uses saved PDF text (or band anchor
-    calibration when multi-tier PDF generation runs across bands) or Syllabus QBM.
+    Lane 1 (Producer): Build baseline Master questions for one anchor or direct tier
+    from saved PDF text (Gemini Vision/Text) or Curriculum Syllabus QBM.
     """
     if should_cancel and should_cancel():
         raise JobCancelledError("Cancelled by user.")
 
     tier = max(1, min(10, int(tier)))
-    variant_count = max(1, min(200, int(variant_count)))
     tier_constraints = build_tier_constraints(base_constraints, tier)
-
     is_pdf_mode = bool(
         (paper.specifications or {}).get("source_mode") == "pdf" or (extracted_text or "").strip()
     )
 
-    if is_pdf_mode and anchor_questions:
-        master_questions = ParaphraseAndInversionService.calibrate_master_for_tier(
-            anchor_questions,
-            source_tier=anchor_tier or tier,
-            target_tier=tier,
-            paced_delay_sec=1.2,
-            should_cancel=should_cancel,
-            progress_callback=(
-                lambda b_i, b_tot: sub_progress_callback("calibrate", b_i, b_tot)
-                if sub_progress_callback
-                else None
-            ),
-        )
-    elif is_pdf_mode:
+    if is_pdf_mode:
         llm = LLMQuestionGenerationService()
         mark_dist = tier_constraints.get("mark_distribution") or []
         target_qty = (
@@ -230,9 +241,9 @@ def generate_tier_versions_for_paper(
             paced_delay_sec=2.0,
             should_cancel=should_cancel,
         )
-        master_questions = format_drafts_for_review(drafts, paper)
+        raw_questions = format_drafts_for_review(drafts, paper)
     else:
-        master_questions = _select_bank_questions_for_tier(
+        raw_questions = _select_bank_questions_for_tier(
             paper=paper,
             tier_constraints=tier_constraints,
             user=user,
@@ -241,57 +252,108 @@ def generate_tier_versions_for_paper(
     if should_cancel and should_cancel():
         raise JobCancelledError("Cancelled by user.")
 
-    if sub_progress_callback and not (is_pdf_mode and anchor_questions):
-        sub_progress_callback("master", 1, 1)
-
-    if not master_questions:
+    sanitized = _sanitize_master_questions(raw_questions, paper=paper, tier_constraints=tier_constraints)
+    if not sanitized:
         raise ValueError(f"Could not assemble questions for {get_proficiency_label(tier)} (Tier {tier}).")
+    return sanitized
 
-    # Ensure clean JSON-serializable dicts matching PaperVersion.question_snapshot
-    sanitized_master: List[Dict[str, Any]] = []
-    for idx, q in enumerate(master_questions):
-        sanitized_master.append(
-            {
-                "question_id": q.get("question_id") or q.get("id") or (idx + 1),
-                "question_text": str(q.get("question_text") or "").strip(),
-                "question_type": q.get("question_type") or "SHORT_ANSWER",
-                "marks": float(q.get("marks") or 1.0),
-                "difficulty": q.get("difficulty") or tier_constraints["difficulty"],
-                "learner_level": q.get("learner_level") or tier_constraints["learner_level"],
-                "options": copy.deepcopy(q.get("options")),
-                "correct_answer": q.get("correct_answer") or "",
-                "explanation": q.get("explanation") or "",
-                "source_reference": q.get("source_reference") or "",
-                "diagram": copy.deepcopy(q.get("diagram")),
-                "topic_name": q.get("topic_name") or paper.title,
-                "chapter_title": q.get("chapter_title") or "",
-                "subject": q.get("subject") or "",
-            }
-        )
 
-    if variant_count > 1:
-        variants_per_q = min(4, max(2, variant_count - 1))
-        variants_map = ParaphraseAndInversionService.generate_question_variants_map(
-            sanitized_master,
-            variants_per_question=variants_per_q,
-            paced_delay_sec=1.2,
-            should_cancel=should_cancel,
-            progress_callback=(
-                lambda b_i, b_tot: sub_progress_callback("paraphrase", b_i, b_tot)
-                if sub_progress_callback
-                else None
-            ),
-        )
-        if should_cancel and should_cancel():
-            raise JobCancelledError("Cancelled by user.")
-        bundles = VariantPaperBuilder.build_paper_variants(
-            sanitized_master,
-            variant_count=variant_count,
-            variants_map=variants_map,
-            proficiency_tier=tier,
-        )
+def finalize_tier_versions_from_baseline(
+    *,
+    paper: Paper,
+    tier: int,
+    variant_count: int,
+    base_constraints: Dict[str, Any],
+    user: Any,
+    auto_finalize: bool = False,
+    baseline_questions: Optional[List[Dict[str, Any]]] = None,
+    anchor_questions: Optional[List[Dict[str, Any]]] = None,
+    anchor_tier: Optional[int] = None,
+    should_cancel: Optional[Callable[[], bool]] = None,
+    sub_progress_callback: Optional[Callable[[str, int, int], None]] = None,
+    db_lock: Optional[threading.Lock] = None,
+) -> Dict[str, Any]:
+    """
+    Lane 2 (Consumer): Generate paraphrased/inverted sets (or combined single-pass
+    sibling calibration + paraphrasing when `anchor_questions` is supplied) via
+    Groq API -> Dual-Model Gemini fallback, assemble sets, and persist PaperVersions.
+    """
+    if should_cancel and should_cancel():
+        raise JobCancelledError("Cancelled by user.")
+
+    tier = max(1, min(10, int(tier)))
+    variant_count = max(1, min(200, int(variant_count)))
+    tier_constraints = build_tier_constraints(base_constraints, tier)
+
+    if anchor_questions is not None:
+        if variant_count > 1:
+            variants_per_q = ParaphraseAndInversionService.recommended_variants_per_question(variant_count)
+            cal_raw, variants_map = ParaphraseAndInversionService.calibrate_and_paraphrase_for_tier(
+                anchor_questions,
+                source_tier=anchor_tier or tier,
+                target_tier=tier,
+                variants_per_question=variants_per_q,
+                paced_delay_sec=0.8,
+                should_cancel=should_cancel,
+                progress_callback=(
+                    lambda b_i, b_tot: sub_progress_callback("combined_sibling", b_i, b_tot)
+                    if sub_progress_callback
+                    else None
+                ),
+            )
+            sanitized_master = _sanitize_master_questions(cal_raw, paper=paper, tier_constraints=tier_constraints)
+            bundles = VariantPaperBuilder.build_paper_variants(
+                sanitized_master,
+                variant_count=variant_count,
+                variants_map=variants_map,
+                proficiency_tier=tier,
+            )
+        else:
+            cal_raw = ParaphraseAndInversionService.calibrate_master_for_tier(
+                anchor_questions,
+                source_tier=anchor_tier or tier,
+                target_tier=tier,
+                paced_delay_sec=0.8,
+                should_cancel=should_cancel,
+                progress_callback=(
+                    lambda b_i, b_tot: sub_progress_callback("calibrate", b_i, b_tot)
+                    if sub_progress_callback
+                    else None
+                ),
+            )
+            sanitized_master = _sanitize_master_questions(cal_raw, paper=paper, tier_constraints=tier_constraints)
+            bundles = [{"variant_index": 1, "proficiency_tier": tier, "questions": sanitized_master}]
     else:
-        bundles = [{"variant_index": 1, "proficiency_tier": tier, "questions": sanitized_master}]
+        if not baseline_questions:
+            raise ValueError(f"Could not assemble baseline questions for {get_proficiency_label(tier)} (Tier {tier}).")
+        sanitized_master = _sanitize_master_questions(
+            baseline_questions,
+            paper=paper,
+            tier_constraints=tier_constraints,
+        )
+        if variant_count > 1:
+            variants_per_q = ParaphraseAndInversionService.recommended_variants_per_question(variant_count)
+            variants_map = ParaphraseAndInversionService.generate_question_variants_map(
+                sanitized_master,
+                variants_per_question=variants_per_q,
+                paced_delay_sec=0.8,
+                should_cancel=should_cancel,
+                progress_callback=(
+                    lambda b_i, b_tot: sub_progress_callback("paraphrase", b_i, b_tot)
+                    if sub_progress_callback
+                    else None
+                ),
+            )
+            if should_cancel and should_cancel():
+                raise JobCancelledError("Cancelled by user.")
+            bundles = VariantPaperBuilder.build_paper_variants(
+                sanitized_master,
+                variant_count=variant_count,
+                variants_map=variants_map,
+                proficiency_tier=tier,
+            )
+        else:
+            bundles = [{"variant_index": 1, "proficiency_tier": tier, "questions": sanitized_master}]
 
     if should_cancel and should_cancel():
         raise JobCancelledError("Cancelled by user.")
@@ -300,49 +362,52 @@ def generate_tier_versions_for_paper(
     stored_constraints = _clean_constraints_for_storage(tier_constraints)
 
     created_versions: List[Dict[str, Any]] = []
-    with transaction.atomic():
-        master_ver: Optional[PaperVersion] = None
-        for b in bundles:
-            v_idx = int(b["variant_index"])
-            v_label = get_next_version_label(paper, proficiency_tier=tier, variant_index=v_idx)
-            ver = PaperVersion(
-                paper=paper,
-                version_label=v_label,
-                proficiency_tier=tier,
-                variant_index=v_idx,
-                master_version=None if v_idx == 1 else master_ver,
-                question_snapshot=b["questions"],
-                constraints_used=stored_constraints,
-                status=target_status,
-            )
-            ver.save()
-            if v_idx == 1:
-                master_ver = ver
-            created_versions.append(
-                {
-                    "id": ver.id,
-                    "version_label": ver.version_label,
-                    "proficiency_tier": tier,
-                    "proficiency_label": get_proficiency_label(tier),
-                    "variant_index": v_idx,
-                    "status": ver.status,
-                    "total_marks": ver.total_marks,
-                    "question_count": len(ver.question_snapshot),
-                }
-            )
+    lock_ctx = db_lock if db_lock is not None else nullcontext()
+    with lock_ctx:
+        with transaction.atomic():
+            master_ver: Optional[PaperVersion] = None
+            for b in bundles:
+                v_idx = int(b["variant_index"])
+                v_label = get_next_version_label(paper, proficiency_tier=tier, variant_index=v_idx)
+                ver = PaperVersion(
+                    paper=paper,
+                    version_label=v_label,
+                    proficiency_tier=tier,
+                    variant_index=v_idx,
+                    master_version=None if v_idx == 1 else master_ver,
+                    question_snapshot=b["questions"],
+                    constraints_used=stored_constraints,
+                    status=target_status,
+                )
+                ver.save()
+                if v_idx == 1:
+                    master_ver = ver
+                created_versions.append(
+                    {
+                        "id": ver.id,
+                        "version_label": ver.version_label,
+                        "proficiency_tier": tier,
+                        "proficiency_label": get_proficiency_label(tier),
+                        "variant_index": v_idx,
+                        "status": ver.status,
+                        "total_marks": ver.total_marks,
+                        "question_count": len(ver.question_snapshot),
+                    }
+                )
 
     if created_versions:
-        log_action(
-            user=user,
-            action="paper.tiered_versions_generated",
-            target=paper,
-            metadata={
-                "paper_id": paper.id,
-                "proficiency_tier": tier,
-                "variant_count": len(created_versions),
-                "auto_finalize": auto_finalize,
-            },
-        )
+        with lock_ctx:
+            log_action(
+                user=user,
+                action="paper.tiered_versions_generated",
+                target=paper,
+                metadata={
+                    "paper_id": paper.id,
+                    "proficiency_tier": tier,
+                    "variant_count": len(created_versions),
+                    "auto_finalize": auto_finalize,
+                },
+            )
 
     gc.collect()
     return {
@@ -352,6 +417,70 @@ def generate_tier_versions_for_paper(
         "versions": created_versions,
         "master_questions": sanitized_master,
     }
+
+
+def generate_tier_versions_for_paper(
+    *,
+    paper: Paper,
+    tier: int,
+    variant_count: int,
+    base_constraints: Dict[str, Any],
+    user: Any,
+    auto_finalize: bool = False,
+    extracted_text: str = "",
+    should_cancel: Optional[Callable[[], bool]] = None,
+    sub_progress_callback: Optional[Callable[[str, int, int], None]] = None,
+    anchor_questions: Optional[List[Dict[str, Any]]] = None,
+    anchor_tier: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Generate 1 master + `variant_count` paraphrased/inverted PaperVersion records
+    for a single exact `tier` (1..10). Uses saved PDF text (or band anchor
+    calibration when multi-tier PDF generation runs across bands) or Syllabus QBM.
+    """
+    if should_cancel and should_cancel():
+        raise JobCancelledError("Cancelled by user.")
+
+    is_pdf_mode = bool(
+        (paper.specifications or {}).get("source_mode") == "pdf" or (extracted_text or "").strip()
+    )
+
+    if is_pdf_mode and anchor_questions:
+        return finalize_tier_versions_from_baseline(
+            paper=paper,
+            tier=tier,
+            variant_count=variant_count,
+            base_constraints=base_constraints,
+            user=user,
+            auto_finalize=auto_finalize,
+            anchor_questions=anchor_questions,
+            anchor_tier=anchor_tier,
+            should_cancel=should_cancel,
+            sub_progress_callback=sub_progress_callback,
+        )
+
+    baseline_questions = build_baseline_master_for_tier(
+        paper=paper,
+        tier=tier,
+        base_constraints=base_constraints,
+        user=user,
+        extracted_text=extracted_text,
+        should_cancel=should_cancel,
+    )
+    if sub_progress_callback:
+        sub_progress_callback("master", 1, 1)
+
+    return finalize_tier_versions_from_baseline(
+        paper=paper,
+        tier=tier,
+        variant_count=variant_count,
+        base_constraints=base_constraints,
+        user=user,
+        auto_finalize=auto_finalize,
+        baseline_questions=baseline_questions,
+        should_cancel=should_cancel,
+        sub_progress_callback=sub_progress_callback,
+    )
 
 
 class AsyncTieredGenerationRunner:
@@ -447,7 +576,8 @@ class AsyncTieredGenerationRunner:
         return job
 
     @classmethod
-    def execute_job(cls, job_id: str) -> None:
+    def execute_job(cls, job_id: str, *, force_parallel: bool = False) -> None:
+        from core.ai_quota import get_groq_api_key
         from papers.services.async_generator import AsyncPaperGenerationRunner
 
         close_old_connections()
@@ -465,8 +595,10 @@ class AsyncTieredGenerationRunner:
             if not job or job.status == GenerationJobStatus.CANCELLED:
                 return
 
+            stop_event = threading.Event()
+
             def should_cancel() -> bool:
-                return is_job_cancelled(PaperGenerationJob, job_id)
+                return stop_event.is_set() or is_job_cancelled(PaperGenerationJob, job_id)
 
             paper = job.paper
             cfg = dict(job.constraints or {})
@@ -479,11 +611,10 @@ class AsyncTieredGenerationRunner:
                 (paper.specifications or {}).get("source_mode") == "pdf" or (extracted_text or "").strip()
             )
             use_banded_mode = is_pdf_mode and len(tier_configs) >= 4
+            has_groq = bool(get_groq_api_key())
 
-            # Order tiers per cognitive band so each band's anchor runs first,
-            # allowing sibling tiers in the same band to calibrate cleanly without
-            # re-reading multi-page PDF chunks 10 separate times.
-            ordered_plan: List[Dict[str, Any]] = []
+            # Build Producer Plan (Baseline Masters) + Attached Siblings per Anchor
+            baseline_groups: List[Dict[str, Any]] = []
             if use_banded_mode:
                 by_band: Dict[str, List[Dict[str, int]]] = {"FOUNDATION": [], "CORE": [], "CHALLENGE": []}
                 band_center: Dict[str, int] = {"FOUNDATION": 2, "CORE": 5, "CHALLENGE": 9}
@@ -497,15 +628,14 @@ class AsyncTieredGenerationRunner:
                         continue
                     pref = band_center[b_key]
                     anchor_tc = min(items, key=lambda x: (abs(int(x["tier"]) - pref), int(x["tier"])))
-                    ordered_plan.append({"tc": anchor_tc, "band": b_key, "is_anchor": True})
-                    for sib in items:
-                        if sib["tier"] != anchor_tc["tier"]:
-                            ordered_plan.append({"tc": sib, "band": b_key, "is_anchor": False})
+                    siblings = [s for s in items if s["tier"] != anchor_tc["tier"]]
+                    baseline_groups.append(
+                        {"anchor": anchor_tc, "siblings": siblings, "band": b_key}
+                    )
             else:
                 for tc in tier_configs:
-                    ordered_plan.append({"tc": tc, "band": "", "is_anchor": True})
+                    baseline_groups.append({"anchor": tc, "siblings": [], "band": ""})
 
-            # Compute granular sub-steps across all selected tiers matching batch_size=15
             est_qty = int(
                 base_constraints.get("total_question_count")
                 or base_constraints.get("quantity")
@@ -513,12 +643,18 @@ class AsyncTieredGenerationRunner:
                 or sum(int(t.get("count", 0)) for t in (base_constraints.get("mark_distribution") or []))
                 or 8
             )
-            batch_est = max(1, (est_qty + 14) // 15)
-            total_units = sum(
-                (1 if plan["is_anchor"] else batch_est)
-                + (batch_est if int(plan["tc"].get("variant_count", 1)) > 1 else 0)
-                for plan in ordered_plan
-            )
+            paraphrase_batch_div = 10 if has_groq else 15
+            combined_batch_div = 8 if has_groq else 10
+            p_batch_est = max(1, (est_qty + paraphrase_batch_div - 1) // paraphrase_batch_div)
+            c_batch_est = max(1, (est_qty + combined_batch_div - 1) // combined_batch_div)
+
+            total_units = 0
+            for grp in baseline_groups:
+                a_cnt = int(grp["anchor"].get("variant_count", 1))
+                total_units += 1 + (p_batch_est if a_cnt > 1 else 0)
+                for sib in grp["siblings"]:
+                    s_cnt = int(sib.get("variant_count", 1))
+                    total_units += c_batch_est if s_cnt > 1 else p_batch_est
             total_units = max(1, total_units)
 
             job.status = GenerationJobStatus.RUNNING
@@ -526,7 +662,8 @@ class AsyncTieredGenerationRunner:
             job.total_pages = total_pages or job.total_pages
             job.total_chunks = total_units
             job.completed_chunks = 0
-            job.current_stage = "Calibrating selected proficiency tiers..."
+            lane2_label = "Groq Accelerator" if has_groq else "Dual-Model Gemini"
+            job.current_stage = f"Starting parallel 2-lane generation (Masters + {lane2_label})..."[:160]
             job.save(
                 update_fields=["status", "started_at", "total_pages", "total_chunks", "completed_chunks", "current_stage", "updated_at"]
             )
@@ -537,12 +674,19 @@ class AsyncTieredGenerationRunner:
                 thread_prefix="TierGenHB",
             )
 
+            db_lock = threading.Lock()
+            state_lock = threading.Lock()
+            work_queue: queue.Queue = queue.Queue()
+
             summary_list: List[Dict[str, Any]] = []
             first_master_questions: List[Dict[str, Any]] = []
-            band_anchors: Dict[str, Tuple[int, List[Dict[str, Any]]]] = {}
             total_sets_created = 0
             completed_units = 0
+            lane1_status = "Initializing Masters..."
+            lane2_status = "Waiting for first tier..."
             exec_started_at = time.monotonic()
+            consumer_errors: List[BaseException] = []
+            total_tiers_requested = max(1, len(tier_configs))
 
             def _compute_eta(done: int, total: int) -> int:
                 rem = max(0, total - done)
@@ -551,116 +695,221 @@ class AsyncTieredGenerationRunner:
                 if done >= 1:
                     elapsed = max(0.5, time.monotonic() - exec_started_at)
                     return max(1, int(round((elapsed / done) * rem)))
-                return rem * 5
+                return rem * 4
 
-            for idx, plan in enumerate(ordered_plan):
+            def _publish_progress(*, lane1: Optional[str] = None, lane2: Optional[str] = None, tier_tag: Optional[str] = None) -> None:
+                nonlocal lane1_status, lane2_status
+                if should_cancel():
+                    return
+                with state_lock:
+                    if lane1 is not None:
+                        lane1_status = lane1
+                    if lane2 is not None:
+                        lane2_status = lane2
+                    done_snap = min(total_units, completed_units)
+                    total_snap = total_units
+                    sets_snap = total_sets_created
+                    stage_text = f"{lane1_status} • {lane2_status}" if lane2_status else lane1_status
+                    eta_val = _compute_eta(done_snap, total_snap)
+
+                update_data: Dict[str, Any] = {
+                    "completed_chunks": done_snap,
+                    "total_chunks": total_snap,
+                    "questions_drafted": sets_snap,
+                    "current_stage": stage_text[:160],
+                    "eta_seconds": eta_val,
+                    "updated_at": timezone.now(),
+                }
+                if tier_tag:
+                    update_data["current_page_range"] = tier_tag[:64]
+
+                with db_lock:
+                    PaperGenerationJob.objects.filter(pk=job.pk).exclude(
+                        status=GenerationJobStatus.CANCELLED
+                    ).update(**update_data)
+
+            def _process_consumer_item(task: Dict[str, Any]) -> None:
+                nonlocal completed_units, total_units, total_sets_created, first_master_questions
                 if should_cancel():
                     raise JobCancelledError("Cancelled by user.")
-                tc = plan["tc"]
-                band_key = plan["band"]
-                is_anchor = bool(plan["is_anchor"])
+
+                tc = task["tc"]
                 t_num = int(tc["tier"])
                 v_cnt = int(tc.get("variant_count", 1))
                 t_label = get_proficiency_label(t_num)
-                tier_tag = f"{t_label} (#{t_num}) • {idx + 1}/{len(ordered_plan)}"
+                is_sibling = task["kind"] == "sibling"
+                expected_sub = (c_batch_est if v_cnt > 1 else p_batch_est) if is_sibling else (p_batch_est if v_cnt > 1 else 0)
+                sub_done_reported = 0
 
-                PaperGenerationJob.objects.filter(pk=job.pk).exclude(
-                    status=GenerationJobStatus.CANCELLED
-                ).update(
-                    completed_chunks=completed_units,
-                    total_chunks=total_units,
-                    current_page_range=tier_tag[:64],
-                    current_stage=(
-                        (
-                            f"Generating baseline pool for {t_label} (Tier {t_num}/10, {v_cnt} set{'s' if v_cnt > 1 else ''})..."
-                            if is_anchor
-                            else f"Calibrating {t_label} (Tier {t_num}/10, {v_cnt} set{'s' if v_cnt > 1 else ''}) from band anchor..."
-                        )
-                    )[:160],
-                    eta_seconds=_compute_eta(completed_units, total_units),
-                    updated_at=timezone.now(),
-                )
-
-                tier_start_offset = completed_units
-                master_done_offset = tier_start_offset + (1 if is_anchor else batch_est)
-
-                def on_sub_progress(phase: str, step_i: int, step_total: int) -> None:
-                    nonlocal completed_units, total_units, master_done_offset
+                def _on_sub(phase: str, step_i: int, step_total: int) -> None:
+                    nonlocal completed_units, total_units, sub_done_reported, expected_sub
                     if should_cancel():
                         return
-                    if phase == "master":
-                        master_done_offset = tier_start_offset + 1
-                        completed_units = min(total_units, master_done_offset)
-                        stage_msg = (
-                            f"{t_label} (#{t_num}): Built baseline questions"
-                            + (f" — paraphrasing {v_cnt} sets..." if v_cnt > 1 else "...")
-                        )
-                    elif phase == "calibrate":
-                        if step_total != batch_est:
-                            total_units = max(completed_units + 1, total_units + (step_total - batch_est))
-                        master_done_offset = tier_start_offset + step_total
-                        completed_units = min(total_units, tier_start_offset + step_i)
-                        stage_msg = (
-                            f"{t_label} (#{t_num}): Calibrating difficulty batch {step_i}/{step_total}..."
-                        )
-                    else:
-                        if step_total != batch_est:
-                            total_units = max(completed_units + 1, total_units + (step_total - batch_est))
-                        completed_units = min(total_units, master_done_offset + step_i)
-                        stage_msg = (
-                            f"{t_label} (#{t_num}): Writing paraphrased batch {step_i}/{step_total}..."
-                        )
-
-                    PaperGenerationJob.objects.filter(pk=job.pk).exclude(
-                        status=GenerationJobStatus.CANCELLED
-                    ).update(
-                        completed_chunks=completed_units,
-                        total_chunks=total_units,
-                        current_page_range=tier_tag[:64],
-                        current_stage=stage_msg[:160],
-                        eta_seconds=_compute_eta(completed_units, total_units),
-                        updated_at=timezone.now(),
+                    with state_lock:
+                        if step_total != expected_sub and expected_sub > 0:
+                            total_units = max(completed_units + 1, total_units + (step_total - expected_sub))
+                            expected_sub = step_total
+                        delta = max(0, step_i - sub_done_reported)
+                        sub_done_reported = max(sub_done_reported, step_i)
+                        completed_units = min(total_units, completed_units + delta)
+                    action_word = "Calibrating + writing" if phase == "combined_sibling" else ("Calibrating" if phase == "calibrate" else "Paraphrasing")
+                    _publish_progress(
+                        lane2=f"{action_word} {t_label} (#{t_num}) [{step_i}/{step_total}]",
                     )
 
-                anchor_pair = band_anchors.get(band_key) if (band_key and not is_anchor) else None
-                tier_res = generate_tier_versions_for_paper(
+                _publish_progress(
+                    lane2=(
+                        f"Calibrating & creating {v_cnt} set(s) for {t_label} (#{t_num})..."
+                        if is_sibling
+                        else f"Creating {v_cnt} paraphrased set(s) for {t_label} (#{t_num})..."
+                    ),
+                )
+
+                tier_res = finalize_tier_versions_from_baseline(
                     paper=paper,
                     tier=t_num,
                     variant_count=v_cnt,
                     base_constraints=base_constraints,
                     user=job.created_by or paper.created_by,
                     auto_finalize=auto_finalize,
-                    extracted_text=extracted_text,
+                    baseline_questions=task.get("baseline_questions"),
+                    anchor_questions=task.get("anchor_questions"),
+                    anchor_tier=task.get("anchor_tier"),
                     should_cancel=should_cancel,
-                    sub_progress_callback=on_sub_progress,
-                    anchor_questions=anchor_pair[1] if anchor_pair else None,
-                    anchor_tier=anchor_pair[0] if anchor_pair else None,
-                )
-                if band_key and is_anchor and tier_res.get("master_questions"):
-                    band_anchors[band_key] = (t_num, tier_res["master_questions"])
-                total_sets_created += tier_res["variant_count"]
-                if not first_master_questions:
-                    first_master_questions = tier_res.get("master_questions") or []
-
-                summary_list.append(
-                    {
-                        "tier": tier_res["tier"],
-                        "label": tier_res["label"],
-                        "variant_count": tier_res["variant_count"],
-                        "version_ids": [v["id"] for v in tier_res["versions"]],
-                    }
+                    sub_progress_callback=_on_sub,
+                    db_lock=db_lock,
                 )
 
-                PaperGenerationJob.objects.filter(pk=job.pk).exclude(
-                    status=GenerationJobStatus.CANCELLED
-                ).update(
-                    completed_chunks=completed_units,
-                    total_chunks=total_units,
-                    questions_drafted=total_sets_created,
-                    eta_seconds=_compute_eta(completed_units, total_units),
-                    current_stage=f"Saved {tier_res['variant_count']} set(s) for {t_label}.",
-                    updated_at=timezone.now(),
+                with state_lock:
+                    if expected_sub > sub_done_reported:
+                        completed_units = min(total_units, completed_units + (expected_sub - sub_done_reported))
+                    total_sets_created += tier_res["variant_count"]
+                    if not first_master_questions:
+                        first_master_questions = tier_res.get("master_questions") or []
+                    summary_list.append(
+                        {
+                            "tier": tier_res["tier"],
+                            "label": tier_res["label"],
+                            "variant_count": tier_res["variant_count"],
+                            "version_ids": [v["id"] for v in tier_res["versions"]],
+                        }
+                    )
+                    tiers_done = len(summary_list)
+
+                _publish_progress(
+                    lane2=f"Saved {tier_res['variant_count']} set(s) for {t_label} ({tiers_done}/{total_tiers_requested} tiers)",
+                    tier_tag=f"{tiers_done}/{total_tiers_requested} Tiers Ready",
                 )
+
+            def _consumer_worker() -> None:
+                close_old_connections()
+                try:
+                    while not should_cancel():
+                        try:
+                            task = work_queue.get(timeout=0.4)
+                        except queue.Empty:
+                            continue
+                        if task is None:
+                            work_queue.task_done()
+                            break
+                        try:
+                            _process_consumer_item(task)
+                        finally:
+                            work_queue.task_done()
+                except JobCancelledError:
+                    stop_event.set()
+                except BaseException as exc:
+                    consumer_errors.append(exc)
+                    stop_event.set()
+                finally:
+                    close_old_connections()
+
+            # SQLite inside Django TestCase shares an uncommitted transaction across one connection,
+            # so concurrent DB writes across threads run only on PostgreSQL / non-atomic runs (or when force_parallel=True).
+            run_concurrent_consumer = (
+                len(tier_configs) >= 2
+                and (force_parallel or (connection.vendor != "sqlite" and not connection.in_atomic_block))
+            )
+
+            consumer_thread: Optional[threading.Thread] = None
+            if run_concurrent_consumer:
+                consumer_thread = threading.Thread(
+                    target=_consumer_worker,
+                    daemon=True,
+                    name=f"ParaphraseLane2-{str(job_id)[:8]}",
+                )
+                consumer_thread.start()
+
+            try:
+                for g_idx, grp in enumerate(baseline_groups, start=1):
+                    if should_cancel():
+                        raise JobCancelledError("Cancelled by user.")
+                    anchor_tc = grp["anchor"]
+                    a_num = int(anchor_tc["tier"])
+                    a_label = get_proficiency_label(a_num)
+
+                    _publish_progress(
+                        lane1=f"Lane 1: Building Master {a_label} (#{a_num}) [{g_idx}/{len(baseline_groups)}]",
+                        tier_tag=f"{a_label} (#{a_num}) • Master {g_idx}/{len(baseline_groups)}",
+                    )
+
+                    anchor_questions = build_baseline_master_for_tier(
+                        paper=paper,
+                        tier=a_num,
+                        base_constraints=base_constraints,
+                        user=job.created_by or paper.created_by,
+                        extracted_text=extracted_text,
+                        should_cancel=should_cancel,
+                    )
+                    with state_lock:
+                        completed_units = min(total_units, completed_units + 1)
+
+                    work_queue.put(
+                        {
+                            "kind": "anchor",
+                            "tc": anchor_tc,
+                            "baseline_questions": anchor_questions,
+                        }
+                    )
+                    for sib_tc in grp["siblings"]:
+                        work_queue.put(
+                            {
+                                "kind": "sibling",
+                                "tc": sib_tc,
+                                "anchor_questions": anchor_questions,
+                                "anchor_tier": a_num,
+                            }
+                        )
+
+                    _publish_progress(
+                        lane1=(
+                            f"Lane 1: Built {a_label} Master — moving to next tier"
+                            if g_idx < len(baseline_groups)
+                            else "Lane 1: All Masters built"
+                        ),
+                    )
+
+                    if not run_concurrent_consumer:
+                        # Drain queued sets on same connection safely (single-tier or SQLite TestCase)
+                        while not work_queue.empty():
+                            if should_cancel():
+                                raise JobCancelledError("Cancelled by user.")
+                            item = work_queue.get_nowait()
+                            try:
+                                if item is not None:
+                                    _process_consumer_item(item)
+                            finally:
+                                work_queue.task_done()
+            finally:
+                if run_concurrent_consumer:
+                    work_queue.put(None)
+                    if consumer_thread is not None:
+                        consumer_thread.join()
+
+            if consumer_errors:
+                raise consumer_errors[0]
+            if should_cancel():
+                raise JobCancelledError("Cancelled by user.")
 
             job.refresh_from_db()
             if job.status == GenerationJobStatus.CANCELLED:

@@ -36,6 +36,36 @@ ACTIVE_FALLBACK_MODELS: Tuple[str, ...] = (
     "gemini-3.8-flash",
 )
 
+GROQ_FALLBACK_MODELS: Tuple[str, ...] = (
+    "openai/gpt-oss-20b",
+    "openai/gpt-oss-120b",
+    "qwen/qwen3.8-27b",
+)
+
+GROQ_MODEL_DEFAULTS: Dict[str, Dict[str, Any]] = {
+    "openai/gpt-oss-20b": {
+        "display_name": "GPT-OSS 20B (Groq)",
+        "rpm_limit": 10,
+        "rpd_limit": 100,
+        "tpm_limit": 8000,
+        "tpd_limit": 200000,
+    },
+    "openai/gpt-oss-120b": {
+        "display_name": "GPT-OSS 120B (Groq)",
+        "rpm_limit": 10,
+        "rpd_limit": 100,
+        "tpm_limit": 8000,
+        "tpd_limit": 200000,
+    },
+    "qwen/qwen3.8-27b": {
+        "display_name": "Qwen 3.8 27B (Groq)",
+        "rpm_limit": 10,
+        "rpd_limit": 100,
+        "tpm_limit": 8000,
+        "tpd_limit": 200000,
+    },
+}
+
 DEPRECATED_MODEL_ALIASES: Tuple[str, ...] = (
     "gemini-flash-latest",
     "gemini-1.5-flash",
@@ -192,6 +222,80 @@ def get_active_model_chain(primary_model: Optional[str] = None) -> List[str]:
             seen.add(m)
             chain.append(m)
     return chain
+
+
+def get_secondary_model_chain(primary_model: Optional[str] = None) -> List[str]:
+    """
+    Build a Lane-2 Gemini model chain that prioritizes distinct healthy models
+    ahead of Lane 1's active primary model so Dual-Model Gemini parallel workers
+    avoid colliding on the same 15 RPM bucket while retaining full fallback safety.
+    """
+    base_chain = get_active_model_chain(primary_model)
+    if len(base_chain) <= 1:
+        return base_chain
+
+    lane1_primary = base_chain[0]
+    preferred_lite = [m for m in base_chain[1:] if "lite" in m]
+    other_secondary = [m for m in base_chain[1:] if "lite" not in m]
+    # Prefer another Flash-Lite model first (e.g. gemini-3.1-flash-lite, 1000 RPD)
+    return preferred_lite + other_secondary + [lane1_primary]
+
+
+def get_groq_api_key() -> str:
+    """Read optional GROQ_API_KEY from Django settings or environment."""
+    api_key = ""
+    try:
+        if settings.configured:
+            api_key = getattr(settings, "GROQ_API_KEY", "") or ""
+    except Exception:
+        pass
+    return (api_key or os.environ.get("GROQ_API_KEY", "")).strip()
+
+
+def get_groq_model_chain(primary_model: Optional[str] = None) -> List[str]:
+    """Build ordered active Groq model priority chain."""
+    cfg_primary = ""
+    env_fallbacks = ""
+    try:
+        if settings.configured:
+            cfg_primary = getattr(settings, "GROQ_MODEL_NAME", "") or ""
+            env_fallbacks = getattr(settings, "GROQ_FALLBACK_MODELS", "") or ""
+    except Exception:
+        pass
+
+    raw_primary = (primary_model or os.environ.get("GROQ_MODEL_NAME") or cfg_primary or "").strip()
+    env_fallbacks = env_fallbacks or os.environ.get("GROQ_FALLBACK_MODELS", "")
+
+    candidates: List[str] = []
+    if raw_primary:
+        candidates.append(raw_primary)
+    if env_fallbacks:
+        candidates.extend(x.strip() for x in env_fallbacks.split(",") if x.strip())
+    candidates.extend(GROQ_FALLBACK_MODELS)
+
+    seen: set[str] = set()
+    chain: List[str] = []
+    for m in candidates:
+        if m and m not in seen:
+            seen.add(m)
+            chain.append(m)
+    return chain
+
+
+def select_ready_groq_models(chain: List[str]) -> Tuple[List[str], bool]:
+    """Return non-cooled Groq models using `groq:<model>` cooldown namespace."""
+    ready: List[str] = []
+    cooled: List[Tuple[int, str]] = []
+    for m in chain:
+        rem = _get_model_cooldown_remaining(f"groq:{m}")
+        if rem <= 0:
+            ready.append(m)
+        else:
+            cooled.append((rem, m))
+    if ready:
+        return ready, False
+    cooled.sort(key=lambda item: item[0])
+    return [m for _, m in cooled] or list(chain), True
 
 
 def select_ready_models(chain: List[str]) -> Tuple[List[str], bool]:
@@ -468,17 +572,94 @@ def clear_all_ai_cooldowns() -> None:
     with _STATE_LOCK:
         keys = list(_LOCAL_COOLDOWNS.keys())
         _LOCAL_COOLDOWNS.clear()
-    for m in keys + [d["model_name"] for d in KNOWN_MODEL_DEFAULTS]:
+    for m in keys + [d["model_name"] for d in KNOWN_MODEL_DEFAULTS] + [f"groq:{gm}" for gm in GROQ_FALLBACK_MODELS]:
         try:
             cache.delete(f"{_CACHE_COOLDOWN_PREFIX}{m}")
         except Exception:
             pass
+    try:
+        cache.delete("ai_quota:groq_active_model")
+    except Exception:
+        pass
     try:
         from pyq.services.llm_client import reset_model_cooldowns
 
         reset_model_cooldowns()
     except Exception:
         pass
+
+
+def record_groq_call(
+    model_name: str,
+    *,
+    status: str,
+    feature: str = "paper_generation",
+    usage_metadata: Optional[Dict[str, Any]] = None,
+    error_message: str = "",
+    cooldown_seconds: Optional[float] = None,
+) -> None:
+    """
+    Record one Groq OpenAI-compatible chat completion attempt into rolling RPM/TPM
+    cache and AIModelDailyUsage under `groq:<model_name>`. Never raises.
+    """
+    clean_raw = (model_name or "").strip().removeprefix("groq:")
+    if not clean_raw:
+        return
+    scoped_name = f"groq:{clean_raw}"[:64]
+    norm_status = (status or "ERROR").upper().strip()
+    now_epoch = time.time()
+    _append_rpm_timestamp(scoped_name, now_epoch)
+
+    if norm_status == "OK":
+        _clear_model_cooldown_state(scoped_name)
+        try:
+            cache.set("ai_quota:groq_active_model", clean_raw, timeout=86400)
+        except Exception:
+            pass
+    elif cooldown_seconds and cooldown_seconds > 0:
+        _set_model_cooldown(scoped_name, cooldown_seconds)
+
+    meta = usage_metadata or {}
+    p_tok = int(meta.get("prompt_tokens") or meta.get("promptTokenCount") or 0)
+    o_tok = int(meta.get("completion_tokens") or meta.get("candidatesTokenCount") or 0)
+    t_tok = int(meta.get("total_tokens") or meta.get("totalTokenCount") or (p_tok + o_tok))
+
+    try:
+        from core.models import AIModelDailyUsage
+
+        quota_date, _, _ = get_pt_now_and_reset()
+        try:
+            row = _get_or_create_daily_row(scoped_name, quota_date)
+        except IntegrityError:
+            row = AIModelDailyUsage.objects.get(model_name=scoped_name, quota_date=quota_date)
+
+        update_kwargs: Dict[str, Any] = {
+            "requests_total": F("requests_total") + 1,
+            "prompt_tokens": F("prompt_tokens") + max(0, p_tok),
+            "output_tokens": F("output_tokens") + max(0, o_tok),
+            "total_tokens": F("total_tokens") + max(0, t_tok),
+            "last_status": norm_status[:32],
+            "last_feature": (feature or "")[:64],
+            "last_error": "" if norm_status == "OK" else (error_message or "")[:255],
+            "last_called_at": timezone.now(),
+        }
+        if norm_status == "OK":
+            update_kwargs["requests_succeeded"] = F("requests_succeeded") + 1
+        elif norm_status == "RATE_LIMITED":
+            update_kwargs["requests_rate_limited"] = F("requests_rate_limited") + 1
+        else:
+            update_kwargs["requests_errored"] = F("requests_errored") + 1
+
+        fc = dict(row.feature_counts or {})
+        if feature:
+            fc[feature] = int(fc.get(feature, 0)) + 1
+        update_kwargs["feature_counts"] = fc
+
+        AIModelDailyUsage.objects.filter(pk=row.pk).update(**update_kwargs)
+    except (OperationalError, ProgrammingError):
+        pass
+    except Exception as exc:
+        logger.debug("Groq quota telemetry skipped: %s", exc)
 
 
 def update_model_quota_config(
@@ -570,9 +751,18 @@ def get_ai_quota_snapshot() -> Dict[str, Any]:
     except (OperationalError, ProgrammingError):
         pass
 
-    # Combine configured priority chain + any extra models logged today
+    # Separate Gemini models from optional `groq:` tracked rows so Gemini RPD rings stay exact
+    groq_usage_by_model: Dict[str, AIModelDailyUsage] = {}
+    gemini_usage_keys: List[str] = []
+    for k in list(usage_by_model.keys()):
+        if str(k).startswith("groq:"):
+            groq_usage_by_model[str(k).removeprefix("groq:")] = usage_by_model.pop(k)
+        else:
+            gemini_usage_keys.append(k)
+
+    # Combine configured priority chain + any extra Gemini models logged today
     ordered_models = list(chain)
-    for m_name in usage_by_model:
+    for m_name in gemini_usage_keys:
         if m_name not in ordered_models:
             ordered_models.append(m_name)
 
@@ -712,6 +902,51 @@ def get_ai_quota_snapshot() -> Dict[str, Any]:
         for k, v in feature_totals.items()
     ]
 
+    # Build optional Lane-2 Groq accelerator telemetry block
+    groq_configured = bool(get_groq_api_key())
+    groq_chain = get_groq_model_chain()
+    cached_groq_active = None
+    try:
+        cached_groq_active = cache.get("ai_quota:groq_active_model")
+    except Exception:
+        pass
+    active_groq_model = cached_groq_active if cached_groq_active in groq_chain else (groq_chain[0] if groq_chain else "openai/gpt-oss-20b")
+    if _get_model_cooldown_remaining(f"groq:{active_groq_model}") > 0:
+        for gc_candidate in groq_chain:
+            if _get_model_cooldown_remaining(f"groq:{gc_candidate}") == 0:
+                active_groq_model = gc_candidate
+                break
+
+    groq_meta = GROQ_MODEL_DEFAULTS.get(
+        active_groq_model,
+        {"display_name": active_groq_model, "rpm_limit": 10, "rpd_limit": 100, "tpm_limit": 8000, "tpd_limit": 200000},
+    )
+    groq_row = groq_usage_by_model.get(active_groq_model)
+    groq_calls_today = sum(r.requests_total for r in groq_usage_by_model.values())
+    groq_ok_today = sum(r.requests_succeeded for r in groq_usage_by_model.values())
+    groq_429_today = sum(r.requests_rate_limited for r in groq_usage_by_model.values())
+    groq_tokens_today = sum(r.total_tokens for r in groq_usage_by_model.values())
+    groq_rpm_used, _ = _get_rpm_window_stats(f"groq:{active_groq_model}", now_epoch)
+    groq_cooldown_sec = _get_model_cooldown_remaining(f"groq:{active_groq_model}")
+    groq_rpd_limit = int(groq_meta["rpd_limit"])
+    groq_tpd_limit = int(groq_meta["tpd_limit"])
+    groq_rpd_rem = max(0, groq_rpd_limit - (groq_row.requests_total if groq_row else 0))
+    groq_tpd_rem = max(0, groq_tpd_limit - (groq_row.total_tokens if groq_row else 0))
+    groq_rpd_pct = round((groq_rpd_rem / groq_rpd_limit) * 100.0, 1) if groq_rpd_limit > 0 else 0.0
+    groq_tpd_pct = round((groq_tpd_rem / groq_tpd_limit) * 100.0, 1) if groq_tpd_limit > 0 else 0.0
+    groq_latest_dt = max((r.last_called_at for r in groq_usage_by_model.values() if r.last_called_at), default=None)
+
+    if not groq_configured:
+        groq_status = "UNCONFIGURED"
+    elif groq_cooldown_sec > 0:
+        groq_status = "COOLDOWN"
+    elif groq_tpd_rem == 0 or groq_rpd_rem == 0:
+        groq_status = "EXHAUSTED"
+    elif groq_row and groq_row.last_status == "RATE_LIMITED":
+        groq_status = "RATE_LIMITED"
+    else:
+        groq_status = "ACTIVE"
+
     return {
         "configured": configured,
         "health_status": health_status,
@@ -744,6 +979,27 @@ def get_ai_quota_snapshot() -> Dict[str, Any]:
         },
         "models": models_payload,
         "feature_breakdown": feature_breakdown,
+        "groq": {
+            "configured": groq_configured,
+            "status": groq_status,
+            "active_model": active_groq_model,
+            "active_model_display": groq_meta["display_name"],
+            "fallback_mode": "groq_parallel" if groq_configured else "dual_gemini",
+            "calls_today": groq_calls_today,
+            "requests_succeeded": groq_ok_today,
+            "requests_rate_limited": groq_429_today,
+            "rpm_used": groq_rpm_used,
+            "rpm_limit": int(groq_meta["rpm_limit"]),
+            "rpd_limit": groq_rpd_limit,
+            "rpd_remaining_pct": groq_rpd_pct,
+            "tpm_limit": int(groq_meta["tpm_limit"]),
+            "tpd_limit": groq_tpd_limit,
+            "total_tokens_today": groq_tokens_today,
+            "tpd_remaining_pct": groq_tpd_pct,
+            "cooldown_remaining_sec": groq_cooldown_sec,
+            "last_called_at": groq_latest_dt.isoformat() if groq_latest_dt else None,
+            "last_error": groq_row.last_error if groq_row else "",
+        },
         "tracking_note": (
             "Tracks live Gemini requests routed through this backend (paper generation, diagram vision, PYQ, ingestion). "
             "Daily RPD resets at midnight Pacific Time. Calls made externally (Google AI Studio / GitHub Worker) can be added via Calibrate."

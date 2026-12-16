@@ -772,15 +772,21 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
         timeout_sec: int = 90,
         fast_failover_on_503: bool = True,
         should_cancel: Optional[Callable[[], bool]] = None,
+        preferred_model_chain: Optional[List[str]] = None,
     ) -> Optional[str]:
         """
         Executes request against the primary LLM provider (Gemini API).
         Implements multi-model fallback, fast 503 failover, and cancellation checks.
+        Accepts optional `preferred_model_chain` so parallel Lane-2 Dual-Gemini workers
+        can target distinct healthy models ahead of Lane-1's primary model.
         """
         from core.ai_quota import get_active_model_chain, select_ready_models
         from papers.services.job_utils import JobCancelledError, sleep_with_cancel
 
-        full_chain = get_active_model_chain(self.model_name)
+        if not (self.api_key or "").strip():
+            return None
+
+        full_chain = list(preferred_model_chain) if preferred_model_chain else get_active_model_chain(self.model_name)
         deduped_models, all_cooled = select_ready_models(full_chain)
         if all_cooled:
             sleep_with_cancel(1.5, should_cancel)
@@ -874,6 +880,149 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                         sleep_with_cancel(1.5 * (attempt + 1), should_cancel)
 
         return None
+
+    def _call_groq_provider(
+        self,
+        user_prompt: str,
+        *,
+        system_prompt: Optional[str] = None,
+        timeout_sec: int = 35,
+        should_cancel: Optional[Callable[[], bool]] = None,
+    ) -> Optional[str]:
+        """
+        Execute a fast text-only request against Groq's OpenAI-compatible Chat Completions API.
+        Returns None cleanly when GROQ_API_KEY is unset or all Groq models are rate-limited,
+        allowing instant zero-sleep failover to Dual-Model Gemini.
+        """
+        from core.ai_quota import (
+            get_groq_api_key,
+            get_groq_model_chain,
+            record_groq_call,
+            select_ready_groq_models,
+        )
+        from papers.services.job_utils import JobCancelledError
+
+        groq_key = get_groq_api_key()
+        if not groq_key:
+            return None
+
+        chain = get_groq_model_chain()
+        ready_models, all_cooled = select_ready_groq_models(chain)
+        if all_cooled:
+            return None
+
+        url = "https://api.groq.com/openai/v1/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {groq_key}",
+            "Content-Type": "application/json",
+        }
+        sys_text = system_prompt or (
+            "You are a precise academic assessment writer. Follow all schema rules strictly and return ONLY valid JSON."
+        )
+
+        for model in ready_models:
+            if should_cancel and should_cancel():
+                raise JobCancelledError("Cancelled by user.")
+
+            payload = {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": sys_text},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "temperature": 0.25,
+                "max_tokens": 4096,
+            }
+            try:
+                resp = requests.post(url, headers=headers, json=payload, timeout=timeout_sec)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    record_groq_call(
+                        model,
+                        status="OK",
+                        feature="paper_generation",
+                        usage_metadata=data.get("usage"),
+                    )
+                    choices = data.get("choices") or []
+                    if choices:
+                        msg = (choices[0].get("message") or {}).get("content", "")
+                        if msg:
+                            return msg
+                elif resp.status_code in (429, 503):
+                    retry_after = 60.0
+                    try:
+                        hdr_val = resp.headers.get("retry-after")
+                        if hdr_val:
+                            retry_after = max(20.0, min(180.0, float(hdr_val)))
+                    except (TypeError, ValueError):
+                        pass
+                    record_groq_call(
+                        model,
+                        status="RATE_LIMITED",
+                        feature="paper_generation",
+                        error_message=f"HTTP {resp.status_code}: {resp.text[:120]}",
+                        cooldown_seconds=retry_after,
+                    )
+                    logger.warning(f"Groq limit (HTTP {resp.status_code}) on {model}; switching / falling back.")
+                    continue
+                else:
+                    cooldown = 600.0 if resp.status_code in (401, 403, 404) else 60.0
+                    record_groq_call(
+                        model,
+                        status="NOT_FOUND" if resp.status_code == 404 else "ERROR",
+                        feature="paper_generation",
+                        error_message=f"HTTP {resp.status_code}: {resp.text[:120]}",
+                        cooldown_seconds=cooldown,
+                    )
+                    logger.warning(f"Groq model {model} returned HTTP {resp.status_code}: {resp.text[:120]}")
+                    continue
+            except requests.exceptions.RequestException as exc:
+                record_groq_call(
+                    model,
+                    status="ERROR",
+                    feature="paper_generation",
+                    error_message=str(exc)[:200],
+                    cooldown_seconds=60.0,
+                )
+                logger.warning(f"Groq request error on {model}: {exc}")
+                continue
+
+        return None
+
+    def call_paraphrase_provider(
+        self,
+        user_prompt: str,
+        *,
+        system_prompt: Optional[str] = None,
+        timeout_sec: int = 55,
+        should_cancel: Optional[Callable[[], bool]] = None,
+    ) -> Optional[str]:
+        """
+        Dual-mode Lane-2 text rewrite dispatcher:
+        1. Uses Groq API (`GROQ_API_KEY`) first if configured & non-cooled for ~5x speed
+           with zero Gemini quota impact.
+        2. Automatically falls back to Dual-Model Gemini (preferring a distinct healthy
+           secondary Gemini model ahead of Lane 1's primary model).
+        """
+        from core.ai_quota import get_secondary_model_chain
+
+        raw = self._call_groq_provider(
+            user_prompt,
+            system_prompt=system_prompt,
+            timeout_sec=min(timeout_sec, 40),
+            should_cancel=should_cancel,
+        )
+        if raw:
+            return raw
+
+        secondary_chain = get_secondary_model_chain(self.model_name)
+        return self._call_llm_provider(
+            user_prompt,
+            timeout_sec=timeout_sec,
+            fast_failover_on_503=True,
+            should_cancel=should_cancel,
+            preferred_model_chain=secondary_chain,
+        )
 
     @classmethod
     def _sanitize_json_latex_backslashes(cls, raw_str: str) -> str:

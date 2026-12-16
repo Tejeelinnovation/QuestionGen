@@ -2490,13 +2490,30 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
             ),
         ]
 
+        def _fake_combined_cal_para(q_list, **kw):
+            v_cnt = kw.get("variants_per_question", 2)
+            v_map = {
+                i: [
+                    {
+                        "question_text": f"Alt sibling Q{i + 1}?",
+                        "options": dict(q["options"]) if q.get("options") else None,
+                        "correct_answer": q.get("correct_answer", ""),
+                        "variant_mode": "PARAPHRASED",
+                        "inversion_applied": False,
+                    }
+                    for _ in range(v_cnt)
+                ]
+                for i, q in enumerate(q_list)
+            }
+            return [dict(q) for q in q_list], v_map
+
         with patch(
             "generation.services.llm_generation.LLMQuestionGenerationService.generate_questions",
             return_value=fake_drafts,
         ) as mock_full_pdf_gen, patch(
-            "generation.services.tier_variant_engine.ParaphraseAndInversionService.calibrate_master_for_tier",
-            side_effect=lambda q_list, **kw: [dict(q) for q in q_list],
-        ) as mock_calibrate, patch(
+            "generation.services.tier_variant_engine.ParaphraseAndInversionService.calibrate_and_paraphrase_for_tier",
+            side_effect=_fake_combined_cal_para,
+        ) as mock_combined_sibling, patch(
             "generation.services.tier_variant_engine.ParaphraseAndInversionService.generate_question_variants_map",
             return_value={
                 0: [{"question_text": "Alt Q1?", "options": {"A": "Alpha", "B": "Beta", "C": "Gamma", "D": "Delta"}, "correct_answer": "A", "variant_mode": "PARAPHRASED", "inversion_applied": False}],
@@ -2507,8 +2524,8 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
 
         # Full PDF LLM generation ran ONLY 3 times (Foundation Anchor 2, Core Anchor 5, Challenge Anchor 10)
         self.assertEqual(mock_full_pdf_gen.call_count, 3)
-        # Sibling calibration ran cleanly for Tiers 1, 3 (from 2) and Tier 6 (from 5) = 3 times
-        self.assertEqual(mock_calibrate.call_count, 3)
+        # Single-pass combined sibling calibration + paraphrasing ran cleanly for Tiers 1, 3, and 6 = 3 times
+        self.assertEqual(mock_combined_sibling.call_count, 3)
 
         poll = client.get(f"/api/papers/{paper.id}/generation-jobs/{job_id}/")
         self.assertEqual(poll.status_code, status.HTTP_200_OK)

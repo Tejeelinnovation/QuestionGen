@@ -17,6 +17,7 @@ import {
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
+  Zap,
 } from 'lucide-react';
 
 interface AIQuotaMeterMobileProps {
@@ -221,6 +222,25 @@ export const AIQuotaMeterMobile: React.FC<AIQuotaMeterMobileProps> = ({
           </div>
         ))}
       </div>
+
+      {snapshot.groq && (
+        <div className="rounded-card border border-border bg-surface p-3 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Zap className={`w-3.5 h-3.5 shrink-0 ${snapshot.groq.configured ? 'text-forest' : 'text-ink/50'}`} />
+              <span className="font-heading font-bold text-xs text-ink truncate">Lane-2 Paraphraser</span>
+            </div>
+            <span className={`pill text-[10px] ${snapshot.groq.configured ? 'pill-forest' : 'pill-muted'}`}>
+              {snapshot.groq.configured ? 'Groq Active' : 'Dual Gemini'}
+            </span>
+          </div>
+          <div className="font-mono text-[10px] text-ink/60">
+            {snapshot.groq.configured
+              ? `${snapshot.groq.active_model_display} • ${formatPercentLeft(snapshot.groq.tpd_remaining_pct)} TPD left`
+              : 'Using secondary Gemini model automatically'}
+          </div>
+        </div>
+      )}
 
       <div className="rounded-card border border-border bg-surface-muted/70 p-3 text-[11px] text-ink/70 flex items-start gap-2">
         <Info className="w-3.5 h-3.5 text-forest shrink-0 mt-0.5" />
