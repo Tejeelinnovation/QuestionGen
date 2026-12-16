@@ -933,6 +933,10 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                 "temperature": 0.25,
                 "max_tokens": 4096,
             }
+            if "gpt-oss" in model.lower():
+                # Keep GPT-OSS internal chain-of-thought compact so JSON generation
+                # finishes in ~1-2s and preserves Groq's 8K TPM / 200K TPD quota.
+                payload["reasoning_effort"] = "low"
             try:
                 resp = requests.post(url, headers=headers, json=payload, timeout=timeout_sec)
                 if resp.status_code == 200:

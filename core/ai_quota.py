@@ -37,8 +37,8 @@ ACTIVE_FALLBACK_MODELS: Tuple[str, ...] = (
 )
 
 GROQ_FALLBACK_MODELS: Tuple[str, ...] = (
-    "openai/gpt-oss-20b",
     "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
     "qwen/qwen3.8-27b",
 )
 
@@ -242,14 +242,13 @@ def get_secondary_model_chain(primary_model: Optional[str] = None) -> List[str]:
 
 
 def get_groq_api_key() -> str:
-    """Read optional GROQ_API_KEY from Django settings or environment."""
-    api_key = ""
+    """Read optional GROQ_API_KEY from Django settings (respecting overrides) or environment."""
     try:
-        if settings.configured:
-            api_key = getattr(settings, "GROQ_API_KEY", "") or ""
+        if settings.configured and hasattr(settings, "GROQ_API_KEY"):
+            return str(getattr(settings, "GROQ_API_KEY") or "").strip()
     except Exception:
         pass
-    return (api_key or os.environ.get("GROQ_API_KEY", "")).strip()
+    return os.environ.get("GROQ_API_KEY", "").strip()
 
 
 def get_groq_model_chain(primary_model: Optional[str] = None) -> List[str]:
@@ -910,7 +909,7 @@ def get_ai_quota_snapshot() -> Dict[str, Any]:
         cached_groq_active = cache.get("ai_quota:groq_active_model")
     except Exception:
         pass
-    active_groq_model = cached_groq_active if cached_groq_active in groq_chain else (groq_chain[0] if groq_chain else "openai/gpt-oss-20b")
+    active_groq_model = cached_groq_active if cached_groq_active in groq_chain else (groq_chain[0] if groq_chain else "openai/gpt-oss-120b")
     if _get_model_cooldown_remaining(f"groq:{active_groq_model}") > 0:
         for gc_candidate in groq_chain:
             if _get_model_cooldown_remaining(f"groq:{gc_candidate}") == 0:

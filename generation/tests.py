@@ -648,8 +648,10 @@ class TierCalibrationAndVariantTests(TestCase):
             },
         ]
 
+        from django.test import override_settings
+
         llm = LLMQuestionGenerationService(api_key="fake-key")
-        with patch.object(llm, "_call_llm_provider", return_value=json.dumps(mocked_ai)):
+        with override_settings(GROQ_API_KEY=""), patch.object(llm, "_call_llm_provider", return_value=json.dumps(mocked_ai)):
             v_map = ParaphraseAndInversionService.generate_question_variants_map(
                 master, variants_per_question=2, llm_service=llm, paced_delay_sec=0.0
             )
@@ -795,7 +797,9 @@ class TierCalibrationAndVariantTests(TestCase):
                 for item in input_items
             ])
 
-        with patch.object(llm, "_call_llm_provider", side_effect=_fake_llm):
+        from django.test import override_settings
+
+        with override_settings(GROQ_API_KEY=""), patch.object(llm, "_call_llm_provider", side_effect=_fake_llm):
             v_map = ParaphraseAndInversionService.generate_question_variants_map(
                 master, variants_per_question=1, llm_service=llm, paced_delay_sec=0.0
             )
@@ -816,7 +820,7 @@ class TierCalibrationAndVariantTests(TestCase):
                 for item in input_items
             ])
 
-        with patch.object(llm, "_call_llm_provider", side_effect=_fake_cal):
+        with override_settings(GROQ_API_KEY=""), patch.object(llm, "_call_llm_provider", side_effect=_fake_cal):
             cal = ParaphraseAndInversionService.calibrate_master_for_tier(
                 master[:2], source_tier=2, target_tier=7, llm_service=llm, paced_delay_sec=0.0
             )
@@ -857,8 +861,8 @@ class TierCalibrationAndVariantTests(TestCase):
             groq_out = llm._call_groq_provider("test prompt")
         self.assertEqual(groq_out, '[{"index": 0}]')
         self.assertEqual(mock_post.call_count, 2)
-        ready_after, _ = select_ready_groq_models(["openai/gpt-oss-20b", "openai/gpt-oss-120b"])
-        self.assertEqual(ready_after, ["openai/gpt-oss-120b"])
+        ready_after, _ = select_ready_groq_models(["openai/gpt-oss-120b", "openai/gpt-oss-20b"])
+        self.assertEqual(ready_after, ["openai/gpt-oss-20b"])
         clear_all_ai_cooldowns()
 
         # 1. When Groq succeeds, Gemini is NOT called
