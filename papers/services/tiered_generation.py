@@ -193,10 +193,11 @@ def build_baseline_master_for_tier(
     user: Any,
     extracted_text: str = "",
     should_cancel: Optional[Callable[[], bool]] = None,
+    progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Lane 1 (Producer): Build baseline Master questions for one anchor or direct tier
-    from saved PDF text (Gemini Vision/Text) or Curriculum Syllabus QBM.
+    from saved PDF text (Gemini Vision/Text + batch progress streaming) or Syllabus QBM.
     """
     if should_cancel and should_cancel():
         raise JobCancelledError("Cancelled by user.")
@@ -237,6 +238,7 @@ def build_baseline_master_for_tier(
         drafts = llm.generate_questions(
             chapter=paper.chapter,
             constraints=llm_constraints,
+            progress_callback=progress_callback,
             paced=True,
             paced_delay_sec=2.0,
             should_cancel=should_cancel,
@@ -272,11 +274,12 @@ def finalize_tier_versions_from_baseline(
     should_cancel: Optional[Callable[[], bool]] = None,
     sub_progress_callback: Optional[Callable[[str, int, int], None]] = None,
     db_lock: Optional[threading.Lock] = None,
+    provider_mode: str = "auto",
 ) -> Dict[str, Any]:
     """
     Lane 2 (Consumer): Generate paraphrased/inverted sets (or combined single-pass
     sibling calibration + paraphrasing when `anchor_questions` is supplied) via
-    Groq API -> Dual-Model Gemini fallback, assemble sets, and persist PaperVersions.
+    Groq API or Secondary Gemini (`provider_mode`), assemble sets, and persist PaperVersions.
     """
     if should_cancel and should_cancel():
         raise JobCancelledError("Cancelled by user.")
@@ -287,7 +290,9 @@ def finalize_tier_versions_from_baseline(
 
     if anchor_questions is not None:
         if variant_count > 1:
-            variants_per_q = ParaphraseAndInversionService.recommended_variants_per_question(variant_count)
+            variants_per_q = ParaphraseAndInversionService.recommended_variants_per_question(
+                variant_count, is_sibling=True
+            )
             cal_raw, variants_map = ParaphraseAndInversionService.calibrate_and_paraphrase_for_tier(
                 anchor_questions,
                 source_tier=anchor_tier or tier,
@@ -300,6 +305,7 @@ def finalize_tier_versions_from_baseline(
                     if sub_progress_callback
                     else None
                 ),
+                provider_mode=provider_mode,
             )
             sanitized_master = _sanitize_master_questions(cal_raw, paper=paper, tier_constraints=tier_constraints)
             bundles = VariantPaperBuilder.build_paper_variants(
@@ -320,6 +326,7 @@ def finalize_tier_versions_from_baseline(
                     if sub_progress_callback
                     else None
                 ),
+                provider_mode=provider_mode,
             )
             sanitized_master = _sanitize_master_questions(cal_raw, paper=paper, tier_constraints=tier_constraints)
             bundles = [{"variant_index": 1, "proficiency_tier": tier, "questions": sanitized_master}]
@@ -332,7 +339,9 @@ def finalize_tier_versions_from_baseline(
             tier_constraints=tier_constraints,
         )
         if variant_count > 1:
-            variants_per_q = ParaphraseAndInversionService.recommended_variants_per_question(variant_count)
+            variants_per_q = ParaphraseAndInversionService.recommended_variants_per_question(
+                variant_count, is_sibling=False
+            )
             variants_map = ParaphraseAndInversionService.generate_question_variants_map(
                 sanitized_master,
                 variants_per_question=variants_per_q,
@@ -343,6 +352,7 @@ def finalize_tier_versions_from_baseline(
                     if sub_progress_callback
                     else None
                 ),
+                provider_mode=provider_mode,
             )
             if should_cancel and should_cancel():
                 raise JobCancelledError("Cancelled by user.")
@@ -643,15 +653,16 @@ class AsyncTieredGenerationRunner:
                 or sum(int(t.get("count", 0)) for t in (base_constraints.get("mark_distribution") or []))
                 or 8
             )
+            m_batch_est = max(1, (est_qty + 9) // 10) if is_pdf_mode else 1
             paraphrase_batch_div = 10 if has_groq else 15
-            combined_batch_div = 8 if has_groq else 10
+            combined_batch_div = 8 if has_groq else 12
             p_batch_est = max(1, (est_qty + paraphrase_batch_div - 1) // paraphrase_batch_div)
             c_batch_est = max(1, (est_qty + combined_batch_div - 1) // combined_batch_div)
 
             total_units = 0
             for grp in baseline_groups:
                 a_cnt = int(grp["anchor"].get("variant_count", 1))
-                total_units += 1 + (p_batch_est if a_cnt > 1 else 0)
+                total_units += m_batch_est + (p_batch_est if a_cnt > 1 else 0)
                 for sib in grp["siblings"]:
                     s_cnt = int(sib.get("variant_count", 1))
                     total_units += c_batch_est if s_cnt > 1 else p_batch_est
@@ -662,8 +673,8 @@ class AsyncTieredGenerationRunner:
             job.total_pages = total_pages or job.total_pages
             job.total_chunks = total_units
             job.completed_chunks = 0
-            lane2_label = "Groq Accelerator" if has_groq else "Dual-Model Gemini"
-            job.current_stage = f"Starting parallel 2-lane generation (Masters + {lane2_label})..."[:160]
+            lane2_label = "Groq + Gemini Dual Workers" if has_groq else "Dual-Model Gemini"
+            job.current_stage = f"Starting parallel generation (Masters + {lane2_label})..."[:160]
             job.save(
                 update_fields=["status", "started_at", "total_pages", "total_chunks", "completed_chunks", "current_stage", "updated_at"]
             )
@@ -728,7 +739,7 @@ class AsyncTieredGenerationRunner:
                         status=GenerationJobStatus.CANCELLED
                     ).update(**update_data)
 
-            def _process_consumer_item(task: Dict[str, Any]) -> None:
+            def _process_consumer_item(task: Dict[str, Any], *, provider_mode: str = "auto") -> None:
                 nonlocal completed_units, total_units, total_sets_created, first_master_questions
                 if should_cancel():
                     raise JobCancelledError("Cancelled by user.")
@@ -738,7 +749,12 @@ class AsyncTieredGenerationRunner:
                 v_cnt = int(tc.get("variant_count", 1))
                 t_label = get_proficiency_label(t_num)
                 is_sibling = task["kind"] == "sibling"
-                expected_sub = (c_batch_est if v_cnt > 1 else p_batch_est) if is_sibling else (p_batch_est if v_cnt > 1 else 0)
+                if provider_mode == "gemini_secondary":
+                    expected_sub = (
+                        max(1, (est_qty + 11) // 12) if (is_sibling and v_cnt > 1) else max(1, (est_qty + 14) // 15)
+                    )
+                else:
+                    expected_sub = (c_batch_est if v_cnt > 1 else p_batch_est) if is_sibling else (p_batch_est if v_cnt > 1 else 0)
                 sub_done_reported = 0
 
                 def _on_sub(phase: str, step_i: int, step_total: int) -> None:
@@ -753,8 +769,9 @@ class AsyncTieredGenerationRunner:
                         sub_done_reported = max(sub_done_reported, step_i)
                         completed_units = min(total_units, completed_units + delta)
                     action_word = "Calibrating + writing" if phase == "combined_sibling" else ("Calibrating" if phase == "calibrate" else "Paraphrasing")
+                    worker_badge = "Gem" if provider_mode == "gemini_secondary" else ("Groq" if has_groq else "AI")
                     _publish_progress(
-                        lane2=f"{action_word} {t_label} (#{t_num}) [{step_i}/{step_total}]",
+                        lane2=f"[{worker_badge}] {action_word} {t_label} (#{t_num}) [{step_i}/{step_total}]",
                     )
 
                 _publish_progress(
@@ -778,6 +795,7 @@ class AsyncTieredGenerationRunner:
                     should_cancel=should_cancel,
                     sub_progress_callback=_on_sub,
                     db_lock=db_lock,
+                    provider_mode=provider_mode,
                 )
 
                 with state_lock:
@@ -801,7 +819,7 @@ class AsyncTieredGenerationRunner:
                     tier_tag=f"{tiers_done}/{total_tiers_requested} Tiers Ready",
                 )
 
-            def _consumer_worker() -> None:
+            def _consumer_worker(provider_mode: str) -> None:
                 close_old_connections()
                 try:
                     while not should_cancel():
@@ -813,7 +831,7 @@ class AsyncTieredGenerationRunner:
                             work_queue.task_done()
                             break
                         try:
-                            _process_consumer_item(task)
+                            _process_consumer_item(task, provider_mode=provider_mode)
                         finally:
                             work_queue.task_done()
                 except JobCancelledError:
@@ -831,14 +849,20 @@ class AsyncTieredGenerationRunner:
                 and (force_parallel or (connection.vendor != "sqlite" and not connection.in_atomic_block))
             )
 
-            consumer_thread: Optional[threading.Thread] = None
+            consumer_threads: List[threading.Thread] = []
             if run_concurrent_consumer:
-                consumer_thread = threading.Thread(
-                    target=_consumer_worker,
-                    daemon=True,
-                    name=f"ParaphraseLane2-{str(job_id)[:8]}",
-                )
-                consumer_thread.start()
+                # Worker 2A pulls for Groq (auto->Gemini fallback); when GROQ_API_KEY is active,
+                # Worker 2B runs simultaneously on Secondary Gemini (250K TPM) so both APIs execute concurrently!
+                worker_modes = ["auto", "gemini_secondary"] if has_groq else ["auto"]
+                for w_idx, w_mode in enumerate(worker_modes, start=1):
+                    t_worker = threading.Thread(
+                        target=_consumer_worker,
+                        args=(w_mode,),
+                        daemon=True,
+                        name=f"ParaphraseLane2-{w_idx}-{str(job_id)[:8]}",
+                    )
+                    t_worker.start()
+                    consumer_threads.append(t_worker)
 
             try:
                 for g_idx, grp in enumerate(baseline_groups, start=1):
@@ -847,6 +871,27 @@ class AsyncTieredGenerationRunner:
                     anchor_tc = grp["anchor"]
                     a_num = int(anchor_tc["tier"])
                     a_label = get_proficiency_label(a_num)
+                    expected_m = m_batch_est
+                    m_done_reported = 0
+
+                    def _on_master_batch(payload: Dict[str, Any]) -> None:
+                        nonlocal completed_units, total_units, m_done_reported, expected_m
+                        if should_cancel():
+                            return
+                        b_done = int(payload.get("completed_chunks", 0) or 0)
+                        b_tot = int(payload.get("total_chunks", expected_m) or expected_m)
+                        with state_lock:
+                            if b_tot > 0 and b_tot != expected_m and expected_m > 0:
+                                total_units = max(completed_units + 1, total_units + (b_tot - expected_m))
+                                expected_m = b_tot
+                            delta = max(0, b_done - m_done_reported)
+                            m_done_reported = max(m_done_reported, b_done)
+                            completed_units = min(total_units, completed_units + delta)
+                        stage_txt = payload.get("stage") or f"Batch {b_done}/{b_tot}"
+                        _publish_progress(
+                            lane1=f"Lane 1: Master {a_label} (#{a_num}) [{b_done}/{b_tot}]",
+                            tier_tag=f"{a_label} (#{a_num}) • {stage_txt[:36]}",
+                        )
 
                     _publish_progress(
                         lane1=f"Lane 1: Building Master {a_label} (#{a_num}) [{g_idx}/{len(baseline_groups)}]",
@@ -860,9 +905,11 @@ class AsyncTieredGenerationRunner:
                         user=job.created_by or paper.created_by,
                         extracted_text=extracted_text,
                         should_cancel=should_cancel,
+                        progress_callback=_on_master_batch,
                     )
                     with state_lock:
-                        completed_units = min(total_units, completed_units + 1)
+                        if expected_m > m_done_reported:
+                            completed_units = min(total_units, completed_units + (expected_m - m_done_reported))
 
                     work_queue.put(
                         {
@@ -897,14 +944,15 @@ class AsyncTieredGenerationRunner:
                             item = work_queue.get_nowait()
                             try:
                                 if item is not None:
-                                    _process_consumer_item(item)
+                                    _process_consumer_item(item, provider_mode="auto")
                             finally:
                                 work_queue.task_done()
             finally:
                 if run_concurrent_consumer:
-                    work_queue.put(None)
-                    if consumer_thread is not None:
-                        consumer_thread.join()
+                    for _ in consumer_threads:
+                        work_queue.put(None)
+                    for t_worker in consumer_threads:
+                        t_worker.join()
 
             if consumer_errors:
                 raise consumer_errors[0]

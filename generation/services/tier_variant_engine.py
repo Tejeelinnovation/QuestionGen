@@ -363,12 +363,12 @@ class ParaphraseAndInversionService:
         paced_delay_sec: float = 1.5,
         progress_callback: Optional[Callable[[int, int], None]] = None,
         should_cancel: Optional[Callable[[], bool]] = None,
+        provider_mode: str = "auto",
     ) -> Dict[int, List[Dict[str, Any]]]:
         """
         Generate `variants_per_question` distinct verified rewrites (+ selective
         answer-to-question inversions) for each question index `0..len-1`.
-        Uses larger batched text-only Gemini calls (15 questions/call, with clean
-        half-split retry if needed), checking cancellation cleanly.
+        Uses larger batched text-only calls (15 Qs on Gemini 250K TPM / 10 Qs on Groq 8K TPM).
         """
         from core.ai_quota import get_groq_api_key
         from papers.services.job_utils import JobCancelledError, sleep_with_cancel
@@ -383,7 +383,8 @@ class ParaphraseAndInversionService:
 
         llm = llm_service or LLMQuestionGenerationService()
         has_groq = bool(get_groq_api_key())
-        has_key = bool((llm.api_key or "").strip() or has_groq)
+        use_groq_sizing = bool(has_groq and provider_mode != "gemini_secondary")
+        has_key = bool((llm.api_key or "").strip() or use_groq_sizing)
 
         if not has_key:
             for idx, q in enumerate(master_questions):
@@ -435,8 +436,9 @@ class ParaphraseAndInversionService:
             try:
                 raw = llm.call_paraphrase_provider(
                     prompt,
-                    timeout_sec=55,
+                    timeout_sec=45,
                     should_cancel=should_cancel,
+                    provider_mode=provider_mode,
                 )
             except JobCancelledError:
                 raise
@@ -462,8 +464,8 @@ class ParaphraseAndInversionService:
             return parsed_map
 
         # Keep batches compact for Groq free-tier 8k TPM (~10 Qs) vs Gemini 250k TPM (15 Qs)
-        batch_size = 10 if has_groq else 15
-        effective_delay = min(paced_delay_sec, 0.4) if has_groq else paced_delay_sec
+        batch_size = 10 if use_groq_sizing else 15
+        effective_delay = min(paced_delay_sec, 0.4) if use_groq_sizing else paced_delay_sec
         last_call_at = 0.0
         total_batches = max(1, (len(master_questions) + batch_size - 1) // batch_size)
 
@@ -516,10 +518,11 @@ class ParaphraseAndInversionService:
         paced_delay_sec: float = 1.2,
         progress_callback: Optional[Callable[[int, int], None]] = None,
         should_cancel: Optional[Callable[[], bool]] = None,
+        provider_mode: str = "auto",
     ) -> List[Dict[str, Any]]:
         """
         Recalibrate an anchor tier's master questions cleanly to `target_tier`
-        (1..10) using compact text-only Gemini calls instead of re-reading full
+        (1..10) using compact text-only calls instead of re-reading full
         multi-page PDF context. Preserves exact marks, question_type, language,
         diagrams, and math/code blocks while varying depth/numbers for zero clones.
         """
@@ -538,7 +541,8 @@ class ParaphraseAndInversionService:
 
         llm = llm_service or LLMQuestionGenerationService()
         has_groq = bool(get_groq_api_key())
-        has_key = bool((llm.api_key or "").strip() or has_groq)
+        use_groq_sizing = bool(has_groq and provider_mode != "gemini_secondary")
+        has_key = bool((llm.api_key or "").strip() or use_groq_sizing)
 
         def _offline_adjust(q: Dict[str, Any]) -> Dict[str, Any]:
             clone = copy.deepcopy(q)
@@ -608,8 +612,9 @@ class ParaphraseAndInversionService:
             try:
                 raw = llm.call_paraphrase_provider(
                     prompt,
-                    timeout_sec=50,
+                    timeout_sec=45,
                     should_cancel=should_cancel,
+                    provider_mode=provider_mode,
                 )
             except JobCancelledError:
                 raise
@@ -655,16 +660,19 @@ class ParaphraseAndInversionService:
         return calibrated_out
 
     @staticmethod
-    def recommended_variants_per_question(variant_count: int) -> int:
+    def recommended_variants_per_question(variant_count: int, *, is_sibling: bool = False) -> int:
         """
         Choose compact, high-uniqueness AI rewrite count based on requested set count:
         - 1 set: 0 rewrites (master only)
-        - 2..8 sets: 2 AI rewrites (+ original = 3 choices/Q + MCQ shuffling -> 3^N combinations)
+        - Sibling 2..6 sets: 1 smart AI rewrite (+ sibling's already-recalibrated Master = 2 texts/Q -> 2^N combinations, ~40% fewer tokens)
+        - Anchor 2..8 sets (or Sibling 7..8): 2 AI rewrites (+ original = 3 choices/Q -> 3^N combinations)
         - 9..20 sets: 3 AI rewrites
         - >20 sets: 4 AI rewrites
         """
         if variant_count <= 1:
             return 0
+        if is_sibling and variant_count <= 6:
+            return 1
         if variant_count <= 8:
             return 2
         if variant_count <= 20:
@@ -683,12 +691,13 @@ class ParaphraseAndInversionService:
         paced_delay_sec: float = 0.8,
         progress_callback: Optional[Callable[[int, int], None]] = None,
         should_cancel: Optional[Callable[[], bool]] = None,
+        provider_mode: str = "auto",
     ) -> Tuple[List[Dict[str, Any]], Dict[int, List[Dict[str, Any]]]]:
         """
         Combined single-pass sibling generator: in ONE compact LLM batch loop it
         calibrates each anchor question to `target_tier` (1..10) AND produces
         `variants_per_question` paraphrased/inverted rewrites per question.
-        Cuts sibling AI round-trips by 50% and routes through Groq -> Dual-Gemini.
+        Cuts sibling AI round-trips by 50% and routes through Groq / Dual-Gemini.
         """
         from core.ai_quota import get_groq_api_key
         from papers.services.job_utils import JobCancelledError, sleep_with_cancel
@@ -706,7 +715,8 @@ class ParaphraseAndInversionService:
 
         llm = llm_service or LLMQuestionGenerationService()
         has_groq = bool(get_groq_api_key())
-        has_key = bool((llm.api_key or "").strip() or has_groq)
+        use_groq_sizing = bool(has_groq and provider_mode != "gemini_secondary")
+        has_key = bool((llm.api_key or "").strip() or use_groq_sizing)
 
         def _offline_item(q: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
             clone = copy.deepcopy(q)
@@ -769,8 +779,9 @@ class ParaphraseAndInversionService:
             try:
                 raw = llm.call_paraphrase_provider(
                     prompt,
-                    timeout_sec=55,
+                    timeout_sec=45,
                     should_cancel=should_cancel,
+                    provider_mode=provider_mode,
                 )
             except JobCancelledError:
                 raise
@@ -802,9 +813,9 @@ class ParaphraseAndInversionService:
                     out_chunk[q_idx] = (clean_master, valid_vars)
             return out_chunk
 
-        # Keep batch <= 8 when Groq is active so JSON stays safely inside 8k TPM & 4096 output tokens
-        batch_size = 8 if has_groq else 10
-        effective_delay = min(paced_delay_sec, 0.4) if has_groq else paced_delay_sec
+        # Keep batch <= 8 when Groq is active (8k TPM) vs 12 on Gemini (250k TPM)
+        batch_size = 8 if use_groq_sizing else 12
+        effective_delay = min(paced_delay_sec, 0.4) if use_groq_sizing else paced_delay_sec
         last_call_at = 0.0
         total_batches = max(1, (len(anchor_questions) + batch_size - 1) // batch_size)
 

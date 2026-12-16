@@ -957,4 +957,57 @@ class TierCalibrationAndVariantTests(TestCase):
         self.assertEqual(len(v_map[0]), 2)
         self.assertTrue(v_map[0][1]["inversion_applied"])
 
+        # 4. Sibling 2..6 sets optimize down to 1 AI rewrite (+ sibling master = 2 versions/Q)
+        self.assertEqual(ParaphraseAndInversionService.recommended_variants_per_question(5, is_sibling=True), 1)
+        self.assertEqual(ParaphraseAndInversionService.recommended_variants_per_question(6, is_sibling=True), 1)
+        self.assertEqual(ParaphraseAndInversionService.recommended_variants_per_question(7, is_sibling=True), 2)
+
+        # 5. provider_mode="gemini_secondary" bypasses Groq cleanly for Dual-API Worker 2B
+        with override_settings(GROQ_API_KEY="gsk_fake_key"), patch.object(
+            llm, "_call_groq_provider", return_value="[]"
+        ) as mock_groq_skip, patch.object(
+            llm, "_call_llm_provider", return_value='[{"via": "sec_gemini"}]'
+        ) as mock_sec_gem:
+            out_sec = llm.call_paraphrase_provider("hello", provider_mode="gemini_secondary")
+        self.assertEqual(out_sec, '[{"via": "sec_gemini"}]')
+        mock_groq_skip.assert_not_called()
+        mock_sec_gem.assert_called_once()
+
+        # 6. Timeout on Gemini breaks immediately (never hangs 2x timeout_sec) & generate_questions spills to Groq
+        import requests as _req
+        clear_all_ai_cooldowns()
+        with patch(
+            "generation.services.llm_generation.requests.post", side_effect=_req.exceptions.ReadTimeout("timed out")
+        ) as mock_to:
+            res_to = llm._call_llm_provider("Prompt", preferred_model_chain=["gemini-3.8-flash"], fast_failover_on_503=True)
+        self.assertIsNone(res_to)
+        self.assertEqual(mock_to.call_count, 1)
+
+        with override_settings(GROQ_API_KEY="gsk_fake_key"), patch.object(
+            llm, "_call_llm_provider", return_value=None
+        ), patch.object(
+            llm,
+            "_call_groq_provider",
+            return_value=json.dumps([
+                {
+                    "question_text": "Groq rescue question text?",
+                    "question_type": "SHORT_ANSWER",
+                    "marks": 2,
+                    "difficulty": "MEDIUM",
+                    "learner_level": "INTERMEDIATE",
+                    "options": None,
+                    "correct_answer": "Rescue answer.",
+                }
+            ]),
+        ) as mock_master_groq:
+            rescued = llm.generate_questions(
+                None,
+                {"source_text": "Newton second law F = ma", "quantity": 1, "marks_per_question": 2},
+                paced=False,
+            )
+        mock_master_groq.assert_called_once()
+        self.assertEqual(len(rescued), 1)
+        self.assertIn("Groq rescue", rescued[0].question_text)
+        clear_all_ai_cooldowns()
+
 

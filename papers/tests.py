@@ -2507,9 +2507,22 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
             }
             return [dict(q) for q in q_list], v_map
 
+        from papers.models import PaperGenerationJob
+
+        observed_intermediate_chunks = []
+
+        def _fake_pdf_gen_with_progress(*args, **kwargs):
+            cb = kwargs.get("progress_callback")
+            if cb:
+                cb({"completed_chunks": 1, "total_chunks": 2, "stage": "Generating batch 1/2"})
+                job_snap = PaperGenerationJob.objects.get(pk=job_id)
+                observed_intermediate_chunks.append(job_snap.completed_chunks)
+                cb({"completed_chunks": 2, "total_chunks": 2, "stage": "Generating batch 2/2"})
+            return fake_drafts
+
         with patch(
             "generation.services.llm_generation.LLMQuestionGenerationService.generate_questions",
-            return_value=fake_drafts,
+            side_effect=_fake_pdf_gen_with_progress,
         ) as mock_full_pdf_gen, patch(
             "generation.services.tier_variant_engine.ParaphraseAndInversionService.calibrate_and_paraphrase_for_tier",
             side_effect=_fake_combined_cal_para,
@@ -2522,10 +2535,15 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
         ):
             AsyncTieredGenerationRunner.execute_job(job_id)
 
+        # Anchor master batch progress streamed live (>0 before first anchor finished!)
+        self.assertTrue(any(c > 0 for c in observed_intermediate_chunks))
         # Full PDF LLM generation ran ONLY 3 times (Foundation Anchor 2, Core Anchor 5, Challenge Anchor 10)
         self.assertEqual(mock_full_pdf_gen.call_count, 3)
         # Single-pass combined sibling calibration + paraphrasing ran cleanly for Tiers 1, 3, and 6 = 3 times
         self.assertEqual(mock_combined_sibling.call_count, 3)
+        # Verify sibling calibration used optimized 1 rewrite/question for 2-set sibling tiers
+        for c_call in mock_combined_sibling.call_args_list:
+            self.assertEqual(c_call.kwargs.get("variants_per_question"), 1)
 
         poll = client.get(f"/api/papers/{paper.id}/generation-jobs/{job_id}/")
         self.assertEqual(poll.status_code, status.HTTP_200_OK)

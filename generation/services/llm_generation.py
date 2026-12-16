@@ -244,7 +244,36 @@ class LLMQuestionGenerationService(QuestionGenerationService):
             )
 
             last_api_call_at = time.monotonic()
-            raw_response = self._call_llm_provider(user_prompt, should_cancel=should_cancel)
+            raw_response = self._call_llm_provider(
+                user_prompt,
+                timeout_sec=45,
+                fast_failover_on_503=True,
+                should_cancel=should_cancel,
+            )
+            if not raw_response:
+                from core.ai_quota import get_groq_api_key
+
+                if get_groq_api_key():
+                    # Emergency Groq AI fallback with compact ~4.5k-token source slice so it fits 8K TPM cleanly
+                    compact_src, _ = self.budget_manager.fit_context_text(
+                        raw_text=source_for_batch,
+                        max_tokens=4200,
+                        model_name=self.model_name,
+                        offset_ratio=offset_ratio,
+                    )
+                    compact_prompt = self._build_user_prompt(
+                        chapter_name=getattr(chapter_instance, "title", f"Chapter {chapter_id}"),
+                        constraints=b_constraints,
+                        context_text=compact_src,
+                        quantity=b_qty,
+                        previously_generated=covered_question_summaries,
+                    )
+                    raw_response = self._call_groq_provider(
+                        compact_prompt,
+                        system_prompt=SYSTEM_GENERATION_PROMPT,
+                        timeout_sec=35,
+                        should_cancel=should_cancel,
+                    )
             batch_drafts = []
             if raw_response:
                 batch_drafts = self._parse_llm_response(raw_response, chapter_id, b_constraints)
@@ -769,7 +798,7 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
         self,
         user_prompt: str,
         *,
-        timeout_sec: int = 90,
+        timeout_sec: int = 45,
         fast_failover_on_503: bool = True,
         should_cancel: Optional[Callable[[], bool]] = None,
         preferred_model_chain: Optional[List[str]] = None,
@@ -867,6 +896,16 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                         )
                         logger.warning(f"Model {model} returned status {resp.status_code}: {resp.text[:120]}")
                         break
+                except requests.exceptions.Timeout as e:
+                    record_gemini_call(
+                        model,
+                        status="ERROR",
+                        feature="paper_generation",
+                        error_message=str(e)[:200],
+                        cooldown_seconds=120.0,
+                    )
+                    logger.warning(f"Timeout on model {model} (attempt {attempt + 1}); failing over immediately.")
+                    break
                 except requests.exceptions.RequestException as e:
                     record_gemini_call(
                         model,
@@ -1035,26 +1074,28 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
         user_prompt: str,
         *,
         system_prompt: Optional[str] = None,
-        timeout_sec: int = 55,
+        timeout_sec: int = 45,
         should_cancel: Optional[Callable[[], bool]] = None,
+        provider_mode: str = "auto",
     ) -> Optional[str]:
         """
         Dual-mode Lane-2 text rewrite dispatcher:
-        1. Uses Groq API (`GROQ_API_KEY`) first if configured & non-cooled for ~5x speed
-           with zero Gemini quota impact.
-        2. Automatically falls back to Dual-Model Gemini (preferring a distinct healthy
-           secondary Gemini model ahead of Lane 1's primary model).
+        - `provider_mode="gemini_secondary"`: Goes straight to Secondary Gemini (250K TPM),
+          letting Worker 2B run simultaneously alongside Worker 2A's Groq pool.
+        - `provider_mode="auto"` or `"groq"`: Uses Groq 3-model pool first, then spills
+          seamlessly to Secondary Gemini if Groq is unconfigured, cooled, or daily-exhausted.
         """
         from core.ai_quota import get_secondary_model_chain
 
-        raw = self._call_groq_provider(
-            user_prompt,
-            system_prompt=system_prompt,
-            timeout_sec=min(timeout_sec, 40),
-            should_cancel=should_cancel,
-        )
-        if raw:
-            return raw
+        if provider_mode != "gemini_secondary":
+            raw = self._call_groq_provider(
+                user_prompt,
+                system_prompt=system_prompt,
+                timeout_sec=min(timeout_sec, 40),
+                should_cancel=should_cancel,
+            )
+            if raw:
+                return raw
 
         secondary_chain = get_secondary_model_chain(self.model_name)
         return self._call_llm_provider(
