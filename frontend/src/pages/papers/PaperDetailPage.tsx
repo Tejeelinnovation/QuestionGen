@@ -10,6 +10,7 @@ import { PaperDetailPageMobile } from '../mobile/papers/PaperDetailPageMobile';
 import { SkeletonPaperDetail } from '../../components/ui/skeleton';
 import { EditPaperTitleSubjectModal } from './components/EditPaperTitleSubjectModal';
 import { TieredVersionsBrowser } from './components/TieredVersionsBrowser';
+import { BlueprintTierSummary } from '../../components/papers/BlueprintTierSummary';
 import { Edit3 } from 'lucide-react';
 
 const PaperDetailPageDesktop: React.FC = () => {
@@ -79,13 +80,14 @@ const PaperDetailPageDesktop: React.FC = () => {
         paperId={paperId}
         paperTitle={paper.title}
         chapterTitle={paper.chapter_title}
+        preferTieredDelivery={versions.some((v) => Boolean(v.proficiency_tier))}
       />
 
       {/* Asymmetric 2-Column Layout (Ref 09: Blog Cards Stacked Rhythm) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         
         {/* Left Column: Blueprint Metadata Card & Action (4 cols) */}
-        <div className="lg:col-span-4 space-y-6 min-w-0">
+        <div className="lg:col-span-4 lg:sticky lg:top-6 space-y-6 min-w-0">
           <div className="bg-surface border border-border rounded-card p-6 shadow-card space-y-5 overflow-hidden">
             <div className="space-y-2 min-w-0">
               <div className="flex items-center justify-between gap-2 flex-wrap mb-1">
@@ -141,6 +143,8 @@ const PaperDetailPageDesktop: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            <BlueprintTierSummary versions={versions} />
 
             {canCreatePaper && (
               <div className="pt-2 border-t border-border space-y-2.5">

@@ -7,8 +7,11 @@ import type { Delivery, PaperVersion, User, ClassSection } from '../../../types'
 import { PaperWorkflowNavMobile } from './components/PaperWorkflowNavMobile';
 import { useToast } from '../../../context/ToastContext';
 import { extractApiErrorMessage } from '../../../utils/errorUtils';
-import { Send, Check, Search, CheckCircle2, GraduationCap, Users } from 'lucide-react';
+import { Send, Check, Search, CheckCircle2, GraduationCap, ShieldAlert, Users } from 'lucide-react';
 import { CustomSelect } from '../../../components/ui/custom-select';
+import { ScheduleDateTimePicker } from '../../../components/ui/ScheduleDateTimePicker';
+import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
+import { getProficiencyLabel } from '../../../constants/proficiencyTiers';
 import { SkeletonPaperDetail } from '../../../components/ui/skeleton';
 
 export const DeliveryPageMobile: React.FC = () => {
@@ -53,7 +56,14 @@ export const DeliveryPageMobile: React.FC = () => {
             ? preselectedClassId
             : classList[0].id;
           setSelectedClassId(activeClassId);
-          const enrolled = studentList.filter((s) => s.class_section === activeClassId).map((s) => s.id);
+          const lockedTier = vData?.proficiency_tier;
+          const enrolled = studentList
+            .filter(
+              (s) =>
+                s.class_section === activeClassId &&
+                (!lockedTier || (s.proficiency_tier || 1) === lockedTier)
+            )
+            .map((s) => s.id);
           setSelectedStudentIds(enrolled);
         } else {
           setAssignmentType('individual');
@@ -70,10 +80,17 @@ export const DeliveryPageMobile: React.FC = () => {
     }
   }, [paperId, vId]);
 
+  const lockedTier = version?.proficiency_tier ?? null;
+
+  const isTierEligible = (s: User) =>
+    !lockedTier || (s.proficiency_tier || 1) === lockedTier;
+
   const handleClassSelect = (classId: number | '') => {
     setSelectedClassId(classId);
     if (classId) {
-      const classStudents = students.filter((s) => s.class_section === Number(classId));
+      const classStudents = students.filter(
+        (s) => s.class_section === Number(classId) && isTierEligible(s)
+      );
       setSelectedStudentIds(classStudents.map((s) => s.id));
     } else {
       setSelectedStudentIds([]);
@@ -87,6 +104,7 @@ export const DeliveryPageMobile: React.FC = () => {
   };
 
   const filteredStudents = students.filter((s) => {
+    if (!isTierEligible(s)) return false;
     if (classFilter !== 'ALL') {
       if (classFilter === 'UNASSIGNED') {
         if (s.class_section) return false;
@@ -111,8 +129,12 @@ export const DeliveryPageMobile: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (mode === 'ONLINE' && selectedStudentIds.length === 0 && (!selectedClassId || assignmentType !== 'class')) {
-      toast.warning('Please assign at least one student or a valid class division for online test delivery.');
+    if (mode === 'ONLINE' && selectedStudentIds.length === 0) {
+      toast.warning(
+        lockedTier
+          ? `No students in this selection match tier #${lockedTier} ${getProficiencyLabel(lockedTier)}.`
+          : 'Please assign at least one student for online test delivery.'
+      );
       return;
     }
 
@@ -185,10 +207,13 @@ export const DeliveryPageMobile: React.FC = () => {
       ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
           {version?.proficiency_tier && (
-            <div className="p-3.5 rounded-card bg-surface border border-border shadow-xs flex items-center justify-between gap-2">
-              <span className="text-[11px] font-medium text-ink/80">
-                Want to match a whole class by tier?
-              </span>
+            <div className="p-3.5 rounded-card bg-ember/5 border border-ember/30 shadow-xs flex items-center justify-between gap-2">
+              <div className="flex items-start gap-2 text-[11px] font-medium text-ink/80">
+                <ShieldAlert className="w-3.5 h-3.5 text-ember shrink-0 mt-0.5" />
+                <span>
+                  Tier-locked to <strong>#{version.proficiency_tier} {getProficiencyLabel(version.proficiency_tier)}</strong>. Want whole-class tier matching?
+                </span>
+              </div>
               <Link
                 to={`/papers/${paperId}/deliver-tiered${selectedClassId ? `?class_id=${selectedClassId}` : ''}`}
                 className="px-3 py-1.5 rounded-pill bg-ember text-white font-heading font-semibold text-[11px] shrink-0"
@@ -236,20 +261,21 @@ export const DeliveryPageMobile: React.FC = () => {
             <div className="space-y-2 text-xs">
               <div className="space-y-1">
                 <span className="text-ink/60">Available From:</span>
-                <input
-                  type="datetime-local"
+                <ScheduleDateTimePicker
                   value={availableFrom}
-                  onChange={(e) => setAvailableFrom(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-card bg-surface border border-border text-xs focus:border-forest focus:outline-none min-h-[44px]"
+                  onChange={setAvailableFrom}
+                  disabled={isSubmitting}
+                  placeholder="Available immediately..."
                 />
               </div>
               <div className="space-y-1">
                 <span className="text-ink/60">Available Until:</span>
-                <input
-                  type="datetime-local"
+                <ScheduleDateTimePicker
                   value={availableUntil}
-                  onChange={(e) => setAvailableUntil(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-card bg-surface border border-border text-xs focus:border-forest focus:outline-none min-h-[44px]"
+                  onChange={setAvailableUntil}
+                  disabled={isSubmitting}
+                  minDateTime={availableFrom}
+                  placeholder="No deadline..."
                 />
               </div>
             </div>
@@ -303,6 +329,9 @@ export const DeliveryPageMobile: React.FC = () => {
                 <div className="space-y-2 max-h-[35vh] overflow-y-auto pr-1">
                   {classes.map((cls) => {
                     const isSelected = selectedClassId === cls.id;
+                    const matchingTierCount = lockedTier
+                      ? students.filter((s) => s.class_section === cls.id && isTierEligible(s)).length
+                      : cls.student_count;
                     return (
                       <button
                         key={cls.id}
@@ -319,7 +348,10 @@ export const DeliveryPageMobile: React.FC = () => {
                             Class {cls.name}
                           </div>
                           <div className="text-[10px] text-ink/60 font-mono">
-                            {cls.student_count} / {cls.max_students} students {cls.class_teacher_name && `• ${cls.class_teacher_name}`}
+                            {lockedTier
+                              ? `${matchingTierCount} matching #${lockedTier} (${cls.student_count} total)`
+                              : `${cls.student_count} / ${cls.max_students} students`}{' '}
+                            {cls.class_teacher_name && `• ${cls.class_teacher_name}`}
                           </div>
                         </div>
 
@@ -401,8 +433,13 @@ export const DeliveryPageMobile: React.FC = () => {
                               <span className="font-heading font-medium text-xs text-ink truncate block">
                                 {s.first_name || s.last_name ? `${s.first_name || ''} ${s.last_name || ''}`.trim() : s.username}
                               </span>
-                              <div className="flex items-center gap-1.5 text-[10px] text-ink/50">
-                                <span>@{s.username}</span>
+                              <div className="flex items-center gap-1.5 text-[10px] text-ink/50 flex-wrap">
+                                <ProficiencyBadge
+                                  tier={s.proficiency_tier || 1}
+                                  label={s.proficiency_label}
+                                  showOrder
+                                  compact
+                                />
                                 {s.class_section_name && (
                                   <span className="pill text-[9px] bg-forest/15 text-forest border border-forest/20 py-0 px-1">
                                     Class {s.class_section_name}
@@ -433,7 +470,7 @@ export const DeliveryPageMobile: React.FC = () => {
           <button
             type="submit"
             id="mobile-submit-delivery"
-            disabled={isSubmitting}
+            disabled={isSubmitting || (mode === 'ONLINE' && selectedStudentIds.length === 0)}
             className="w-full py-3.5 px-4 rounded-pill bg-forest text-white font-heading font-semibold text-xs hover:bg-forest/90 active:scale-95 transition-all shadow-sm flex items-center justify-center gap-2 min-h-[48px] cursor-pointer disabled:opacity-50"
           >
             {isSubmitting ? (

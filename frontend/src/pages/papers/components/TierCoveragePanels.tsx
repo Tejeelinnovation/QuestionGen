@@ -19,7 +19,9 @@ import { useToast } from '../../../context/ToastContext';
 import { usePackExportJob } from '../../../hooks/usePackExportJob';
 import { useLiveProgressTiming } from '../../../hooks/useLiveProgressTiming';
 import { ExportPackProgressBanner } from './ExportPackProgressBanner';
+import { AnswerLinesSelector } from '../../../components/papers/AnswerLinesSelector';
 import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
+import { formatFriendlyVersionName } from '../../../utils/versionLabelUtils';
 import type {
   TierCoverageReport,
   TieredDeliveryDispatchResponse,
@@ -499,6 +501,7 @@ export const TieredDispatchResultBanner: React.FC<TieredDispatchResultBannerProp
   const toast = useToast();
   const [includeKeysInZip, setIncludeKeysInZip] = React.useState(true);
   const [packFormat, setPackFormat] = React.useState<'pdf' | 'docx'>('pdf');
+  const [linesPerMark, setLinesPerMark] = React.useState<number>(2);
   const [exportingPdfKey, setExportingPdfKey] = React.useState<string | null>(null);
   const { exportJob, isExporting: isAsyncExporting, startPackExport, cancelPackExport } =
     usePackExportJob(paperId);
@@ -510,7 +513,7 @@ export const TieredDispatchResultBanner: React.FC<TieredDispatchResultBannerProp
     if (exportingPdfKey !== null) return;
     setExportingPdfKey(k);
     try {
-      await papersApi.exportVersionPdf(paperId, versionId, { target });
+      await papersApi.exportVersionPdf(paperId, versionId, { target, linesPerMark });
     } catch (err: any) {
       toast.error(err?.response?.data?.detail || 'Failed to generate PDF.');
     } finally {
@@ -525,6 +528,7 @@ export const TieredDispatchResultBanner: React.FC<TieredDispatchResultBannerProp
         format: packFormat,
         batchId: result.batch_id,
         includeKeys: includeKeysInZip,
+        linesPerMark,
       });
     } else if (onDownloadBatchZip) {
       onDownloadBatchZip(includeKeysInZip);
@@ -596,6 +600,11 @@ export const TieredDispatchResultBanner: React.FC<TieredDispatchResultBannerProp
                 />
                 <span>Include Answer Keys</span>
               </label>
+              <AnswerLinesSelector
+                value={linesPerMark}
+                onChange={setLinesPerMark}
+                variant="dark"
+              />
             </div>
             <button
               type="button"
@@ -634,13 +643,8 @@ export const TieredDispatchResultBanner: React.FC<TieredDispatchResultBannerProp
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="font-heading font-bold text-sm text-white">
-                  Set {d.version_label}
+                  {formatFriendlyVersionName(d).displayName}
                 </span>
-                {d.proficiency_tier && (
-                  <span className="px-2 py-0.5 rounded-pill bg-lime text-ink text-[10px] font-bold">
-                    #{d.proficiency_tier} {d.proficiency_label}
-                  </span>
-                )}
               </div>
               {result.mode === 'ONLINE' && (
                 <span className="text-[11px] font-mono text-white/80">

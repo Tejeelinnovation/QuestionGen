@@ -4,6 +4,7 @@ import { GraduationCap, Layers, Loader2, Printer, RefreshCw, Search, Send, Users
 import { useBreakpoint } from '../../hooks/useBreakpoint';
 import { useTieredDeliveryController } from '../../hooks/useTieredDeliveryController';
 import { CustomSelect } from '../../components/ui/custom-select';
+import { ScheduleDateTimePicker } from '../../components/ui/ScheduleDateTimePicker';
 import { SkeletonPaperDetail } from '../../components/ui/skeleton';
 import { ProficiencyBadge } from '../../components/users/ProficiencyBadge';
 import { PaperWorkflowNav } from './components/PaperWorkflowNav';
@@ -295,11 +296,10 @@ const TieredDeliveryPageDesktop: React.FC = () => {
                 <label className="text-[11px] font-mono uppercase text-ink/60 block mb-1">
                   Available From (Optional)
                 </label>
-                <input
-                  type="datetime-local"
+                <ScheduleDateTimePicker
                   value={ctrl.availableFrom}
-                  onChange={(e) => ctrl.setAvailableFrom(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-card border border-border bg-bg text-xs text-ink"
+                  onChange={ctrl.setAvailableFrom}
+                  placeholder="Available immediately..."
                 />
               </div>
 
@@ -307,11 +307,11 @@ const TieredDeliveryPageDesktop: React.FC = () => {
                 <label className="text-[11px] font-mono uppercase text-ink/60 block mb-1">
                   Available Until (Optional)
                 </label>
-                <input
-                  type="datetime-local"
+                <ScheduleDateTimePicker
                   value={ctrl.availableUntil}
-                  onChange={(e) => ctrl.setAvailableUntil(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-card border border-border bg-bg text-xs text-ink"
+                  onChange={ctrl.setAvailableUntil}
+                  minDateTime={ctrl.availableFrom}
+                  placeholder="No deadline..."
                 />
               </div>
             </div>

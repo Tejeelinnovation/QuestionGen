@@ -1012,7 +1012,7 @@ class PaperPublishingAndAnswerKeyTests(TestCase):
         client.force_authenticate(user=self.teacher)
         res = client.get(f"/api/papers/{noisy_paper.id}/versions/{noisy_version.id}/export-docx/?target=paper")
         self.assertEqual(res.status_code, 200)
-        self.assertIn("Chemistry_Exam_Paper_vB_Question_Paper.docx", res["Content-Disposition"])
+        self.assertIn("Chemistry_Exam_Paper_Version_B_Question_Paper.docx", res["Content-Disposition"])
 
     def test_pdf_inspect_and_paper_generation_flow(self):
         """
@@ -2628,7 +2628,7 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
         pdf_res = client.get(f"/api/papers/{paper.id}/versions/{v1.id}/export-pdf/?target=paper&lines_per_mark=2")
         self.assertEqual(pdf_res.status_code, status.HTTP_200_OK)
         self.assertEqual(pdf_res["Content-Type"], "application/pdf")
-        self.assertIn("Hindi & Diagram Print Pack Test_Version_T2-S1.pdf", pdf_res["Content-Disposition"])
+        self.assertIn("Hindi & Diagram Print Pack Test_Explorer_Set_1.pdf", pdf_res["Content-Disposition"])
         self.assertTrue(pdf_res.content.startswith(b"%PDF-"))
         pdf_doc = pymupdf.open(stream=pdf_res.content, filetype="pdf")
         extracted = "".join(pg.get_text() for pg in pdf_doc)
@@ -2639,7 +2639,7 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
 
         key_res = client.get(f"/api/papers/{paper.id}/versions/{v1.id}/export-pdf/?target=answer-key")
         self.assertEqual(key_res.status_code, status.HTTP_200_OK)
-        self.assertIn("Hindi & Diagram Print Pack Test_Version_T2-S1_Answer_Key.pdf", key_res["Content-Disposition"])
+        self.assertIn("Hindi & Diagram Print Pack Test_Explorer_Set_1_Answer_Key.pdf", key_res["Content-Disposition"])
         key_doc = pymupdf.open(stream=key_res.content, filetype="pdf")
         self.assertIn("ANSWER KEY", "".join(pg.get_text() for pg in key_doc))
         key_doc.close()
@@ -2652,8 +2652,8 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
         with zipfile.ZipFile(io.BytesIO(sync_zip.content), "r") as zf:
             names = zf.namelist()
             self.assertEqual(len(names), 4)
-            self.assertTrue(any(n.endswith("_Version_T2-S1.pdf") for n in names))
-            self.assertTrue(any(n.endswith("_Version_T2-S1_Answer_Key.pdf") for n in names))
+            self.assertTrue(any(n.endswith("_Explorer_Set_1.pdf") for n in names))
+            self.assertTrue(any(n.endswith("_Explorer_Set_1_Answer_Key.pdf") for n in names))
 
         # 3. Async disk-backed bulk PDF ZIP export (multi-select / all) + FileResponse download
         with patch("papers.services.pack_export.threading.Thread") as mock_thread:
@@ -2688,6 +2688,70 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
         job_obj = PaperExportJob.objects.get(pk=export_job_id)
         if job_obj.file_path:
             self.assertFalse(os.path.exists(job_obj.file_path))
+
+    def test_single_version_delivery_blocks_mismatched_tier_students(self):
+        """Delivering a tiered PaperVersion directly to students of another tier returns 400."""
+        from rest_framework.test import APIClient
+        from users.models import User, Capability, UserCapability
+        from papers.models import VersionStatus
+
+        assign_cap, _ = Capability.objects.get_or_create(name="ASSIGN_TEST")
+        UserCapability.objects.get_or_create(user=self.teacher, capability=assign_cap)
+
+        tier1_stu = User.objects.create_user(
+            username="starter_stu_lock",
+            password="pass",
+            role="Student",
+            school=self.school,
+            proficiency_tier=1,
+            created_by=self.teacher,
+        )
+        tier8_stu = User.objects.create_user(
+            username="bright_stu_lock",
+            password="pass",
+            role="Student",
+            school=self.school,
+            proficiency_tier=8,
+            created_by=self.teacher,
+        )
+
+        paper = Paper.objects.create(
+            title="Tier Lock Test Paper",
+            created_by=self.teacher,
+            school=self.school,
+            subjects=["Physics"],
+        )
+        v8 = PaperVersion.objects.create(
+            paper=paper,
+            version_label="T8-S1",
+            proficiency_tier=8,
+            variant_index=1,
+            total_marks=5,
+            status=VersionStatus.FINALIZED,
+            question_snapshot=[
+                {"question_id": 1, "question_text": "Explain Gauss law.", "question_type": "SA", "marks": 5}
+            ],
+        )
+
+        client = APIClient()
+        client.force_authenticate(user=self.teacher)
+
+        bad_res = client.post(
+            f"/api/papers/{paper.id}/versions/{v8.id}/deliver/",
+            {"mode": "ONLINE", "student_ids": [tier1_stu.id]},
+            format="json",
+        )
+        self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("Tier mismatch blocked", bad_res.data["detail"])
+        self.assertIn("#8 Bright", bad_res.data["detail"])
+
+        ok_res = client.post(
+            f"/api/papers/{paper.id}/versions/{v8.id}/deliver/",
+            {"mode": "ONLINE", "student_ids": [tier8_stu.id]},
+            format="json",
+        )
+        self.assertEqual(ok_res.status_code, status.HTTP_201_CREATED)
+
 
 
 

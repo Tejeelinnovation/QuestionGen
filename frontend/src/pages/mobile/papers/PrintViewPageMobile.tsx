@@ -4,6 +4,7 @@ import { papersApi } from '../../../api/papers';
 import type { PaperPrintData } from '../../../types';
 import { Printer, ChevronLeft, FileDown, FileText, Download, Edit3 } from 'lucide-react';
 import { EditPaperTitleSubjectModal } from '../../papers/components/EditPaperTitleSubjectModal';
+import { formatFriendlyVersionName } from '../../../utils/versionLabelUtils';
 import { PrintablePaperSheet } from '../../../components/papers/PrintablePaperSheet';
 import { PaperWorkflowNavMobile } from './components/PaperWorkflowNavMobile';
 import { Skeleton } from '../../../components/ui/skeleton';
@@ -56,8 +57,8 @@ export const PrintViewPageMobile: React.FC = () => {
         rawTitle = subjectPrefix && !subjectPrefix.includes('-') ? `${subjectPrefix} Exam Paper` : 'Exam Paper';
       }
       const safeTitle = rawTitle.replace(/[\\/:*?"<>|]/g, ' ');
-      const vLabel = printData.version_label ? `_Version_${printData.version_label}` : '';
-      document.title = `${safeTitle}${vLabel}`;
+      const friendly = formatFriendlyVersionName(printData);
+      document.title = `${safeTitle}_${friendly.fileSlug}`;
 
       return () => {
         document.title = originalTitle;
@@ -190,7 +191,7 @@ export const PrintViewPageMobile: React.FC = () => {
               {printData.title || 'Exam Paper'}
             </span>
             <span className="text-[10px] text-ink/60 font-mono">
-              Subject: {printData.subjects && printData.subjects.length > 0 ? printData.subjects[0] : 'General'}
+              {formatFriendlyVersionName(printData).displayName} • Subject: {printData.subjects && printData.subjects.length > 0 ? printData.subjects[0] : 'General'}
             </span>
           </div>
           <button

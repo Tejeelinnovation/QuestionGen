@@ -7,6 +7,8 @@ import { PaperWorkflowNavMobile } from './components/PaperWorkflowNavMobile';
 import { Lock, Send, Printer, CheckCircle2, Copy, Loader2, FileDown, Download } from 'lucide-react';
 import { SkeletonPaperDetail } from '../../../components/ui/skeleton';
 import { MathText } from '../../../components/ui/MathText';
+import { AnswerLinesSelector } from '../../../components/papers/AnswerLinesSelector';
+import { formatFriendlyVersionName } from '../../../utils/versionLabelUtils';
 import { API_BASE_URL } from '../../../api/client';
 import { groupVersionQuestionsIntoSections, isRtlText } from '../../../utils/versionSectionUtils';
 
@@ -29,6 +31,7 @@ export const VersionDetailPageMobile: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
   const [isCloning, setIsCloning] = useState(false);
+  const [linesPerMark, setLinesPerMark] = useState<number>(2);
   const [exportingPdf, setExportingPdf] = useState<'paper' | 'answer-key' | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -37,7 +40,7 @@ export const VersionDetailPageMobile: React.FC = () => {
     if (exportingPdf !== null) return;
     setExportingPdf(target);
     try {
-      await papersApi.exportVersionPdf(paperId, vId, { target });
+      await papersApi.exportVersionPdf(paperId, vId, { target, linesPerMark });
     } catch (err: any) {
       setErrorMessage(err?.response?.data?.detail || 'Failed to export PDF.');
     } finally {
@@ -91,7 +94,7 @@ export const VersionDetailPageMobile: React.FC = () => {
     try {
       const updated = await papersApi.finalizeVersion(paperId, vId);
       setVersion(updated);
-      setSuccessMessage(`Version ${updated.version_label} locked for delivery.`);
+      setSuccessMessage(`${formatFriendlyVersionName(updated).displayName} locked for delivery.`);
     } catch (err: any) {
       const detail =
         err.response?.data?.detail ||
@@ -136,7 +139,7 @@ export const VersionDetailPageMobile: React.FC = () => {
         <div className="flex items-start justify-between gap-2">
           <div className="space-y-0.5">
             <h1 className="font-heading font-bold text-lg text-ink">
-              Version {version.version_label}
+              {formatFriendlyVersionName(version).displayName}
             </h1>
             <div className="text-xs text-ink/60 break-words [overflow-wrap:anywhere]">
               {(version.paper_title || '').replace(/_/g, ' ')}
@@ -215,6 +218,13 @@ export const VersionDetailPageMobile: React.FC = () => {
               <Download className="w-3.5 h-3.5 text-forest" />
               <span>{exportingPdf === 'answer-key' ? 'Building...' : 'Key PDF'}</span>
             </button>
+            <div className="col-span-2 pt-1">
+              <AnswerLinesSelector
+                value={linesPerMark}
+                onChange={setLinesPerMark}
+                compact
+              />
+            </div>
           </div>
         )}
 

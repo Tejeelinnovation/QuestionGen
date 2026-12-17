@@ -4,6 +4,7 @@ import { papersApi } from '../../../api/papers';
 import type { PaperPrintData } from '../../../types';
 import { FileDown, FileText, Download, Printer, Edit3 } from 'lucide-react';
 import { EditPaperTitleSubjectModal } from '../../papers/components/EditPaperTitleSubjectModal';
+import { formatFriendlyVersionName } from '../../../utils/versionLabelUtils';
 import { PrintablePaperSheet } from '../../../components/papers/PrintablePaperSheet';
 import { PaperWorkflowNavTablet } from './components/PaperWorkflowNavTablet';
 import { Skeleton } from '../../../components/ui/skeleton';
@@ -56,8 +57,8 @@ export const PrintViewPageTablet: React.FC = () => {
         rawTitle = subjectPrefix && !subjectPrefix.includes('-') ? `${subjectPrefix} Exam Paper` : 'Exam Paper';
       }
       const safeTitle = rawTitle.replace(/[\\/:*?"<>|]/g, ' ');
-      const vLabel = printData.version_label ? `_Version_${printData.version_label}` : '';
-      document.title = `${safeTitle}${vLabel}`;
+      const friendly = formatFriendlyVersionName(printData);
+      document.title = `${safeTitle}_${friendly.fileSlug}`;
 
       return () => {
         document.title = originalTitle;
@@ -165,7 +166,8 @@ export const PrintViewPageTablet: React.FC = () => {
           paperId={paperId}
           paperTitle={printData.title}
           versionId={vId}
-          versionLabel={printData.version_label}
+          versionLabel={formatFriendlyVersionName(printData).displayName}
+          preferTieredDelivery={Boolean(printData.proficiency_tier)}
         />
       </div>
 
@@ -179,7 +181,7 @@ export const PrintViewPageTablet: React.FC = () => {
                 Printable Sheet Preview • Tablet
               </span>
               <span className="font-mono text-xs text-ink/55">
-                • Version {printData.version_label}
+                • {formatFriendlyVersionName(printData).displayName}
               </span>
               <button
                 type="button"

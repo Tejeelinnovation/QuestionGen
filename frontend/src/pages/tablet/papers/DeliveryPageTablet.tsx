@@ -6,8 +6,12 @@ import { classesApi } from '../../../api/classes';
 import { useAuth } from '../../../auth/AuthContext';
 import type { Delivery, PaperVersion, User, ClassSection } from '../../../types';
 import { PaperWorkflowNavTablet } from './components/PaperWorkflowNavTablet';
-import { GraduationCap, Users } from 'lucide-react';
+import { GraduationCap, ShieldAlert, Users } from 'lucide-react';
 import { CustomSelect } from '../../../components/ui/custom-select';
+import { ScheduleDateTimePicker } from '../../../components/ui/ScheduleDateTimePicker';
+import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
+import { getProficiencyLabel } from '../../../constants/proficiencyTiers';
+import { formatFriendlyVersionName } from '../../../utils/versionLabelUtils';
 import { useToast } from '../../../context/ToastContext';
 import { extractApiErrorMessage } from '../../../utils/errorUtils';
 import { SkeletonPaperDetail } from '../../../components/ui/skeleton';
@@ -55,7 +59,14 @@ export const DeliveryPageTablet: React.FC = () => {
             ? preselectedClassId
             : classList[0].id;
           setSelectedClassId(activeClassId);
-          const enrolled = studentList.filter((s) => s.class_section === activeClassId).map((s) => s.id);
+          const lockedTier = vData?.proficiency_tier;
+          const enrolled = studentList
+            .filter(
+              (s) =>
+                s.class_section === activeClassId &&
+                (!lockedTier || (s.proficiency_tier || 1) === lockedTier)
+            )
+            .map((s) => s.id);
           setSelectedStudentIds(enrolled);
         } else {
           setAssignmentType('individual');
@@ -72,10 +83,17 @@ export const DeliveryPageTablet: React.FC = () => {
     }
   }, [paperId, vId]);
 
+  const lockedTier = version?.proficiency_tier ?? null;
+
+  const isTierEligible = (s: User) =>
+    !lockedTier || (s.proficiency_tier || 1) === lockedTier;
+
   const handleClassSelect = (classId: number | '') => {
     setSelectedClassId(classId);
     if (classId) {
-      const classStudents = students.filter((s) => s.class_section === Number(classId));
+      const classStudents = students.filter(
+        (s) => s.class_section === Number(classId) && isTierEligible(s)
+      );
       setSelectedStudentIds(classStudents.map((s) => s.id));
     } else {
       setSelectedStudentIds([]);
@@ -99,8 +117,12 @@ export const DeliveryPageTablet: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (mode === 'ONLINE' && selectedStudentIds.length === 0 && (!selectedClassId || assignmentType !== 'class')) {
-      toast.warning('Please assign at least one student or a valid class division for online test delivery.');
+    if (mode === 'ONLINE' && selectedStudentIds.length === 0) {
+      toast.warning(
+        lockedTier
+          ? `No students in this selection match tier #${lockedTier} ${getProficiencyLabel(lockedTier)}.`
+          : 'Please assign at least one student for online test delivery.'
+      );
       return;
     }
 
@@ -135,6 +157,7 @@ export const DeliveryPageTablet: React.FC = () => {
   };
 
   const filteredStudents = students.filter((s) => {
+    if (!isTierEligible(s)) return false;
     if (classFilter !== 'ALL') {
       if (classFilter === 'UNASSIGNED') {
         if (s.class_section) return false;
@@ -163,7 +186,8 @@ export const DeliveryPageTablet: React.FC = () => {
         paperId={paperId}
         paperTitle={version?.paper_title}
         versionId={vId}
-        versionLabel={version?.version_label}
+        versionLabel={version ? formatFriendlyVersionName(version).displayName : undefined}
+        preferTieredDelivery={Boolean(version?.proficiency_tier)}
       />
 
       {/* Header */}
@@ -230,10 +254,15 @@ export const DeliveryPageTablet: React.FC = () => {
       )}
 
       {!createdDelivery && version?.proficiency_tier && (
-        <div className="bg-surface border border-border rounded-card p-4 shadow-card flex items-center justify-between gap-3">
-          <div className="text-xs text-ink/80">
-            <span className="font-heading font-bold text-ink">Multi-Tier Class Assignment:</span>{' '}
-            Match all students in a class to their exact tier versions at once.
+        <div className="bg-ember/5 border border-ember/30 rounded-card p-4 shadow-card flex items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-ink/80">
+            <ShieldAlert className="w-4 h-4 text-ember shrink-0 mt-0.5" />
+            <div>
+              <span className="font-heading font-bold text-ink">
+                Tier-Locked (#{version.proficiency_tier} {getProficiencyLabel(version.proficiency_tier)} Only):
+              </span>{' '}
+              Other tiers are automatically excluded. Use Smart Tiered Delivery to match every student in a class at once.
+            </div>
           </div>
           <Link
             to={`/papers/${paperId}/deliver-tiered${selectedClassId ? `?class_id=${selectedClassId}` : ''}`}
@@ -323,13 +352,12 @@ export const DeliveryPageTablet: React.FC = () => {
                       <label htmlFor="avail-from" className="block text-[11px] font-mono text-ink/60 mb-1">
                         Available From
                       </label>
-                      <input
+                      <ScheduleDateTimePicker
                         id="avail-from"
-                        type="datetime-local"
                         value={availableFrom}
-                        onChange={(e) => setAvailableFrom(e.target.value)}
+                        onChange={setAvailableFrom}
                         disabled={isSubmitting}
-                        className="w-full rounded-card border border-border bg-bg px-3.5 py-2.5 text-xs text-ink focus:bg-surface focus:border-forest focus:outline-none min-h-[44px]"
+                        placeholder="Available immediately..."
                       />
                     </div>
 
@@ -337,13 +365,13 @@ export const DeliveryPageTablet: React.FC = () => {
                       <label htmlFor="avail-until" className="block text-[11px] font-mono text-ink/60 mb-1">
                         Available Until
                       </label>
-                      <input
+                      <ScheduleDateTimePicker
                         id="avail-until"
-                        type="datetime-local"
                         value={availableUntil}
-                        onChange={(e) => setAvailableUntil(e.target.value)}
+                        onChange={setAvailableUntil}
                         disabled={isSubmitting}
-                        className="w-full rounded-card border border-border bg-bg px-3.5 py-2.5 text-xs text-ink focus:bg-surface focus:border-forest focus:outline-none min-h-[44px]"
+                        minDateTime={availableFrom}
+                        placeholder="No deadline..."
                       />
                     </div>
                   </div>
@@ -410,6 +438,9 @@ export const DeliveryPageTablet: React.FC = () => {
                   <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
                     {classes.map((cls) => {
                       const isSelected = selectedClassId === cls.id;
+                      const matchingTierCount = lockedTier
+                        ? students.filter((s) => s.class_section === cls.id && isTierEligible(s)).length
+                        : cls.student_count;
                       return (
                         <div
                           key={cls.id}
@@ -425,7 +456,9 @@ export const DeliveryPageTablet: React.FC = () => {
                               Class {cls.name}
                             </span>
                             <span className="pill pill-forest text-[10px]">
-                              {cls.student_count} / {cls.max_students} students
+                              {lockedTier
+                                ? `${matchingTierCount} #${lockedTier} / ${cls.student_count} total`
+                                : `${cls.student_count} / ${cls.max_students} students`}
                             </span>
                           </div>
                           {cls.class_teacher_name && (
@@ -507,10 +540,13 @@ export const DeliveryPageTablet: React.FC = () => {
                                 <div className="font-heading font-semibold text-ink truncate">
                                   {fullName || s.username}
                                 </div>
-                                <div className="flex items-center gap-1.5">
-                                  <span className="font-mono text-[10px] text-ink/50 truncate">
-                                    @{s.username}
-                                  </span>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <ProficiencyBadge
+                                    tier={s.proficiency_tier || 1}
+                                    label={s.proficiency_label}
+                                    showOrder
+                                    compact
+                                  />
                                   {s.class_section_name && (
                                     <span className="pill text-[9px] bg-forest/15 text-forest border border-forest/20">
                                       Class {s.class_section_name}
@@ -562,7 +598,7 @@ export const DeliveryPageTablet: React.FC = () => {
             <button
               type="submit"
               id="submit-delivery-btn"
-              disabled={isSubmitting}
+              disabled={isSubmitting || (mode === 'ONLINE' && selectedStudentIds.length === 0)}
               className="px-6 py-3 rounded-pill bg-forest text-white font-heading font-semibold text-xs hover:bg-forest/90 active:scale-95 transition-all shadow-sm cursor-pointer disabled:opacity-50 min-h-[44px] flex items-center gap-2"
             >
               <span>{isSubmitting ? 'Deploying...' : 'Confirm & Deploy Test'}</span>

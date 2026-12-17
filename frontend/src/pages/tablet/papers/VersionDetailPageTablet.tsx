@@ -8,6 +8,8 @@ import { Loader2, Copy, ArrowLeft, FileDown, Download } from 'lucide-react';
 import { SkeletonPaperDetail } from '../../../components/ui/skeleton';
 import { useToast } from '../../../context/ToastContext';
 import { MathText } from '../../../components/ui/MathText';
+import { AnswerLinesSelector } from '../../../components/papers/AnswerLinesSelector';
+import { formatFriendlyVersionName } from '../../../utils/versionLabelUtils';
 import { API_BASE_URL } from '../../../api/client';
 import { groupVersionQuestionsIntoSections, isRtlText } from '../../../utils/versionSectionUtils';
 
@@ -31,6 +33,7 @@ export const VersionDetailPageTablet: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [isFinalizing, setIsFinalizing] = useState(false);
   const [isCloning, setIsCloning] = useState(false);
+  const [linesPerMark, setLinesPerMark] = useState<number>(2);
   const [exportingPdf, setExportingPdf] = useState<'paper' | 'answer-key' | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -39,7 +42,7 @@ export const VersionDetailPageTablet: React.FC = () => {
     if (exportingPdf !== null) return;
     setExportingPdf(target);
     try {
-      await papersApi.exportVersionPdf(paperId, vId, { target });
+      await papersApi.exportVersionPdf(paperId, vId, { target, linesPerMark });
       toast.success(target === 'answer-key' ? 'Downloaded Answer Key PDF.' : 'Downloaded Question Paper PDF.');
     } catch (err: any) {
       toast.error(err?.response?.data?.detail || 'Failed to export PDF.');
@@ -82,7 +85,7 @@ export const VersionDetailPageTablet: React.FC = () => {
     try {
       const updated = await papersApi.finalizeVersion(paperId, vId);
       setVersion(updated);
-      const msg = `Version ${updated.version_label} has been finalized and locked for delivery.`;
+      const msg = `${formatFriendlyVersionName(updated).displayName} has been finalized and locked for delivery.`;
       setSuccessMessage(msg);
       toast.success(msg);
     } catch (err: any) {
@@ -152,6 +155,7 @@ export const VersionDetailPageTablet: React.FC = () => {
   const canCreatePaper = hasCapability('CREATE_PAPER');
   const canAssignTest = hasCapability('ASSIGN_TEST');
   const questionCount = version.question_snapshot?.length || version.question_count || 0;
+  const friendlyVersion = formatFriendlyVersionName(version);
 
   return (
     <div className="space-y-6 font-body pb-16">
@@ -160,7 +164,8 @@ export const VersionDetailPageTablet: React.FC = () => {
         paperId={paperId}
         paperTitle={version.paper_title}
         versionId={vId}
-        versionLabel={version.version_label}
+        versionLabel={friendlyVersion.displayName}
+        preferTieredDelivery={Boolean(version.proficiency_tier)}
       />
 
       {successMessage && (
@@ -188,7 +193,7 @@ export const VersionDetailPageTablet: React.FC = () => {
               {(version.paper_title || `Paper #${paperId}`).replace(/_/g, ' ')}
             </h1>
             <p className="text-white/80 text-xs mt-1">
-              Version {version.version_label} is locked and ready for deployment.
+              {friendlyVersion.displayName} is locked and ready for deployment.
             </p>
           </div>
 
@@ -231,6 +236,13 @@ export const VersionDetailPageTablet: React.FC = () => {
               <Download className="w-3.5 h-3.5" />
               <span>{exportingPdf === 'answer-key' ? 'Building Key...' : 'Key PDF'}</span>
             </button>
+
+            <AnswerLinesSelector
+              value={linesPerMark}
+              onChange={setLinesPerMark}
+              variant="dark"
+              compact
+            />
 
             <Link
               to={`/papers/${paperId}/versions/${vId}/print`}
@@ -281,7 +293,7 @@ export const VersionDetailPageTablet: React.FC = () => {
               {(version.paper_title || `Paper #${paperId}`).replace(/_/g, ' ')}
             </h1>
             <p className="text-ink/70 text-xs mt-1">
-              Version {version.version_label} is in draft status. Review questions before finalizing.
+              {friendlyVersion.displayName} is in draft status. Review questions before finalizing.
             </p>
           </div>
 

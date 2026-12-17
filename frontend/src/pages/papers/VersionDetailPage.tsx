@@ -12,6 +12,8 @@ import { SkeletonPaperDetail } from '../../components/ui/skeleton';
 import { Loader2, Copy, FileDown, Download, ArrowLeft } from 'lucide-react';
 import { API_BASE_URL } from '../../api/client';
 import { MathText } from '../../components/ui/MathText';
+import { AnswerLinesSelector } from '../../components/papers/AnswerLinesSelector';
+import { formatFriendlyVersionName } from '../../utils/versionLabelUtils';
 import { groupVersionQuestionsIntoSections, isRtlText } from '../../utils/versionSectionUtils';
 
 const VersionDetailPageDesktop: React.FC = () => {
@@ -26,6 +28,7 @@ const VersionDetailPageDesktop: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [isFinalizing, setIsFinalizing] = useState(false);
   const [isCloning, setIsCloning] = useState(false);
+  const [linesPerMark, setLinesPerMark] = useState<number>(2);
   const [exportingPdf, setExportingPdf] = useState<'paper' | 'answer-key' | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -34,7 +37,7 @@ const VersionDetailPageDesktop: React.FC = () => {
     if (exportingPdf !== null) return;
     setExportingPdf(target);
     try {
-      await papersApi.exportVersionPdf(paperId, vId, { target });
+      await papersApi.exportVersionPdf(paperId, vId, { target, linesPerMark });
       toast.success(target === 'answer-key' ? 'Downloaded Answer Key PDF.' : 'Downloaded Question Paper PDF.');
     } catch (err: any) {
       toast.error(err?.response?.data?.detail || 'Failed to export PDF.');
@@ -78,7 +81,7 @@ const VersionDetailPageDesktop: React.FC = () => {
     try {
       const updated = await papersApi.finalizeVersion(paperId, vId);
       setVersion(updated);
-      const msg = `Version ${updated.version_label} has been finalized and locked for delivery.`;
+      const msg = `${formatFriendlyVersionName(updated).displayName} has been finalized and locked for delivery.`;
       setSuccessMessage(msg);
       toast.success(msg);
     } catch (err: any) {
@@ -157,6 +160,7 @@ const VersionDetailPageDesktop: React.FC = () => {
   const canCreatePaper = hasCapability('CREATE_PAPER');
   const canAssignTest = hasCapability('ASSIGN_TEST');
   const questionCount = version.question_snapshot?.length || version.question_count || 0;
+  const friendlyVersion = formatFriendlyVersionName(version);
 
   return (
     <div className="space-y-8">
@@ -166,7 +170,8 @@ const VersionDetailPageDesktop: React.FC = () => {
         paperId={paperId}
         paperTitle={version.paper_title}
         versionId={vId}
-        versionLabel={version.version_label}
+        versionLabel={friendlyVersion.displayName}
+        preferTieredDelivery={Boolean(version.proficiency_tier)}
       />
 
       {successMessage && (
@@ -193,7 +198,7 @@ const VersionDetailPageDesktop: React.FC = () => {
                 {(version.paper_title || `Paper #${paperId}`).replace(/_/g, ' ')}
               </h1>
               <p className="text-white/80 text-sm max-w-xl">
-                Version <span className="font-bold text-lime">{version.version_label}</span> is finalized. Questions and marks are permanently locked for grading fidelity.
+                <span className="font-bold text-lime">{friendlyVersion.displayName}</span> is finalized. Questions and marks are permanently locked for grading fidelity.
               </p>
             </div>
 
@@ -245,6 +250,12 @@ const VersionDetailPageDesktop: React.FC = () => {
                 <Download className="w-3.5 h-3.5" />
                 <span>{exportingPdf === 'answer-key' ? 'Building Key...' : 'Key PDF'}</span>
               </button>
+
+              <AnswerLinesSelector
+                value={linesPerMark}
+                onChange={setLinesPerMark}
+                variant="dark"
+              />
 
               <Link
                 to={`/papers/${paperId}/versions/${vId}/print`}
@@ -299,7 +310,7 @@ const VersionDetailPageDesktop: React.FC = () => {
                 {(version.paper_title || `Paper #${paperId}`).replace(/_/g, ' ')}
               </h1>
               <p className="text-ink/70 text-sm max-w-xl">
-                Version <span className="font-bold text-forest">{version.version_label}</span> is in draft status. Review the candidate questions below before committing to a finalized state.
+                <span className="font-bold text-forest">{friendlyVersion.displayName}</span> is in draft status. Review the candidate questions below before committing to a finalized state.
               </p>
             </div>
 
@@ -369,10 +380,10 @@ const VersionDetailPageDesktop: React.FC = () => {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-surface border border-border rounded-card p-5 shadow-card">
           <div className="text-[11px] font-mono uppercase tracking-wider text-ink/50 mb-1">
-            Version Identifier
+            Paper Set
           </div>
           <div className="font-heading font-bold text-2xl text-ink">
-            Version {version.version_label}
+            {friendlyVersion.displayName}
           </div>
         </div>
 

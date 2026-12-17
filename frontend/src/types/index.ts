@@ -307,6 +307,7 @@ export interface PaperVersionSummary {
   proficiency_tier?: number | null;
   proficiency_label?: string;
   variant_index?: number;
+  friendly_label?: string;
   master_version_id?: number | null;
   total_marks: number;
   question_count: number;
@@ -345,6 +346,7 @@ export interface PaperVersion {
   proficiency_tier?: number | null;
   proficiency_label?: string;
   variant_index?: number;
+  friendly_label?: string;
   master_version?: number | null;
   total_marks: number;
   question_count?: number;
@@ -370,6 +372,10 @@ export interface PaperPrintData {
   school_name?: string;
   instructions: string;
   version_label: string;
+  proficiency_tier?: number | null;
+  proficiency_label?: string;
+  variant_index?: number | null;
+  friendly_label?: string;
   duration_minutes?: number;
   total_question_count?: number;
   subjects?: string[];
@@ -419,6 +425,9 @@ export interface TierCoverageVersionItem {
   id: number;
   version_label: string;
   variant_index: number;
+  proficiency_tier?: number | null;
+  proficiency_label?: string;
+  friendly_label?: string;
   total_marks: number;
   question_count: number;
 }
@@ -531,6 +540,8 @@ export interface PaperDeliveryBatchItem {
     version_label: string;
     proficiency_tier: number | null;
     proficiency_label: string;
+    variant_index?: number | null;
+    friendly_label?: string;
     assigned_students_count: number;
     attempts_submitted_count: number;
     mode: 'ONLINE' | 'PRINT';
@@ -573,6 +584,10 @@ export interface AttemptStartResponse {
   paper_title: string;
   instructions: string;
   version_label: string;
+  proficiency_tier?: number | null;
+  proficiency_label?: string;
+  variant_index?: number | null;
+  friendly_label?: string;
   total_marks: string | number;
   status: string;
   started_at: string;
@@ -663,6 +678,10 @@ export interface DeliveryResultsRoster {
   delivery_id: number;
   paper_title: string;
   version_label: string;
+  proficiency_tier?: number | null;
+  proficiency_label?: string;
+  variant_index?: number | null;
+  friendly_label?: string;
   total_marks: number;
   total_students_assigned: number;
   attempts_count: number;

@@ -492,8 +492,16 @@ class ExamPaperDocxService:
         p_meta.paragraph_format.space_before = Pt(0)
         p_meta.paragraph_format.space_after = Pt(4)
 
+        from papers.pdf_export import format_friendly_version_name
+
+        friendly_label, _ = format_friendly_version_name(
+            version.version_label,
+            proficiency_tier=version.proficiency_tier,
+            proficiency_label=version.proficiency_label,
+            variant_index=version.variant_index,
+        )
         items = [
-            f"VERSION: {version.version_label}",
+            f"SET: {friendly_label}",
             f"TOTAL MARKS: {float(version.total_marks or 0.0):g}",
         ]
         if paper.duration_minutes:
@@ -551,7 +559,15 @@ class ExamPaperDocxService:
         p_sub = doc.add_paragraph()
         p_sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
         p_sub.paragraph_format.space_after = Pt(10)
-        r_sub = p_sub.add_run(f"OFFICIAL MARKING SCHEME & MODEL SOLUTIONS  |  VERSION {version.version_label}")
+        from papers.pdf_export import format_friendly_version_name
+
+        friendly_label, _ = format_friendly_version_name(
+            version.version_label,
+            proficiency_tier=version.proficiency_tier,
+            proficiency_label=version.proficiency_label,
+            variant_index=version.variant_index,
+        )
+        r_sub = p_sub.add_run(f"OFFICIAL MARKING SCHEME & MODEL SOLUTIONS  |  {friendly_label.upper()}")
         r_sub.bold = True
         r_sub.font.size = Pt(9.5)
         r_sub.font.color.rgb = self.COLOR_PRIMARY

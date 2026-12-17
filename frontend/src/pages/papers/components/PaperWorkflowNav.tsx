@@ -27,6 +27,7 @@ interface PaperWorkflowNavProps {
   chapterTitle?: string;
   versionId?: number;
   versionLabel?: string;
+  preferTieredDelivery?: boolean;
 }
 
 export const PaperWorkflowNav: React.FC<PaperWorkflowNavProps> = ({
@@ -36,6 +37,7 @@ export const PaperWorkflowNav: React.FC<PaperWorkflowNavProps> = ({
   chapterTitle,
   versionId,
   versionLabel,
+  preferTieredDelivery = false,
 }) => {
   const currentIndex = STEPS.findIndex((s) => s.key === currentStep);
   const { dashboardPath, role_label } = useAuth();
@@ -51,9 +53,10 @@ export const PaperWorkflowNav: React.FC<PaperWorkflowNavProps> = ({
         : `/papers/${paperId}`;
     }
     if (step.key === 'deliver') {
-      return versionId
-        ? `/papers/${paperId}/versions/${versionId}/deliver`
-        : `/papers/${paperId}/deliver-tiered`;
+      if (preferTieredDelivery || !versionId) {
+        return `/papers/${paperId}/deliver-tiered`;
+      }
+      return `/papers/${paperId}/versions/${versionId}/deliver`;
     }
     if (step.key === 'print' && versionId) {
       return `/papers/${paperId}/versions/${versionId}/print`;

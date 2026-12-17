@@ -28,7 +28,11 @@ from django.utils import timezone
 
 from papers.docx_export import ExamPaperDocxService
 from papers.models import GenerationJobStatus, Paper, PaperExportJob, PaperVersion
-from papers.pdf_export import ExamPaperPdfService, build_paper_export_filename
+from papers.pdf_export import (
+    ExamPaperPdfService,
+    build_paper_export_filename,
+    format_friendly_version_name,
+)
 from papers.services.job_utils import JobCancelledError, start_job_heartbeat
 from users.tiers import get_proficiency_label
 
@@ -123,7 +127,12 @@ def build_print_pack_zip_to_disk(
                     else:
                         folder = "Exam_Sets"
 
-                    v_label_safe = re.sub(r"[^a-zA-Z0-9_\-]+", "_", str(ver.version_label)).strip("_") or str(ver.pk)
+                    friendly_name, friendly_slug = format_friendly_version_name(
+                        ver.version_label,
+                        proficiency_tier=ver.proficiency_tier,
+                        proficiency_label=ver.proficiency_label,
+                        variant_index=ver.variant_index,
+                    )
 
                     if fmt == "pdf":
                         assert pdf_svc is not None
@@ -133,6 +142,9 @@ def build_print_pack_zip_to_disk(
                             subjects=paper.subjects,
                             target="paper",
                             ext="pdf",
+                            proficiency_tier=ver.proficiency_tier,
+                            proficiency_label=ver.proficiency_label,
+                            variant_index=ver.variant_index,
                         )
                         fd_p, tmp_p = tempfile.mkstemp(prefix="qgs_item_p_", suffix=".pdf")
                         os.close(fd_p)
@@ -152,7 +164,7 @@ def build_print_pack_zip_to_disk(
                                     pass
                         files_done += 1
                         if progress_callback:
-                            progress_callback(files_done, total_expected, f"Bundled Set {ver.version_label} Paper ({idx}/{len(versions)})", zip_path)
+                            progress_callback(files_done, total_expected, f"Bundled {friendly_name} Paper ({idx}/{len(versions)})", zip_path)
 
                         if include_keys:
                             if should_cancel and should_cancel():
@@ -163,6 +175,9 @@ def build_print_pack_zip_to_disk(
                                 subjects=paper.subjects,
                                 target="answer-key",
                                 ext="pdf",
+                                proficiency_tier=ver.proficiency_tier,
+                                proficiency_label=ver.proficiency_label,
+                                variant_index=ver.variant_index,
                             )
                             fd_k, tmp_k = tempfile.mkstemp(prefix="qgs_item_k_", suffix=".pdf")
                             os.close(fd_k)
@@ -177,7 +192,7 @@ def build_print_pack_zip_to_disk(
                                         pass
                             files_done += 1
                             if progress_callback:
-                                progress_callback(files_done, total_expected, f"Bundled Set {ver.version_label} Key ({idx}/{len(versions)})", zip_path)
+                                progress_callback(files_done, total_expected, f"Bundled {friendly_name} Key ({idx}/{len(versions)})", zip_path)
                     else:
                         paper_buf = docx_svc.generate_student_paper(
                             version=ver,
@@ -185,28 +200,28 @@ def build_print_pack_zip_to_disk(
                             line_style=line_style,
                         )
                         zf.writestr(
-                            f"{folder}/{safe_title}_v{v_label_safe}_Question_Paper.docx",
+                            f"{folder}/{safe_title}_{friendly_slug}_Question_Paper.docx",
                             paper_buf.getvalue(),
                         )
                         paper_buf.close()
                         del paper_buf
                         files_done += 1
                         if progress_callback:
-                            progress_callback(files_done, total_expected, f"Bundled Set {ver.version_label} DOCX ({idx}/{len(versions)})", zip_path)
+                            progress_callback(files_done, total_expected, f"Bundled {friendly_name} DOCX ({idx}/{len(versions)})", zip_path)
 
                         if include_keys:
                             if should_cancel and should_cancel():
                                 raise JobCancelledError("Export cancelled by user.")
                             key_buf = docx_svc.generate_answer_key(ver)
                             zf.writestr(
-                                f"{folder}/{safe_title}_v{v_label_safe}_Answer_Key.docx",
+                                f"{folder}/{safe_title}_{friendly_slug}_Answer_Key.docx",
                                 key_buf.getvalue(),
                             )
                             key_buf.close()
                             del key_buf
                             files_done += 1
                             if progress_callback:
-                                progress_callback(files_done, total_expected, f"Bundled Set {ver.version_label} Key DOCX ({idx}/{len(versions)})", zip_path)
+                                progress_callback(files_done, total_expected, f"Bundled {friendly_name} Key DOCX ({idx}/{len(versions)})", zip_path)
 
                     if idx % 2 == 0:
                         gc.collect()

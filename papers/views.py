@@ -914,6 +914,29 @@ class PaperVersionDeliverView(APIView):
             else:
                 assigned_students = list(students_qs)
 
+            # Enforce strict Tier Lock when delivering a tier-calibrated PaperVersion online
+            if version.proficiency_tier is not None:
+                from users.tiers import get_proficiency_label
+
+                version_tier = int(version.proficiency_tier)
+                mismatched_students = [
+                    s
+                    for s in assigned_students
+                    if int(getattr(s, "proficiency_tier", 1) or 1) != version_tier
+                ]
+                if mismatched_students:
+                    tier_label = get_proficiency_label(version_tier)
+                    return Response(
+                        {
+                            "detail": (
+                                f"Tier mismatch blocked: this version is calibrated strictly for "
+                                f"#{version_tier} {tier_label}. {len(mismatched_students)} selected student(s) "
+                                f"belong to another tier. Use Smart Tiered Delivery to assign everyone their matching tier set."
+                            )
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
         with transaction.atomic():
             delivery = Delivery.objects.create(
                 paper_version=version,
@@ -1006,12 +1029,24 @@ class PaperVersionPrintView(APIView):
             sub_name = det_sub or (clean_subjects[0] if clean_subjects else "")
             clean_title = f"{sub_name} Exam Paper" if sub_name else "Exam Paper" 
 
+        from .pdf_export import format_friendly_version_name
+
+        friendly_label, _ = format_friendly_version_name(
+            version.version_label,
+            proficiency_tier=version.proficiency_tier,
+            proficiency_label=version.proficiency_label,
+            variant_index=version.variant_index,
+        )
         print_data = {
             "paper_id": paper.id,
             "title": clean_title or "Exam Paper",
             "school_name": school_name or "",
             "instructions": paper.instructions or "",
             "version_label": version.version_label or "A",
+            "proficiency_tier": version.proficiency_tier,
+            "proficiency_label": version.proficiency_label or "",
+            "variant_index": version.variant_index,
+            "friendly_label": friendly_label,
             "duration_minutes": paper.duration_minutes or 60,
             "total_question_count": paper.total_question_count or len(version.question_snapshot),
             "subjects": clean_subjects or [],
@@ -1106,15 +1141,22 @@ class PaperVersionDocxExportView(APIView):
             overrides = {}
 
         from .docx_export import ExamPaperDocxService
+        from .pdf_export import format_friendly_version_name
         service = ExamPaperDocxService()
 
         clean_title = service.clean_paper_title(paper.title, subjects=paper.subjects)
         safe_title = re.sub(r"[^a-zA-Z0-9_\-]+", "_", clean_title).strip("_")
         safe_title = re.sub(r"_+", "_", safe_title) or "Exam"
+        _, v_slug = format_friendly_version_name(
+            version.version_label,
+            proficiency_tier=version.proficiency_tier,
+            proficiency_label=version.proficiency_label,
+            variant_index=version.variant_index,
+        )
 
         if target == "answer-key":
             buf = service.generate_answer_key(version)
-            filename = f"{safe_title}_v{version.version_label}_Answer_Key.docx"
+            filename = f"{safe_title}_{v_slug}_Answer_Key.docx"
         else:
             buf = service.generate_student_paper(
                 version=version,
@@ -1122,7 +1164,7 @@ class PaperVersionDocxExportView(APIView):
                 question_line_overrides=overrides,
                 line_style=line_style,
             )
-            filename = f"{safe_title}_v{version.version_label}_Question_Paper.docx"
+            filename = f"{safe_title}_{v_slug}_Question_Paper.docx"
 
         response = HttpResponse(
             buf.getvalue(),
@@ -1188,6 +1230,9 @@ class PaperVersionPdfExportView(APIView):
             subjects=paper.subjects,
             target="answer-key" if target == "answer-key" else "paper",
             ext="pdf",
+            proficiency_tier=version.proficiency_tier,
+            proficiency_label=version.proficiency_label,
+            variant_index=version.variant_index,
         )
 
         service = ExamPaperPdfService()

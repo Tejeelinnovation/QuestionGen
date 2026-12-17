@@ -11,6 +11,7 @@ import { PaperWorkflowNav } from './components/PaperWorkflowNav';
 
 import { FileDown, FileText, Download, Printer, Edit3 } from 'lucide-react';
 import { EditPaperTitleSubjectModal } from './components/EditPaperTitleSubjectModal';
+import { formatFriendlyVersionName } from '../../utils/versionLabelUtils';
 import { Skeleton } from '../../components/ui/skeleton';
 
 const PrintViewPageDesktop: React.FC = () => {
@@ -61,8 +62,8 @@ const PrintViewPageDesktop: React.FC = () => {
         rawTitle = subjectPrefix && !subjectPrefix.includes('-') ? `${subjectPrefix} Exam Paper` : 'Exam Paper';
       }
       const safeTitle = rawTitle.replace(/[\\/:*?"<>|]/g, ' ');
-      const vLabel = printData.version_label ? `_Version_${printData.version_label}` : '';
-      document.title = `${safeTitle}${vLabel}`;
+      const friendly = formatFriendlyVersionName(printData);
+      document.title = `${safeTitle}_${friendly.fileSlug}`;
 
       return () => {
         document.title = originalTitle;
@@ -170,7 +171,8 @@ const PrintViewPageDesktop: React.FC = () => {
           paperId={paperId}
           paperTitle={printData.title}
           versionId={vId}
-          versionLabel={printData.version_label}
+          versionLabel={formatFriendlyVersionName(printData).displayName}
+          preferTieredDelivery={Boolean(printData.proficiency_tier)}
         />
       </div>
 
@@ -184,7 +186,7 @@ const PrintViewPageDesktop: React.FC = () => {
                 Official Examination Document
               </span>
               <span className="font-mono text-xs text-ink/55">
-                • Version {printData.version_label}
+                • {formatFriendlyVersionName(printData).displayName}
               </span>
               <button
                 type="button"

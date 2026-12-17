@@ -7,6 +7,7 @@ import { PaperWorkflowNavTablet } from './components/PaperWorkflowNavTablet';
 import { SkeletonPaperDetail } from '../../../components/ui/skeleton';
 import { EditPaperTitleSubjectModal } from '../../papers/components/EditPaperTitleSubjectModal';
 import { TieredVersionsBrowser } from '../../papers/components/TieredVersionsBrowser';
+import { BlueprintTierSummary } from '../../../components/papers/BlueprintTierSummary';
 import { Edit3 } from 'lucide-react';
 
 export const PaperDetailPageTablet: React.FC = () => {
@@ -75,6 +76,7 @@ export const PaperDetailPageTablet: React.FC = () => {
         paperId={paperId}
         paperTitle={(paper.title || '').replace(/_/g, ' ')}
         chapterTitle={paper.chapter_title}
+        preferTieredDelivery={versions.some((v) => Boolean(v.proficiency_tier))}
       />
 
       {/* ── 2-Column Bento Reflow ── */}
@@ -127,6 +129,8 @@ export const PaperDetailPageTablet: React.FC = () => {
               <div className="font-heading font-bold text-base text-ink">{paper.status || 'ACTIVE'}</div>
             </div>
           </div>
+
+          <BlueprintTierSummary versions={versions} />
 
           {canCreatePaper && (
             <div className="pt-2 space-y-2.5">

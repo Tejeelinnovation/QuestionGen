@@ -3,6 +3,7 @@ import type { PaperPrintData } from '../../types';
 import { MathText } from '../ui/MathText';
 import { GeographyMapWork } from '../ui/GeographyMapWork';
 import { API_BASE_URL } from '../../api/client';
+import { formatFriendlyVersionName } from '../../utils/versionLabelUtils';
 
 const resolveImageUrl = (url?: string): string => {
   if (!url) return '';
@@ -153,7 +154,7 @@ export const PrintablePaperSheet: React.FC<PrintablePaperSheetProps> = ({
         </h1>
 
         <div className="flex flex-wrap justify-between items-center text-xs font-mono pt-3 border-t border-gray-300 font-semibold text-black gap-2">
-          <span>VERSION: {printData.version_label}</span>
+          <span>SET: {formatFriendlyVersionName(printData).displayName}</span>
           <span>TOTAL QUESTIONS: {printData.question_count}</span>
           {printData.duration_minutes ? (
             <span>TIME ALLOWED: {printData.duration_minutes} MIN</span>

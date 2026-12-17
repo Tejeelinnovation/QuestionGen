@@ -32,6 +32,45 @@ from papers.publishing import ExamSection, FormattedExamQuestion, PaperPublishin
 logger = logging.getLogger(__name__)
 
 
+def format_friendly_version_name(
+    version_label: Any,
+    *,
+    proficiency_tier: Optional[int] = None,
+    proficiency_label: Optional[str] = None,
+    variant_index: Optional[int] = None,
+) -> Tuple[str, str]:
+    """
+    Convert internal tier/set codes (like 'T1-S1') into clear human-readable labels.
+
+    Returns ``(display_name, filename_slug)``, e.g.:
+      - Tiered:    ('Starter • Set 1', 'Starter_Set_1')
+      - Non-tier:  ('Version A', 'Version_A')
+    """
+    raw_label = str(version_label or "A").strip() or "A"
+    parsed_tier: Optional[int] = proficiency_tier
+    parsed_set: Optional[int] = variant_index
+
+    tier_match = re.match(r"^T(\d+)-S(\d+)$", raw_label, flags=re.IGNORECASE)
+    if tier_match:
+        if parsed_tier is None:
+            parsed_tier = int(tier_match.group(1))
+        if parsed_set is None:
+            parsed_set = int(tier_match.group(2))
+
+    if parsed_tier is not None and int(parsed_tier) >= 1:
+        from users.tiers import get_proficiency_label
+
+        t_name = str(proficiency_label or get_proficiency_label(int(parsed_tier))).strip() or f"Level {parsed_tier}"
+        set_num = max(1, int(parsed_set or 1))
+        display_name = f"{t_name} • Set {set_num}"
+        safe_tier_slug = re.sub(r'[\\/:*?"<>|\s]+', "_", t_name).strip("_") or f"Tier_{parsed_tier}"
+        file_slug = f"{safe_tier_slug}_Set_{set_num}"
+        return display_name, file_slug
+
+    clean_v = re.sub(r'[\\/:*?"<>|\s]+', "_", raw_label).strip("_") or "A"
+    return f"Version {raw_label}", f"Version_{clean_v}"
+
+
 def build_paper_export_filename(
     raw_title: Optional[str],
     version_label: Any,
@@ -39,21 +78,30 @@ def build_paper_export_filename(
     subjects: Optional[List[str]] = None,
     target: str = "paper",
     ext: str = "pdf",
+    proficiency_tier: Optional[int] = None,
+    proficiency_label: Optional[str] = None,
+    variant_index: Optional[int] = None,
 ) -> Tuple[str, str]:
     """
     Build clean human-readable filenames matching Browser Save-as-PDF naming:
-      - Paper:      `<Clean Title>_Version_<Label>.pdf` (e.g. `Chemistry Exam Paper_Version_T1-S1.pdf`)
-      - Answer Key: `<Clean Title>_Version_<Label>_Answer_Key.pdf`
+      - Tiered Paper:      `<Clean Title>_Starter_Set_1.pdf`
+      - Tiered Answer Key: `<Clean Title>_Starter_Set_1_Answer_Key.pdf`
+      - Standard Paper:    `<Clean Title>_Version_A.pdf`
     Returns `(clean_title, full_filename)`.
     """
     clean_title = ExamPaperDocxService.clean_paper_title(raw_title, subjects=subjects)
     safe_title = re.sub(r'[\\/:*?"<>|]+', " ", clean_title)
     safe_title = re.sub(r"\s+", " ", safe_title).strip() or "Exam Paper"
-    v_str = re.sub(r'[\\/:*?"<>|\s]+', "_", str(version_label or "A")).strip("_") or "A"
+    _, v_slug = format_friendly_version_name(
+        version_label,
+        proficiency_tier=proficiency_tier,
+        proficiency_label=proficiency_label,
+        variant_index=variant_index,
+    )
 
     suffix = "_Answer_Key" if target == "answer-key" else ""
     clean_ext = ext.lstrip(".").lower() or "pdf"
-    filename = f"{safe_title}_Version_{v_str}{suffix}.{clean_ext}"
+    filename = f"{safe_title}_{v_slug}{suffix}.{clean_ext}"
     return clean_title, filename
 
 
@@ -621,9 +669,15 @@ class ExamPaperPdfService:
             else ""
         )
 
+        friendly_set_label, _ = format_friendly_version_name(
+            version.version_label,
+            proficiency_tier=version.proficiency_tier,
+            proficiency_label=version.proficiency_label,
+            variant_index=version.variant_index,
+        )
         meta_html = (
             '<table class="meta-bar"><tr>'
-            f'<td align="left">VERSION: {html.escape(str(version.version_label))}</td>'
+            f'<td align="left">SET: {html.escape(friendly_set_label)}</td>'
             f'<td align="center">TOTAL QUESTIONS: {int(total_q_count)}</td>'
             f'<td align="center">TIME ALLOWED: {int(paper.duration_minutes or 60)} MIN</td>'
             f'<td align="right">MAXIMUM MARKS: {int(version.total_marks or 0)}</td>'

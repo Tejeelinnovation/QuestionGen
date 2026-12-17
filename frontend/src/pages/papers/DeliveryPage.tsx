@@ -11,8 +11,12 @@ import { useBreakpoint } from '../../hooks/useBreakpoint';
 import { DeliveryPageTablet } from '../tablet/papers/DeliveryPageTablet';
 import { DeliveryPageMobile } from '../mobile/papers/DeliveryPageMobile';
 import { SkeletonPaperDetail } from '../../components/ui/skeleton';
-import { GraduationCap, Users } from 'lucide-react';
+import { GraduationCap, ShieldAlert, Users } from 'lucide-react';
 import { CustomSelect } from '../../components/ui/custom-select';
+import { ScheduleDateTimePicker } from '../../components/ui/ScheduleDateTimePicker';
+import { ProficiencyBadge } from '../../components/users/ProficiencyBadge';
+import { getProficiencyLabel } from '../../constants/proficiencyTiers';
+import { formatFriendlyVersionName } from '../../utils/versionLabelUtils';
 import { extractApiErrorMessage } from '../../utils/errorUtils';
 
 const DeliveryPageDesktop: React.FC = () => {
@@ -58,7 +62,14 @@ const DeliveryPageDesktop: React.FC = () => {
             ? preselectedClassId
             : classList[0].id;
           setSelectedClassId(activeClassId);
-          const enrolled = studentList.filter((s) => s.class_section === activeClassId).map((s) => s.id);
+          const lockedTier = vData?.proficiency_tier;
+          const enrolled = studentList
+            .filter(
+              (s) =>
+                s.class_section === activeClassId &&
+                (!lockedTier || (s.proficiency_tier || 1) === lockedTier)
+            )
+            .map((s) => s.id);
           setSelectedStudentIds(enrolled);
         } else {
           setAssignmentType('individual');
@@ -75,10 +86,17 @@ const DeliveryPageDesktop: React.FC = () => {
     }
   }, [paperId, vId]);
 
+  const lockedTier = version?.proficiency_tier ?? null;
+
+  const isTierEligible = (s: User) =>
+    !lockedTier || (s.proficiency_tier || 1) === lockedTier;
+
   const handleClassSelect = (classId: number | '') => {
     setSelectedClassId(classId);
     if (classId) {
-      const classStudents = students.filter((s) => s.class_section === Number(classId));
+      const classStudents = students.filter(
+        (s) => s.class_section === Number(classId) && isTierEligible(s)
+      );
       setSelectedStudentIds(classStudents.map((s) => s.id));
     } else {
       setSelectedStudentIds([]);
@@ -102,8 +120,10 @@ const DeliveryPageDesktop: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (mode === 'ONLINE' && selectedStudentIds.length === 0 && (!selectedClassId || assignmentType !== 'class')) {
-      const warn = 'Please assign at least one student or a valid class division for online test delivery.';
+    if (mode === 'ONLINE' && selectedStudentIds.length === 0) {
+      const warn = lockedTier
+        ? `No students in this selection match tier #${lockedTier} ${getProficiencyLabel(lockedTier)}. Switch class/students or use Smart Tiered Delivery.`
+        : 'Please assign at least one student for online test delivery.';
       toast.warning(warn);
       return;
     }
@@ -139,6 +159,7 @@ const DeliveryPageDesktop: React.FC = () => {
   };
 
   const filteredStudents = students.filter((s) => {
+    if (!isTierEligible(s)) return false;
     if (classFilter !== 'ALL') {
       if (classFilter === 'UNASSIGNED') {
         if (s.class_section) return false;
@@ -168,7 +189,8 @@ const DeliveryPageDesktop: React.FC = () => {
         paperId={paperId}
         paperTitle={version?.paper_title}
         versionId={vId}
-        versionLabel={version?.version_label}
+        versionLabel={version ? formatFriendlyVersionName(version).displayName : undefined}
+        preferTieredDelivery={Boolean(version?.proficiency_tier)}
       />
 
       {/* Header section */}
@@ -257,14 +279,17 @@ const DeliveryPageDesktop: React.FC = () => {
         </div>
       )}
 
-      {/* ── TIERED CLASS SHORTCUT ── */}
+      {/* ── TIERED CLASS SHORTCUT & STRICT TIER LOCK ── */}
       {!createdDelivery && version?.proficiency_tier && (
-        <div className="bg-surface border border-border rounded-card p-4 shadow-card flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="text-xs text-ink/80">
-            <span className="font-heading font-bold text-ink">
-              Assigning a whole multi-tier class?
-            </span>{' '}
-            This version targets Tier #{version.proficiency_tier}. Use Smart Tier-Matched Assignment to automatically match every student in your class and detect missing tiers.
+        <div className="bg-ember/5 border border-ember/30 rounded-card p-4 shadow-card flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-ink/80">
+            <ShieldAlert className="w-4 h-4 text-ember shrink-0 mt-0.5" />
+            <div>
+              <span className="font-heading font-bold text-ink">
+                Tier-Locked Assignment (#{version.proficiency_tier} {getProficiencyLabel(version.proficiency_tier)} Only):
+              </span>{' '}
+              Students in other learning tiers are automatically excluded so no mismatched test reaches them. Use Smart Tiered Delivery to assign every student in the class their own matching tier paper at once.
+            </div>
           </div>
           <Link
             to={`/papers/${paperId}/deliver-tiered${selectedClassId ? `?class_id=${selectedClassId}` : ''}`}
@@ -434,6 +459,9 @@ const DeliveryPageDesktop: React.FC = () => {
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                       {classes.map((cls) => {
                         const isSelected = selectedClassId === cls.id;
+                        const matchingTierCount = lockedTier
+                          ? students.filter((s) => s.class_section === cls.id && isTierEligible(s)).length
+                          : cls.student_count;
                         return (
                           <div
                             key={cls.id}
@@ -456,8 +484,17 @@ const DeliveryPageDesktop: React.FC = () => {
                             </div>
 
                             <div className="text-xs text-ink/70">
-                              <span className="font-semibold text-forest">{cls.student_count}</span> enrolled of{' '}
-                              <span className="font-mono">{cls.max_students}</span> max capacity
+                              {lockedTier ? (
+                                <>
+                                  <span className="font-semibold text-forest">{matchingTierCount}</span> matching #{lockedTier}{' '}
+                                  <span className="text-ink/50">/ {cls.student_count} total</span>
+                                </>
+                              ) : (
+                                <>
+                                  <span className="font-semibold text-forest">{cls.student_count}</span> enrolled of{' '}
+                                  <span className="font-mono">{cls.max_students}</span> max capacity
+                                </>
+                              )}
                             </div>
 
                             {cls.class_teacher_name && (
@@ -564,7 +601,13 @@ const DeliveryPageDesktop: React.FC = () => {
                             <div className="font-heading font-semibold text-ink truncate">
                               {fullName || s.username}
                             </div>
-                            <div className="flex items-center gap-1.5 pt-0.5">
+                            <div className="flex items-center gap-1.5 pt-0.5 flex-wrap">
+                              <ProficiencyBadge
+                                tier={s.proficiency_tier || 1}
+                                label={s.proficiency_label}
+                                showOrder
+                                compact
+                              />
                               {s.class_section_name ? (
                                 <span className="pill text-[9px] bg-forest/15 text-forest border border-forest/20 font-semibold py-0.5">
                                   Class {s.class_section_name}
@@ -601,13 +644,12 @@ const DeliveryPageDesktop: React.FC = () => {
                     >
                       Available From
                     </label>
-                    <input
+                    <ScheduleDateTimePicker
                       id="avail-from"
-                      type="datetime-local"
                       value={availableFrom}
-                      onChange={(e) => setAvailableFrom(e.target.value)}
+                      onChange={setAvailableFrom}
                       disabled={isSubmitting}
-                      className="w-full rounded-card border border-border bg-bg px-3 py-2 text-xs text-ink focus:bg-surface focus:border-forest focus:outline-none"
+                      placeholder="Available immediately..."
                     />
                   </div>
 
@@ -618,13 +660,13 @@ const DeliveryPageDesktop: React.FC = () => {
                     >
                       Available Until
                     </label>
-                    <input
+                    <ScheduleDateTimePicker
                       id="avail-until"
-                      type="datetime-local"
                       value={availableUntil}
-                      onChange={(e) => setAvailableUntil(e.target.value)}
+                      onChange={setAvailableUntil}
                       disabled={isSubmitting}
-                      className="w-full rounded-card border border-border bg-bg px-3 py-2 text-xs text-ink focus:bg-surface focus:border-forest focus:outline-none"
+                      minDateTime={availableFrom}
+                      placeholder="No deadline..."
                     />
                   </div>
                 </div>
@@ -659,7 +701,7 @@ const DeliveryPageDesktop: React.FC = () => {
             <button
               type="submit"
               id="submit-delivery-btn"
-              disabled={isSubmitting}
+              disabled={isSubmitting || (mode === 'ONLINE' && selectedStudentIds.length === 0)}
               className="px-6 py-2.5 text-xs font-heading font-semibold rounded-pill bg-forest text-white hover:bg-forest/90 transition-all shadow-sm cursor-pointer disabled:opacity-50 flex items-center gap-2"
             >
               <span>{isSubmitting ? 'Creating Test Delivery...' : 'Confirm & Deploy Test'}</span>

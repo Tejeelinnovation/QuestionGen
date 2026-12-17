@@ -2,6 +2,7 @@ import React from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
 import { GraduationCap, Layers, Loader2, Printer, Search, Send, Users } from 'lucide-react';
 import { CustomSelect } from '../../../components/ui/custom-select';
+import { ScheduleDateTimePicker } from '../../../components/ui/ScheduleDateTimePicker';
 import { SkeletonPaperDetail } from '../../../components/ui/skeleton';
 import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
 import { useTieredDeliveryController } from '../../../hooks/useTieredDeliveryController';
@@ -116,22 +117,21 @@ export const TieredDeliveryPageTablet: React.FC = () => {
               <label className="text-[10px] font-mono uppercase text-ink/60 block mb-1">
                 Available From
               </label>
-              <input
-                type="datetime-local"
+              <ScheduleDateTimePicker
                 value={ctrl.availableFrom}
-                onChange={(e) => ctrl.setAvailableFrom(e.target.value)}
-                className="w-full px-3 py-2 rounded-card border border-border bg-bg text-xs text-ink min-h-[42px]"
+                onChange={ctrl.setAvailableFrom}
+                placeholder="Available immediately..."
               />
             </div>
             <div>
               <label className="text-[10px] font-mono uppercase text-ink/60 block mb-1">
                 Available Until
               </label>
-              <input
-                type="datetime-local"
+              <ScheduleDateTimePicker
                 value={ctrl.availableUntil}
-                onChange={(e) => ctrl.setAvailableUntil(e.target.value)}
-                className="w-full px-3 py-2 rounded-card border border-border bg-bg text-xs text-ink min-h-[42px]"
+                onChange={ctrl.setAvailableUntil}
+                minDateTime={ctrl.availableFrom}
+                placeholder="No deadline..."
               />
             </div>
           </div>
