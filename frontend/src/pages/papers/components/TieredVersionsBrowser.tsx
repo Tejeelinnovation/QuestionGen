@@ -530,13 +530,13 @@ export const TieredVersionsBrowser: React.FC<TieredVersionsBrowserProps> = ({
               >
                 {/* Accordion Header (Compact summary for this Tier) */}
                 {hasTieredVersions && (
-                  <div className="p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-2.5 bg-surface">
-                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <div className="p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 bg-surface">
+                    <div className="flex items-start sm:items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
                       <button
                         type="button"
                         onClick={() => toggleBucketSelection(bucket)}
                         aria-label={`Select all sets in ${bucket.label}`}
-                        className="p-1 rounded hover:bg-surface-muted text-forest shrink-0 cursor-pointer"
+                        className="mt-0.5 sm:mt-0 p-1 rounded hover:bg-surface-muted text-forest shrink-0 cursor-pointer"
                       >
                         {allBucketChecked ? (
                           <CheckSquare className="w-4 h-4 text-forest" />
@@ -550,9 +550,9 @@ export const TieredVersionsBrowser: React.FC<TieredVersionsBrowserProps> = ({
                       <button
                         type="button"
                         onClick={() => toggleBucketExpanded(bucket.key, isOpen)}
-                        className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer group"
+                        className="flex items-start sm:items-center gap-2 sm:gap-2.5 min-w-0 flex-1 text-left cursor-pointer group"
                       >
-                        <span className="w-7 h-7 rounded-full bg-bg border border-border flex items-center justify-center text-ink/70 group-hover:border-forest group-hover:text-forest shrink-0 transition-colors">
+                        <span className="mt-0.5 sm:mt-0 w-7 h-7 rounded-full bg-bg border border-border flex items-center justify-center text-ink/70 group-hover:border-forest group-hover:text-forest shrink-0 transition-colors">
                           {isOpen ? (
                             <ChevronDown className="w-4 h-4" />
                           ) : (
@@ -560,13 +560,14 @@ export const TieredVersionsBrowser: React.FC<TieredVersionsBrowserProps> = ({
                           )}
                         </span>
 
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                             {bucket.tier ? (
                               <ProficiencyBadge
                                 tier={bucket.tier}
                                 label={bucket.label}
                                 showOrder
+                                compact={breakpoint === 'mobile'}
                               />
                             ) : (
                               <span className="font-heading font-bold text-sm text-ink">
@@ -596,12 +597,12 @@ export const TieredVersionsBrowser: React.FC<TieredVersionsBrowserProps> = ({
                     </div>
 
                     {/* Tier-level Quick Actions */}
-                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0 w-full sm:w-auto pt-2 sm:pt-0 border-t border-border/50 sm:border-t-0">
                       <button
                         type="button"
                         disabled={isExportingZip}
                         onClick={() => void handleDownloadPack(bucketIds)}
-                        className="px-2.5 py-1.5 rounded-pill border border-border bg-bg text-ink hover:border-forest hover:text-forest font-heading font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-55 min-h-[34px]"
+                        className="px-2.5 py-1.5 rounded-pill border border-border bg-bg text-ink hover:border-forest hover:text-forest font-heading font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-55 min-h-[32px]"
                         title={`Download all ${bucket.items.length} sets for ${bucket.label}`}
                       >
                         <Download className="w-3 h-3 text-forest" />
@@ -613,7 +614,7 @@ export const TieredVersionsBrowser: React.FC<TieredVersionsBrowserProps> = ({
                           type="button"
                           disabled={isFinalizingAll}
                           onClick={() => void handleFinalizeTierOrScope(bucket.tier!)}
-                          className="px-2.5 py-1.5 rounded-pill bg-forest text-white hover:bg-forest/90 font-heading font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-55 min-h-[34px]"
+                          className="px-2.5 py-1.5 rounded-pill bg-forest text-white hover:bg-forest/90 font-heading font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-55 min-h-[32px]"
                         >
                           <CheckCircle2 className="w-3 h-3 text-lime" />
                           <span>Finalize</span>
@@ -623,7 +624,7 @@ export const TieredVersionsBrowser: React.FC<TieredVersionsBrowserProps> = ({
                       <button
                         type="button"
                         onClick={() => toggleBucketExpanded(bucket.key, isOpen)}
-                        className="px-3 py-1.5 rounded-pill bg-surface-muted border border-border text-ink font-heading font-semibold text-[11px] hover:border-forest cursor-pointer min-h-[34px]"
+                        className="px-3 py-1.5 rounded-pill bg-surface-muted border border-border text-ink font-heading font-semibold text-[11px] hover:border-forest cursor-pointer min-h-[32px]"
                       >
                         {isOpen ? 'Hide Sets' : `Open ${bucket.items.length} Sets`}
                       </button>
@@ -780,8 +781,8 @@ export const TieredVersionsBrowser: React.FC<TieredVersionsBrowserProps> = ({
                   key={b.batch_key}
                   className="bg-surface border border-border rounded-card p-4 shadow-card space-y-3"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="space-y-1">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                    <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span
                           className={`pill text-[10px] ${
@@ -819,7 +820,7 @@ export const TieredVersionsBrowser: React.FC<TieredVersionsBrowserProps> = ({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center justify-end gap-2 shrink-0 w-full sm:w-auto pt-2 sm:pt-0 border-t border-border/50 sm:border-t-0">
                       {b.batch_id && (
                         <button
                           type="button"

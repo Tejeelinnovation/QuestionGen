@@ -132,14 +132,6 @@ export const TieredPaperConfigSection: React.FC<TieredPaperConfigSectionProps> =
               <button
                 type="button"
                 disabled={disabled}
-                onClick={() => applyPreset([2, 5, 6, 10])}
-                className="px-2.5 py-1 rounded-pill border border-border bg-bg text-[11px] font-heading font-semibold text-ink/80 hover:border-forest hover:text-forest cursor-pointer"
-              >
-                Sample 4 (2, 5, 6, 10)
-              </button>
-              <button
-                type="button"
-                disabled={disabled}
                 onClick={() => applyPreset([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])}
                 className="px-2.5 py-1 rounded-pill border border-border bg-bg text-[11px] font-heading font-semibold text-ink/80 hover:border-forest hover:text-forest cursor-pointer"
               >
