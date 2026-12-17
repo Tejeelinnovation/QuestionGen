@@ -7,11 +7,12 @@ import type { Delivery, PaperVersion, User, ClassSection } from '../../../types'
 import { PaperWorkflowNavMobile } from './components/PaperWorkflowNavMobile';
 import { useToast } from '../../../context/ToastContext';
 import { extractApiErrorMessage } from '../../../utils/errorUtils';
-import { Send, Check, Search, CheckCircle2, GraduationCap, ShieldAlert, Users } from 'lucide-react';
+import { Send, Check, Search, CheckCircle2, GraduationCap, ShieldAlert, Users, Printer } from 'lucide-react';
 import { CustomSelect } from '../../../components/ui/custom-select';
 import { ScheduleDateTimePicker } from '../../../components/ui/ScheduleDateTimePicker';
 import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
 import { getProficiencyLabel } from '../../../constants/proficiencyTiers';
+import { formatFriendlyVersionName } from '../../../utils/versionLabelUtils';
 import { SkeletonPaperDetail } from '../../../components/ui/skeleton';
 
 export const DeliveryPageMobile: React.FC = () => {
@@ -142,13 +143,15 @@ export const DeliveryPageMobile: React.FC = () => {
     try {
       const payload: any = {
         mode,
-        student_ids: selectedStudentIds,
       };
-      if (mode === 'ONLINE' && assignmentType === 'class' && selectedClassId) {
-        payload.class_section_id = Number(selectedClassId);
+      if (mode === 'ONLINE') {
+        if (assignmentType === 'class' && selectedClassId) {
+          payload.class_section_id = Number(selectedClassId);
+        }
+        payload.student_ids = selectedStudentIds;
+        if (availableFrom) payload.available_from = new Date(availableFrom).toISOString();
+        if (availableUntil) payload.available_until = new Date(availableUntil).toISOString();
       }
-      if (availableFrom) payload.available_from = new Date(availableFrom).toISOString();
-      if (availableUntil) payload.available_until = new Date(availableUntil).toISOString();
 
       const delivery = await papersApi.deliverVersion(paperId, vId, payload);
       setCreatedDelivery(delivery);
@@ -179,7 +182,7 @@ export const DeliveryPageMobile: React.FC = () => {
           Schedule Test Delivery
         </h1>
         <p className="text-xs text-ink/70">
-          Assign Version {version?.version_label} to student cohorts and define test windows.
+          Assign {version ? formatFriendlyVersionName(version).displayName : 'this set'} to student cohorts and define test windows.
         </p>
       </div>
 
@@ -187,22 +190,36 @@ export const DeliveryPageMobile: React.FC = () => {
         <div className="p-4 rounded-card bg-surface border border-forest/40 shadow-card space-y-3">
           <div className="flex items-center gap-2 text-forest">
             <CheckCircle2 className="w-5 h-5" />
-            <h2 className="font-heading font-bold text-sm">Delivery Scheduled!</h2>
+            <h2 className="font-heading font-bold text-sm">
+              {createdDelivery.mode === 'ONLINE' ? 'Online Test Deployed!' : 'Print Package Generated!'}
+            </h2>
           </div>
           <p className="text-xs text-ink/80 leading-relaxed">
-            Test delivery #{createdDelivery.id} is active for {selectedStudentIds.length} assigned students.
+            {createdDelivery.mode === 'ONLINE'
+              ? `Test delivery #${createdDelivery.id} is active for ${createdDelivery.assigned_students?.length ?? selectedStudentIds.length} assigned student(s).`
+              : `Print delivery #${createdDelivery.id} has been logged for ${version ? formatFriendlyVersionName(version).displayName : `Version ${createdDelivery.version_label}`}.`}
           </p>
           {createdDelivery.target_class_name && (
             <div className="text-xs font-semibold text-forest">
               🎯 Targeted Division: Class {createdDelivery.target_class_name}
             </div>
           )}
-          <Link
-            to={`/deliveries/${createdDelivery.id}/results`}
-            className="w-full py-3 px-4 rounded-pill bg-forest text-white font-heading font-semibold text-xs hover:bg-forest/90 active:scale-95 transition-all shadow-xs flex items-center justify-center gap-2 min-h-[48px]"
-          >
-            <span>View Results Roster →</span>
-          </Link>
+          {createdDelivery.mode === 'ONLINE' ? (
+            <Link
+              to={`/deliveries/${createdDelivery.id}/results`}
+              className="w-full py-3 px-4 rounded-pill bg-forest text-white font-heading font-semibold text-xs hover:bg-forest/90 active:scale-95 transition-all shadow-xs flex items-center justify-center gap-2 min-h-[48px]"
+            >
+              <span>View Results Roster →</span>
+            </Link>
+          ) : (
+            <Link
+              to={`/papers/${paperId}/versions/${vId}/print`}
+              className="w-full py-3 px-4 rounded-pill bg-forest text-white font-heading font-semibold text-xs hover:bg-forest/90 active:scale-95 transition-all shadow-xs flex items-center justify-center gap-2 min-h-[48px]"
+            >
+              <Printer className="w-4 h-4 text-lime" />
+              <span>Open Restrained Print View ↗</span>
+            </Link>
+          )}
         </div>
       ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -253,33 +270,45 @@ export const DeliveryPageMobile: React.FC = () => {
             </div>
           </div>
 
-          {/* Availability Time Windows */}
-          <div className="p-4 rounded-card bg-surface border border-border shadow-xs space-y-3">
-            <label className="block text-xs font-heading font-semibold text-ink">
-              Assessment Time Window (Optional)
-            </label>
-            <div className="space-y-2 text-xs">
-              <div className="space-y-1">
-                <span className="text-ink/60">Available From:</span>
-                <ScheduleDateTimePicker
-                  value={availableFrom}
-                  onChange={setAvailableFrom}
-                  disabled={isSubmitting}
-                  placeholder="Available immediately..."
-                />
-              </div>
-              <div className="space-y-1">
-                <span className="text-ink/60">Available Until:</span>
-                <ScheduleDateTimePicker
-                  value={availableUntil}
-                  onChange={setAvailableUntil}
-                  disabled={isSubmitting}
-                  minDateTime={availableFrom}
-                  placeholder="No deadline..."
-                />
+          {/* Availability Time Windows (Online mode only) */}
+          {mode === 'ONLINE' ? (
+            <div className="p-4 rounded-card bg-surface border border-border shadow-xs space-y-3">
+              <label className="block text-xs font-heading font-semibold text-ink">
+                Assessment Time Window (Optional)
+              </label>
+              <div className="space-y-2 text-xs">
+                <div className="space-y-1">
+                  <span className="text-ink/60">Available From:</span>
+                  <ScheduleDateTimePicker
+                    value={availableFrom}
+                    onChange={setAvailableFrom}
+                    disabled={isSubmitting}
+                    placeholder="Available immediately..."
+                  />
+                </div>
+                <div className="space-y-1">
+                  <span className="text-ink/60">Available Until:</span>
+                  <ScheduleDateTimePicker
+                    value={availableUntil}
+                    onChange={setAvailableUntil}
+                    disabled={isSubmitting}
+                    minDateTime={availableFrom}
+                    placeholder="No deadline..."
+                  />
+                </div>
               </div>
             </div>
-          </div>
+          ) : (
+            <div className="p-4 rounded-card bg-surface border border-border shadow-xs space-y-2">
+              <span className="pill pill-ember text-[10px]">Print Delivery</span>
+              <h3 className="font-heading font-bold text-sm text-ink">
+                Ready for Institutional Printing
+              </h3>
+              <p className="text-xs text-ink/70 leading-relaxed">
+                Logs an official in-person print test session and unlocks the clean printable sheet &amp; PDF exports.
+              </p>
+            </div>
+          )}
 
           {/* Student Assignment List */}
           {mode === 'ONLINE' && (

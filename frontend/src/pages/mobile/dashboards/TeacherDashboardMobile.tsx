@@ -634,6 +634,11 @@ export const TeacherDashboardMobile: React.FC = () => {
                   <div className="text-[11px] text-ink/60 flex flex-wrap items-center gap-1.5">
                     <Clock className="w-3 h-3 text-ink/40" />
                     <span>{d.mode} • Set {d.version_label}</span>
+                    {d.target_class_name && (
+                      <span className="pill pill-grape text-[10px]">
+                        Class {d.target_class_name}
+                      </span>
+                    )}
                     {d.proficiency_tier && (
                       <ProficiencyBadge
                         tier={d.proficiency_tier}
@@ -718,7 +723,7 @@ export const TeacherDashboardMobile: React.FC = () => {
                   setStudentsSearch(e.target.value);
                   setStudentsPage(1);
                 }}
-                placeholder="Search name, username, email..."
+                placeholder="Search name, username, class, email..."
                 className="w-full pl-8 pr-7 py-2 rounded-pill bg-surface-muted/50 border border-border text-xs focus:border-grape focus:outline-none min-h-[40px]"
                 autoFocus
               />

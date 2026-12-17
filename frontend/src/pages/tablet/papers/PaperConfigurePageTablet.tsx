@@ -915,6 +915,16 @@ export const PaperConfigurePageTablet: React.FC = () => {
 
         {/* Submit Bar */}
         <div className="flex items-center justify-end gap-3 pt-4 border-t border-border">
+          {isRunningAsync && (
+            <button
+              type="button"
+              disabled={isCancelling}
+              onClick={cancelGeneration}
+              className={`py-3 px-4 rounded-pill border border-ember/40 bg-ember/10 text-ember font-heading font-semibold text-xs hover:bg-ember hover:text-white transition-colors cursor-pointer disabled:opacity-60 ${MOTION.touch.button.className}`}
+            >
+              {isCancelling ? 'Stopping...' : 'Cancel Generation'}
+            </button>
+          )}
           <button
             type="submit"
             disabled={isSubmitting || isRunningAsync}

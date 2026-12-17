@@ -1,6 +1,6 @@
 import React from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
-import { GraduationCap, Layers, Loader2, Printer, Search, Send, Users } from 'lucide-react';
+import { GraduationCap, Layers, Loader2, Printer, RefreshCw, Search, Send, Users } from 'lucide-react';
 import { CustomSelect } from '../../../components/ui/custom-select';
 import { ScheduleDateTimePicker } from '../../../components/ui/ScheduleDateTimePicker';
 import { SkeletonPaperDetail } from '../../../components/ui/skeleton';
@@ -33,6 +33,7 @@ export const TieredDeliveryPageTablet: React.FC = () => {
         currentStep="deliver"
         paperId={paperId}
         paperTitle={ctrl.paper?.title}
+        preferTieredDelivery
       />
 
       <div className="flex items-end justify-between gap-4">
@@ -49,12 +50,23 @@ export const TieredDeliveryPageTablet: React.FC = () => {
           </p>
         </div>
 
-        <Link
-          to={`/papers/${paperId}`}
-          className="text-xs font-heading font-semibold text-ink/75 hover:text-ink px-4 py-2 rounded-pill border border-border bg-surface hover:bg-surface-muted transition-colors shrink-0 min-h-[40px] inline-flex items-center"
-        >
-          ← Paper Blueprint
-        </Link>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={ctrl.isLoadingCoverage}
+            onClick={() => ctrl.refreshCoverage()}
+            className="px-3.5 py-2 rounded-pill border border-border bg-surface text-xs font-heading font-semibold text-ink/75 hover:border-forest inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 min-h-[40px]"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${ctrl.isLoadingCoverage ? 'animate-spin' : ''}`} />
+            <span>Refresh Coverage</span>
+          </button>
+          <Link
+            to={`/papers/${paperId}`}
+            className="text-xs font-heading font-semibold text-ink/75 hover:text-ink px-4 py-2 rounded-pill border border-border bg-surface hover:bg-surface-muted transition-colors min-h-[40px] inline-flex items-center"
+          >
+            ← Paper Blueprint
+          </Link>
+        </div>
       </div>
 
       {ctrl.dispatchResult && (

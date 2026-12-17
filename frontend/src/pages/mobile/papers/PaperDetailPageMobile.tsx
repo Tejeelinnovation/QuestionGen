@@ -7,6 +7,7 @@ import { PaperWorkflowNavMobile } from './components/PaperWorkflowNavMobile';
 import { FilePlus, Edit3 } from 'lucide-react';
 import { EditPaperTitleSubjectModal } from '../../papers/components/EditPaperTitleSubjectModal';
 import { TieredVersionsBrowser } from '../../papers/components/TieredVersionsBrowser';
+import { BlueprintTierSummary } from '../../../components/papers/BlueprintTierSummary';
 import { SkeletonPaperDetail } from '../../../components/ui/skeleton';
 
 export const PaperDetailPageMobile: React.FC = () => {
@@ -106,6 +107,8 @@ export const PaperDetailPageMobile: React.FC = () => {
             </button>
           )}
         </div>
+
+        <BlueprintTierSummary versions={paper.versions || []} />
       </div>
 
       {/* Action: Configure New Version + Smart Tiered Delivery */}

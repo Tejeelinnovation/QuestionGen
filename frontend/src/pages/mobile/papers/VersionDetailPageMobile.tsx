@@ -10,6 +10,7 @@ import { MathText } from '../../../components/ui/MathText';
 import { AnswerLinesSelector } from '../../../components/papers/AnswerLinesSelector';
 import { formatFriendlyVersionName } from '../../../utils/versionLabelUtils';
 import { API_BASE_URL } from '../../../api/client';
+import { useToast } from '../../../context/ToastContext';
 import { groupVersionQuestionsIntoSections, isRtlText } from '../../../utils/versionSectionUtils';
 
 const resolveImgUrl = (url?: string): string => {
@@ -26,6 +27,7 @@ export const VersionDetailPageMobile: React.FC = () => {
   const vId = Number(versionId);
   const navigate = useNavigate();
   const { hasCapability } = useAuth();
+  const toast = useToast();
 
   const [version, setVersion] = useState<PaperVersion | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -41,8 +43,9 @@ export const VersionDetailPageMobile: React.FC = () => {
     setExportingPdf(target);
     try {
       await papersApi.exportVersionPdf(paperId, vId, { target, linesPerMark });
+      toast.success(target === 'answer-key' ? 'Downloaded Answer Key PDF.' : 'Downloaded Question Paper PDF.');
     } catch (err: any) {
-      setErrorMessage(err?.response?.data?.detail || 'Failed to export PDF.');
+      toast.error(err?.response?.data?.detail || 'Failed to export PDF.');
     } finally {
       setExportingPdf(null);
     }
@@ -53,7 +56,9 @@ export const VersionDetailPageMobile: React.FC = () => {
     setErrorMessage(null);
     try {
       const cloned = await papersApi.cloneVersion(paperId, vId, {});
-      setSuccessMessage(`Created clone Version ${cloned.version_label}.`);
+      const msg = `Created clone Version ${cloned.version_label}.`;
+      setSuccessMessage(msg);
+      toast.success(msg);
       setIsCloning(false);
       navigate(`/papers/${paperId}/versions/${cloned.id}`);
     } catch (err: any) {
@@ -61,7 +66,9 @@ export const VersionDetailPageMobile: React.FC = () => {
         err.response?.data?.detail ||
         err.response?.data?.non_field_errors?.[0] ||
         'Failed to clone version.';
-      setErrorMessage(typeof detail === 'string' ? detail : JSON.stringify(detail));
+      const msg = typeof detail === 'string' ? detail : JSON.stringify(detail);
+      setErrorMessage(msg);
+      toast.error(msg);
       setIsCloning(false);
     }
   };
@@ -82,6 +89,8 @@ export const VersionDetailPageMobile: React.FC = () => {
   };
 
   useEffect(() => {
+    setActionLoading(false);
+    setIsCloning(false);
     if (paperId && vId) {
       fetchVersion();
     }
@@ -94,13 +103,17 @@ export const VersionDetailPageMobile: React.FC = () => {
     try {
       const updated = await papersApi.finalizeVersion(paperId, vId);
       setVersion(updated);
-      setSuccessMessage(`${formatFriendlyVersionName(updated).displayName} locked for delivery.`);
+      const msg = `${formatFriendlyVersionName(updated).displayName} locked for delivery.`;
+      setSuccessMessage(msg);
+      toast.success(msg);
     } catch (err: any) {
       const detail =
         err.response?.data?.detail ||
         err.response?.data?.non_field_errors?.[0] ||
         'Failed to finalize version.';
-      setErrorMessage(typeof detail === 'string' ? detail : JSON.stringify(detail));
+      const msg = typeof detail === 'string' ? detail : JSON.stringify(detail);
+      setErrorMessage(msg);
+      toast.error(msg);
     } finally {
       setActionLoading(false);
     }
@@ -110,7 +123,7 @@ export const VersionDetailPageMobile: React.FC = () => {
     return <SkeletonPaperDetail />;
   }
 
-  if (errorMessage || !version) {
+  if (!version) {
     return (
       <div className="space-y-4 font-body">
         <PaperWorkflowNavMobile currentStep="version" paperId={paperId} backTo={`/papers/${paperId}`} />
@@ -133,6 +146,12 @@ export const VersionDetailPageMobile: React.FC = () => {
         paperTitle={version.paper_title || `Paper #${paperId}`}
         backTo={`/papers/${paperId}`}
       />
+
+      {errorMessage && (
+        <div className="rounded-card border border-ember/30 bg-ember/10 text-ember p-3 text-xs font-medium">
+          {errorMessage}
+        </div>
+      )}
 
       {/* Version Header Card */}
       <div className="p-4 rounded-card bg-surface border border-border shadow-xs space-y-3">

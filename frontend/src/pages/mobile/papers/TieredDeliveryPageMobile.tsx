@@ -1,6 +1,6 @@
 import React from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
-import { GraduationCap, Layers, Loader2, Printer, Search, Send, Users } from 'lucide-react';
+import { GraduationCap, Layers, Loader2, Printer, RefreshCw, Search, Send, Users } from 'lucide-react';
 import { CustomSelect } from '../../../components/ui/custom-select';
 import { ScheduleDateTimePicker } from '../../../components/ui/ScheduleDateTimePicker';
 import { SkeletonPaperDetail } from '../../../components/ui/skeleton';
@@ -46,12 +46,24 @@ export const TieredDeliveryPageMobile: React.FC = () => {
           </h1>
         </div>
 
-        <Link
-          to={`/papers/${paperId}`}
-          className="px-3 py-1.5 rounded-pill border border-border bg-surface text-xs font-heading font-semibold text-ink/75 shrink-0 min-h-[36px] inline-flex items-center"
-        >
-          ← Back
-        </Link>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            disabled={ctrl.isLoadingCoverage}
+            onClick={() => ctrl.refreshCoverage()}
+            aria-label="Refresh tier coverage"
+            className="px-2.5 py-1.5 rounded-pill border border-border bg-surface text-xs font-heading font-semibold text-ink/75 hover:border-forest inline-flex items-center gap-1 min-h-[36px] cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${ctrl.isLoadingCoverage ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+          <Link
+            to={`/papers/${paperId}`}
+            className="px-3 py-1.5 rounded-pill border border-border bg-surface text-xs font-heading font-semibold text-ink/75 min-h-[36px] inline-flex items-center"
+          >
+            ← Back
+          </Link>
+        </div>
       </div>
 
       {ctrl.dispatchResult && (
@@ -262,6 +274,23 @@ export const TieredDeliveryPageMobile: React.FC = () => {
           />
         </>
       )}
+
+      {/* Re-include already-assigned students toggle (Online mode) */}
+      {ctrl.mode === 'ONLINE' &&
+        ctrl.coverage &&
+        ctrl.coverage.summary.already_assigned_count > 0 && (
+          <label className="flex items-center gap-2.5 p-3 rounded-card bg-surface border border-border text-xs text-ink/80 cursor-pointer shadow-2xs">
+            <input
+              type="checkbox"
+              checked={ctrl.includeAlreadyAssigned}
+              onChange={(e) => ctrl.setIncludeAlreadyAssigned(e.target.checked)}
+              className="accent-forest w-4 h-4 shrink-0"
+            />
+            <span>
+              Re-include {ctrl.coverage.summary.already_assigned_count} student(s) already assigned this paper
+            </span>
+          </label>
+        )}
 
       {/* Primary CTA */}
       <button

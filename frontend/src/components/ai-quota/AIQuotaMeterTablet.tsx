@@ -268,39 +268,92 @@ export const AIQuotaMeterTablet: React.FC<AIQuotaMeterTabletProps> = ({
             <div className="flex items-center gap-2.5 min-w-0">
               <Zap className={`w-4 h-4 shrink-0 ${snapshot.groq.configured ? 'text-forest' : 'text-ink/50'}`} />
               <div className="min-w-0">
-                <div className="font-heading font-bold text-xs text-ink truncate">
-                  Lane-2 Groq Pool:{' '}
-                  {snapshot.groq.configured ? snapshot.groq.active_model_display : 'Dual-Gemini Fallback'}
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-heading font-bold text-xs text-ink truncate">
+                    Lane-2 Groq Pool (Auto-Rotation)
+                  </span>
+                  <span
+                    className={`pill text-[9px] font-bold ${
+                      snapshot.groq.configured
+                        ? snapshot.groq.status === 'ACTIVE' || snapshot.groq.status === 'SWITCHED'
+                          ? 'pill-forest'
+                          : 'pill-ember'
+                        : 'pill-muted'
+                    }`}
+                  >
+                    {snapshot.groq.configured
+                      ? `${snapshot.groq.active_model_display} • ${snapshot.groq.status}`
+                      : 'Dual-Gemini Fallback'}
+                  </span>
                 </div>
-                <div className="font-mono text-[10px] text-ink/60 truncate">
+                <div className="font-mono text-[10px] text-ink/60 truncate mt-0.5">
                   {snapshot.groq.configured
-                    ? `${snapshot.groq.calls_today}/${snapshot.groq.rpd_limit} RPD • ${formatCompactTokens(snapshot.groq.total_tokens_today)}/${formatCompactTokens(snapshot.groq.tpd_limit)} TPD`
+                    ? `${snapshot.groq.calls_today}/${snapshot.groq.rpd_limit} RPD (${formatPercentLeft(snapshot.groq.rpd_remaining_pct)} left) • ${formatCompactTokens(snapshot.groq.total_tokens_today)}/${formatCompactTokens(snapshot.groq.tpd_limit)} TPD`
                     : 'Set GROQ_API_KEY for 3-model Groq rotation'}
                 </div>
               </div>
             </div>
             {snapshot.groq.configured && (
-              <div className="flex items-center gap-1.5 shrink-0">
-                <AIQuotaRing remainingPct={snapshot.groq.tpd_remaining_pct} size={30} strokeWidth={3} />
-                <span className="font-mono text-[11px] font-bold text-ink">
-                  {formatPercentLeft(snapshot.groq.tpd_remaining_pct)}
-                </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <AIQuotaRing remainingPct={snapshot.groq.tpd_remaining_pct} size={32} strokeWidth={3} />
+                <div className="text-right">
+                  <div className="font-mono text-[11px] font-bold text-ink">
+                    {formatPercentLeft(snapshot.groq.tpd_remaining_pct)} TPD
+                  </div>
+                  <div className="font-mono text-[9px] text-ink/55">
+                    {snapshot.groq.rpd_remaining ?? snapshot.groq.rpd_limit} RPD left
+                  </div>
+                </div>
               </div>
             )}
           </div>
 
+          {snapshot.groq.configured && snapshot.groq.last_switch && (
+            <div className="rounded-sm bg-forest/5 border border-forest/20 px-3 py-1.5 text-[11px] text-ink/80 flex items-center gap-1.5">
+              <ArrowRightLeft className="w-3.5 h-3.5 text-forest shrink-0" />
+              <span className="truncate">
+                Groq rotation: <span className="font-mono font-semibold">{snapshot.groq.last_switch.from_model}</span> →{' '}
+                <span className="font-mono font-semibold text-forest">{snapshot.groq.last_switch.to_model}</span> ({snapshot.groq.last_switch.reason})
+              </span>
+            </div>
+          )}
+
           {snapshot.groq.configured && snapshot.groq.models && snapshot.groq.models.length > 0 && (
-            <div className="grid grid-cols-3 gap-2 pt-2 border-t border-border/60">
+            <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-border/60">
               {snapshot.groq.models.map((gm) => (
                 <div
                   key={gm.model_name}
-                  className={`rounded-sm border p-2 ${
+                  className={`rounded-card border p-2.5 space-y-1.5 ${
                     gm.is_active_now ? 'border-forest/40 bg-forest/5' : 'border-border bg-bg/40'
                   }`}
                 >
-                  <div className="font-heading font-bold text-[11px] text-ink truncate">{gm.display_name}</div>
-                  <div className="font-mono text-[10px] text-ink/60 mt-0.5">
-                    {gm.rpd_used}/{gm.rpd_limit} • {formatPercentLeft(gm.tpd_remaining_pct)}
+                  <div className="flex items-start justify-between gap-1.5">
+                    <div className="min-w-0">
+                      <div className="font-heading font-bold text-[11px] text-ink truncate">
+                        #{gm.priority_rank} {gm.display_name}
+                      </div>
+                      <div className="font-mono text-[9px] text-ink/55 truncate">{gm.model_name}</div>
+                    </div>
+                    <span
+                      className={`pill text-[8px] px-1.5 py-0 shrink-0 ${
+                        gm.status === 'ACTIVE'
+                          ? 'pill-forest'
+                          : gm.status === 'EXHAUSTED' || gm.status === 'RATE_LIMITED'
+                          ? 'pill-ember'
+                          : 'pill-muted'
+                      }`}
+                    >
+                      {gm.cooldown_remaining_sec > 0
+                        ? gm.cooldown_remaining_sec > 300
+                          ? 'DAILY CAP'
+                          : `${gm.cooldown_remaining_sec}s CD`
+                        : gm.status}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] font-mono text-ink/70 pt-1 border-t border-border/50">
+                    <span>{gm.rpd_used}/{gm.rpd_limit} RPD</span>
+                    <span>{formatCompactTokens(gm.tpm_used)}/{formatCompactTokens(gm.tpm_limit)} 1m</span>
+                    <span className="font-bold text-forest">{formatPercentLeft(gm.tpd_remaining_pct)}</span>
                   </div>
                 </div>
               ))}

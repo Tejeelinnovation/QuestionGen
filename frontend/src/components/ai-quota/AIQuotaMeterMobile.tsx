@@ -224,33 +224,76 @@ export const AIQuotaMeterMobile: React.FC<AIQuotaMeterMobileProps> = ({
       </div>
 
       {snapshot.groq && (
-        <div className="rounded-card border border-border bg-surface p-3 space-y-2">
+        <div className="rounded-card border border-border bg-surface p-3.5 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
               <Zap className={`w-3.5 h-3.5 shrink-0 ${snapshot.groq.configured ? 'text-forest' : 'text-ink/50'}`} />
               <span className="font-heading font-bold text-xs text-ink truncate">Lane-2 Groq Pool</span>
             </div>
-            <span className={`pill text-[10px] ${snapshot.groq.configured ? 'pill-forest' : 'pill-muted'}`}>
+            <span
+              className={`pill text-[9px] font-bold shrink-0 ${
+                snapshot.groq.configured
+                  ? snapshot.groq.status === 'ACTIVE' || snapshot.groq.status === 'SWITCHED'
+                    ? 'pill-forest'
+                    : 'pill-ember'
+                  : 'pill-muted'
+              }`}
+            >
               {snapshot.groq.configured
-                ? `${formatPercentLeft(snapshot.groq.tpd_remaining_pct)} TPD`
+                ? `${snapshot.groq.status} • ${formatPercentLeft(snapshot.groq.tpd_remaining_pct)} TPD`
                 : 'Dual Gemini'}
             </span>
           </div>
           <div className="font-mono text-[10px] text-ink/60">
             {snapshot.groq.configured
-              ? `${snapshot.groq.active_model_display} • ${snapshot.groq.calls_today}/${snapshot.groq.rpd_limit} RPD`
+              ? `${snapshot.groq.active_model_display} • ${snapshot.groq.calls_today}/${snapshot.groq.rpd_limit} RPD (${formatPercentLeft(snapshot.groq.rpd_remaining_pct)} left)`
               : 'Using secondary Gemini model automatically'}
           </div>
+
+          {snapshot.groq.configured && snapshot.groq.last_switch && (
+            <div className="rounded-sm bg-forest/5 border border-forest/20 px-2.5 py-1.5 text-[10px] text-ink/80 flex items-center gap-1.5">
+              <ArrowRightLeft className="w-3 h-3 text-forest shrink-0" />
+              <span className="truncate">
+                Rotated: <span className="font-mono font-semibold">{snapshot.groq.last_switch.from_model}</span> →{' '}
+                <span className="font-mono font-semibold text-forest">{snapshot.groq.last_switch.to_model}</span> ({snapshot.groq.last_switch.reason})
+              </span>
+            </div>
+          )}
+
           {snapshot.groq.configured && snapshot.groq.models && snapshot.groq.models.length > 0 && (
-            <div className="space-y-1 pt-1.5 border-t border-border/50">
+            <div className="space-y-1.5 pt-1.5 border-t border-border/50">
               {snapshot.groq.models.map((gm) => (
-                <div key={gm.model_name} className="flex items-center justify-between text-[10px] font-mono text-ink/75">
-                  <span className={`truncate ${gm.is_active_now ? 'font-bold text-forest' : ''}`}>
-                    #{gm.priority_rank} {gm.display_name}
-                  </span>
-                  <span className="shrink-0">
-                    {gm.rpd_used}/{gm.rpd_limit} • {formatPercentLeft(gm.tpd_remaining_pct)}
-                  </span>
+                <div
+                  key={gm.model_name}
+                  className={`rounded-sm border p-2 space-y-1 ${
+                    gm.is_active_now ? 'border-forest/40 bg-forest/5' : 'border-border/70 bg-bg/40'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <span className={`font-heading truncate ${gm.is_active_now ? 'font-bold text-forest' : 'font-semibold text-ink'}`}>
+                      #{gm.priority_rank} {gm.display_name}
+                    </span>
+                    <span
+                      className={`pill text-[8px] px-1.5 py-0 shrink-0 ${
+                        gm.status === 'ACTIVE'
+                          ? 'pill-forest'
+                          : gm.status === 'EXHAUSTED' || gm.status === 'RATE_LIMITED'
+                          ? 'pill-ember'
+                          : 'pill-muted'
+                      }`}
+                    >
+                      {gm.cooldown_remaining_sec > 0
+                        ? gm.cooldown_remaining_sec > 300
+                          ? 'DAILY CAP'
+                          : `${gm.cooldown_remaining_sec}s CD`
+                        : gm.status}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] font-mono text-ink/65">
+                    <span>{gm.rpd_used}/{gm.rpd_limit} RPD</span>
+                    <span>{formatCompactTokens(gm.tpm_used)}/{formatCompactTokens(gm.tpm_limit)} 1m</span>
+                    <span className="font-bold text-forest">{formatPercentLeft(gm.tpd_remaining_pct)} TPD</span>
+                  </div>
                 </div>
               ))}
             </div>
