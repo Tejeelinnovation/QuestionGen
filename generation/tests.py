@@ -1010,4 +1010,95 @@ class TierCalibrationAndVariantTests(TestCase):
         self.assertIn("Groq rescue", rescued[0].question_text)
         clear_all_ai_cooldowns()
 
+    def test_hindi_non_ascii_token_budget_and_dedup_buffer(self):
+        from unittest.mock import patch, MagicMock
+        from core.ai_quota import clear_all_ai_cooldowns, _get_model_cooldown_remaining
+        from generation.services.llm_generation import LLMQuestionGenerationService
+        from generation.token_budget import TokenBudgetManager
+
+        # 1. Non-ASCII (Hindi Devanagari) text must not be underestimated as 4 chars/token
+        bm = TokenBudgetManager()
+        hindi_text = (
+            "पादप जगत में शैवाल, ब्रायोफाइट और टेरिडोफाइट प्रमुख वर्ग हैं। प्रकाश संश्लेषण की क्रिया क्लोरोफिल द्वारा होती है। "
+            * 120
+        )
+        est_tok = bm.estimate_tokens(hindi_text, "gemini-3.5-flash-lite")
+        self.assertGreater(est_tok, len(hindi_text) * 0.9)
+
+        compact_hi, was_trunc = bm.fit_context_text(hindi_text, max_tokens=2200, model_name="gemini-3.5-flash-lite")
+        self.assertTrue(was_trunc)
+        self.assertLessEqual(bm.estimate_tokens(compact_hi, "gemini-3.5-flash-lite"), 2250)
+
+        # 2. HTTP 413 on Groq must not bench a healthy model with a false cooldown
+        clear_all_ai_cooldowns()
+        llm = LLMQuestionGenerationService(api_key="test_key")
+        resp_413 = MagicMock(status_code=413, text='{"error":{"message":"Request too large"}}', headers={})
+        with self.settings(GROQ_API_KEY="gsk_fake_key"), patch(
+            "generation.services.llm_generation.requests.post", return_value=resp_413
+        ):
+            out = llm._call_groq_provider("huge hindi prompt")
+        self.assertIsNone(out)
+        self.assertEqual(_get_model_cooldown_remaining("openai/gpt-oss-120b"), 0)
+        clear_all_ai_cooldowns()
+
+        # 3. Buffered batch generation preserves exact target_quantity & mark_distribution without heuristic backfill
+        call_quantities = []
+        distinct_topics = [
+            "chlorophyll pigment absorption spectrum", "mitochondrial ATP synthase gradient",
+            "bryophyte gametophyte dominant phase", "pteridophyte vascular xylem tracheids",
+            "gymnosperm naked ovule pollination", "angiosperm double fertilization endosperm",
+            "brown algae fucoxanthin laminarin storage", "red algae phycoerythrin agar agar",
+            "moss protonema leafy stage development", "liverwort gemma cup asexual reproduction",
+            "photosystem II photolysis of water", "Calvin cycle RuBisCO carbon fixation",
+            "C4 Hatch Slack bundle sheath pathway", "photorespiration peroxisome glycolate cycle",
+            "chemiosmotic proton motive hypothesis", "fermentation pyruvate ethanol dehydrogenase",
+            "Krebs tricarboxylic acid citrate isomer", "cytochrome oxidase electron transport",
+            "vernalization cold flowering stimulus", "photoperiodism phytochrome short day plant",
+        ]
+
+        def _fake_llm(user_prompt, **kwargs):
+            import re as _re
+            m = _re.search(r"TARGET QUANTITY:\s*(\d+)\s*questions", user_prompt)
+            qty = int(m.group(1)) if m else 5
+            call_quantities.append(qty)
+            m_marks = _re.search(r"Marks per Question:\s*([\d.]+)", user_prompt)
+            mks = float(m_marks.group(1)) if m_marks else 1.0
+            base_offset = sum(call_quantities[:-1])
+            items = [
+                {
+                    "question_text": f"Explain {distinct_topics[(base_offset + i) % len(distinct_topics)]} in detail?",
+                    "question_type": "SHORT_ANSWER",
+                    "marks": mks,
+                    "difficulty": "MEDIUM",
+                    "learner_level": "INTERMEDIATE",
+                    "options": None,
+                    "correct_answer": f"Detailed solution for {distinct_topics[(base_offset + i) % len(distinct_topics)]}.",
+                }
+                for i in range(qty)
+            ]
+            return json.dumps(items)
+
+        with patch.object(llm, "_call_llm_provider", side_effect=_fake_llm), patch.object(
+            llm, "_generate_from_source_text_fallback"
+        ) as mock_fb:
+            drafts = llm.generate_questions(
+                None,
+                {
+                    "source_text": "Detailed textbook notes on photosynthesis and cellular respiration. " * 20,
+                    "quantity": 18,
+                    "mark_distribution": [
+                        {"marks": 1, "count": 10, "question_types": ["SHORT_ANSWER"]},
+                        {"marks": 2, "count": 8, "question_types": ["SHORT_ANSWER"]},
+                    ],
+                },
+                paced=False,
+            )
+        # Buffered total requested > 18 across existing batches, zero heuristic backfill, exact 18 & exact mark counts
+        mock_fb.assert_not_called()
+        self.assertGreater(sum(call_quantities), 18)
+        self.assertEqual(len(drafts), 18)
+        self.assertEqual(sum(1 for d in drafts if round(float(d.marks), 1) == 1.0), 10)
+        self.assertEqual(sum(1 for d in drafts if round(float(d.marks), 1) == 2.0), 8)
+
+
 

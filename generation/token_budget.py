@@ -98,13 +98,16 @@ class TokenBudgetManager:
         profile = self.get_profile(model_name)
         text_len = len(text)
 
-        # Count mathematical and LaTeX syntax characters
+        # Count mathematical/LaTeX syntax and non-ASCII characters (Devanagari, Urdu, CJK, etc.).
+        # Non-ASCII scripts consume ~1.25 tokens per char in standard BPE/SentencePiece tokenizers.
+        non_ascii_count = sum(1 for ch in text if ord(ch) > 127)
         special_count = len(self.LATEX_SPECIAL_CHARS.findall(text))
-        prose_count = max(0, text_len - special_count)
+        ascii_prose_count = max(0, text_len - non_ascii_count - special_count)
 
-        # LaTeX characters are roughly twice as dense in tokens
-        estimated = (prose_count / profile.chars_per_token_prose) + (
-            special_count / profile.chars_per_token_latex
+        estimated = (
+            (ascii_prose_count / profile.chars_per_token_prose)
+            + (special_count / profile.chars_per_token_latex)
+            + (non_ascii_count * 1.25)
         )
         return max(1, math.ceil(estimated))
 
@@ -163,8 +166,8 @@ class TokenBudgetManager:
         if current_tokens <= max_tokens:
             return raw_text, False
 
-        profile = self.get_profile(model_name)
-        approx_max_chars = int(max_tokens * profile.chars_per_token_prose)
+        effective_cpt = max(0.65, len(raw_text) / max(1, current_tokens))
+        approx_max_chars = max(80, int(max_tokens * effective_cpt))
 
         total_chars = len(raw_text)
         max_start = max(0, total_chars - approx_max_chars)
@@ -177,8 +180,18 @@ class TokenBudgetManager:
                 start_char = next_boundary + 2
 
         sliced = raw_text[start_char : start_char + approx_max_chars]
-        # Find last sentence boundary
-        last_period = max(sliced.rfind(". "), sliced.rfind("\n\n"), sliced.rfind(".\n"))
+        # Hard guard if the local window is denser (e.g., more Hindi/LaTeX) than overall text average
+        while len(sliced) > 80 and self.estimate_tokens(sliced, model_name) > max_tokens:
+            sliced = sliced[: int(len(sliced) * 0.8)]
+
+        # Find last sentence boundary (including Hindi danda '।')
+        last_period = max(
+            sliced.rfind(". "),
+            sliced.rfind("। "),
+            sliced.rfind("\n\n"),
+            sliced.rfind(".\n"),
+            sliced.rfind("।\n"),
+        )
         if last_period > len(sliced) // 2:
             clean_slice = sliced[: last_period + 1].strip()
         else:

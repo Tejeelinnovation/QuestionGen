@@ -156,6 +156,25 @@ class LLMQuestionGenerationService(QuestionGenerationService):
 
         # 4. Plan Sectional Batches distributed across all page chunks
         batches = self._plan_batches(constraints, target_quantity, page_chunks=page_chunks)
+
+        # Smart +1..3 dedup buffer on large multi-batch runs so inter-batch duplicate filtering
+        # does not force a lower-quality source-fallback backfill pass (zero extra batches added).
+        if target_quantity >= 15 and len(batches) >= 2:
+            buffer_budget = min(3, max(1, target_quantity // 14))
+            for b in batches:
+                if buffer_budget <= 0:
+                    break
+                b_cons = b["constraints"]
+                if not b_cons.get("attached_figures") and b["quantity"] >= 4:
+                    new_q = b["quantity"] + 1
+                    b["quantity"] = new_q
+                    b_cons["quantity"] = new_q
+                    if b_cons.get("mark_distribution"):
+                        t0 = dict(b_cons["mark_distribution"][0])
+                        t0["count"] = new_q
+                        b_cons["mark_distribution"] = [t0]
+                    buffer_budget -= 1
+
         logger.info(
             f"Sectional Batching: Generating {target_quantity} questions across {len(batches)} batch(es) "
             f"and {len(page_chunks)} context chunk(s)."
@@ -246,7 +265,7 @@ class LLMQuestionGenerationService(QuestionGenerationService):
             last_api_call_at = time.monotonic()
             raw_response = self._call_llm_provider(
                 user_prompt,
-                timeout_sec=45,
+                timeout_sec=28,
                 fast_failover_on_503=True,
                 should_cancel=should_cancel,
             )
@@ -254,10 +273,10 @@ class LLMQuestionGenerationService(QuestionGenerationService):
                 from core.ai_quota import get_groq_api_key
 
                 if get_groq_api_key():
-                    # Emergency Groq AI fallback with compact ~4.5k-token source slice so it fits 8K TPM cleanly
+                    # Emergency Groq AI fallback with non-ASCII-safe ~2.2k-token source slice so Hindi/UTF-8 fits 8K TPM cleanly
                     compact_src, _ = self.budget_manager.fit_context_text(
                         raw_text=source_for_batch,
-                        max_tokens=4200,
+                        max_tokens=2200,
                         model_name=self.model_name,
                         offset_ratio=offset_ratio,
                     )
@@ -266,12 +285,12 @@ class LLMQuestionGenerationService(QuestionGenerationService):
                         constraints=b_constraints,
                         context_text=compact_src,
                         quantity=b_qty,
-                        previously_generated=covered_question_summaries,
+                        previously_generated=covered_question_summaries[-10:],
                     )
                     raw_response = self._call_groq_provider(
                         compact_prompt,
                         system_prompt=SYSTEM_GENERATION_PROMPT,
-                        timeout_sec=35,
+                        timeout_sec=25,
                         should_cancel=should_cancel,
                     )
             batch_drafts = []
@@ -419,6 +438,33 @@ class LLMQuestionGenerationService(QuestionGenerationService):
                     final_drafts.extend(backfills[:needed])
             except Exception as bf_err:
                 logger.warning(f"Shortfall backfill error: {bf_err}")
+
+        # 7. Trim buffered extra candidates back to exact target_quantity & mark_distribution
+        if len(final_drafts) > target_quantity:
+            mark_dist = constraints.get("mark_distribution") or []
+            keep_indices = set()
+            if mark_dist:
+                from collections import defaultdict
+                tier_caps: Dict[float, int] = defaultdict(int)
+                for t in mark_dist:
+                    tier_caps[round(float(t.get("marks", 1.0)), 1)] += int(t.get("count", 0))
+                taken: Dict[float, int] = defaultdict(int)
+                for pass_diagrams in (True, False):
+                    for idx_d, d in enumerate(final_drafts):
+                        if idx_d in keep_indices or bool(d.diagram) != pass_diagrams:
+                            continue
+                        m_key = round(float(d.marks or 1.0), 1)
+                        if taken[m_key] < tier_caps.get(m_key, 0):
+                            keep_indices.add(idx_d)
+                            taken[m_key] += 1
+            if not keep_indices:
+                for pass_diagrams in (True, False):
+                    for idx_d, d in enumerate(final_drafts):
+                        if len(keep_indices) >= target_quantity:
+                            break
+                        if idx_d not in keep_indices and bool(d.diagram) == pass_diagrams:
+                            keep_indices.add(idx_d)
+            final_drafts = [final_drafts[i] for i in range(len(final_drafts)) if i in keep_indices][:target_quantity]
 
         return final_drafts
 
@@ -798,7 +844,7 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
         self,
         user_prompt: str,
         *,
-        timeout_sec: int = 45,
+        timeout_sec: int = 28,
         fast_failover_on_503: bool = True,
         should_cancel: Optional[Callable[[], bool]] = None,
         preferred_model_chain: Optional[List[str]] = None,
@@ -925,7 +971,7 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
         user_prompt: str,
         *,
         system_prompt: Optional[str] = None,
-        timeout_sec: int = 35,
+        timeout_sec: int = 25,
         should_cancel: Optional[Callable[[], bool]] = None,
     ) -> Optional[str]:
         """
@@ -979,6 +1025,12 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                     feature="paper_generation",
                 )
 
+            est_prompt_toks = self.budget_manager.estimate_tokens(f"{sys_text}\n{user_prompt}", model)
+            safe_max_out = (
+                4096
+                if est_prompt_toks <= 3200
+                else max(1600, min(3600, 7600 - est_prompt_toks))
+            )
             payload = {
                 "model": model,
                 "messages": [
@@ -986,7 +1038,7 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                     {"role": "user", "content": user_prompt},
                 ],
                 "temperature": 0.25,
-                "max_tokens": 4096,
+                "max_tokens": safe_max_out,
             }
             if "gpt-oss" in model.lower():
                 # Keep GPT-OSS internal chain-of-thought compact so JSON generation
@@ -1046,7 +1098,11 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                     )
                     continue
                 else:
-                    cooldown = 600.0 if resp.status_code in (401, 403, 404) else 60.0
+                    cooldown = (
+                        0.0
+                        if resp.status_code == 413
+                        else (600.0 if resp.status_code in (401, 403, 404) else 60.0)
+                    )
                     record_groq_call(
                         model,
                         status="NOT_FOUND" if resp.status_code == 404 else "ERROR",
@@ -1074,7 +1130,7 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
         user_prompt: str,
         *,
         system_prompt: Optional[str] = None,
-        timeout_sec: int = 45,
+        timeout_sec: int = 25,
         should_cancel: Optional[Callable[[], bool]] = None,
         provider_mode: str = "auto",
     ) -> Optional[str]:
@@ -1091,7 +1147,7 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
             raw = self._call_groq_provider(
                 user_prompt,
                 system_prompt=system_prompt,
-                timeout_sec=min(timeout_sec, 40),
+                timeout_sec=min(timeout_sec, 25),
                 should_cancel=should_cancel,
             )
             if raw:

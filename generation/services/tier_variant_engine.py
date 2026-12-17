@@ -436,7 +436,7 @@ class ParaphraseAndInversionService:
             try:
                 raw = llm.call_paraphrase_provider(
                     prompt,
-                    timeout_sec=45,
+                    timeout_sec=25,
                     should_cancel=should_cancel,
                     provider_mode=provider_mode,
                 )
@@ -612,7 +612,7 @@ class ParaphraseAndInversionService:
             try:
                 raw = llm.call_paraphrase_provider(
                     prompt,
-                    timeout_sec=45,
+                    timeout_sec=25,
                     should_cancel=should_cancel,
                     provider_mode=provider_mode,
                 )
@@ -779,7 +779,7 @@ class ParaphraseAndInversionService:
             try:
                 raw = llm.call_paraphrase_provider(
                     prompt,
-                    timeout_sec=45,
+                    timeout_sec=25,
                     should_cancel=should_cancel,
                     provider_mode=provider_mode,
                 )

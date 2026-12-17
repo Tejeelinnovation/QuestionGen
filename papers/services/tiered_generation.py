@@ -688,6 +688,7 @@ class AsyncTieredGenerationRunner:
             db_lock = threading.Lock()
             state_lock = threading.Lock()
             work_queue: queue.Queue = queue.Queue()
+            masters_done_event = threading.Event()
 
             summary_list: List[Dict[str, Any]] = []
             first_master_questions: List[Dict[str, Any]] = []
@@ -822,6 +823,11 @@ class AsyncTieredGenerationRunner:
             def _consumer_worker(provider_mode: str) -> None:
                 close_old_connections()
                 try:
+                    if provider_mode == "gemini_secondary":
+                        # Avoid Gemini API contention while Lane 1 builds anchor masters;
+                        # Groq Worker 2A processes immediately, and Worker 2B joins right after masters finish.
+                        while not masters_done_event.is_set() and not stop_event.is_set() and not should_cancel():
+                            masters_done_event.wait(timeout=0.4)
                     while not should_cancel():
                         try:
                             task = work_queue.get(timeout=0.4)
@@ -947,7 +953,9 @@ class AsyncTieredGenerationRunner:
                                     _process_consumer_item(item, provider_mode="auto")
                             finally:
                                 work_queue.task_done()
+                masters_done_event.set()
             finally:
+                masters_done_event.set()
                 if run_concurrent_consumer:
                     for _ in consumer_threads:
                         work_queue.put(None)
