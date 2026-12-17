@@ -544,6 +544,20 @@ export interface PaperDeliverySummaryResponse {
   batches: PaperDeliveryBatchItem[];
 }
 
+export interface PaperExportJobStatusResponse {
+  job_id: string;
+  paper_id: number;
+  status: 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | string;
+  export_format: 'pdf' | 'docx';
+  total_items: number;
+  completed_items: number;
+  progress_percent: number;
+  current_stage: string;
+  filename: string;
+  file_size_bytes: number;
+  error_message: string;
+}
+
 export interface AttemptQuestionItem {
   question_id: number;
   question_text: string;

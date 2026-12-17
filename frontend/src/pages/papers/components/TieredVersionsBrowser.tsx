@@ -1,9 +1,22 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, ChevronDown, ChevronUp, Download, Layers, Loader2, Send } from 'lucide-react';
+import {
+  CheckCircle2,
+  CheckSquare,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  FileDown,
+  Layers,
+  Loader2,
+  Send,
+  Square,
+} from 'lucide-react';
 import { papersApi } from '../../../api/papers';
 import { useToast } from '../../../context/ToastContext';
 import { useBreakpoint } from '../../../hooks/useBreakpoint';
+import { usePackExportJob } from '../../../hooks/usePackExportJob';
+import { ExportPackProgressBanner } from './ExportPackProgressBanner';
 import { getProficiencyLabel } from '../../../constants/proficiencyTiers';
 import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
 import { getStaggerDelay, MOTION } from '../../../lib/motion';
@@ -25,10 +38,15 @@ export const TieredVersionsBrowser: React.FC<TieredVersionsBrowserProps> = ({
   const breakpoint = useBreakpoint();
   const toast = useToast();
   const [selectedTierFilter, setSelectedTierFilter] = useState<'ALL' | 'LEGACY' | number>('ALL');
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [exportFormat, setExportFormat] = useState<'pdf' | 'docx'>('pdf');
+  const [includeKeysInPack, setIncludeKeysInPack] = useState<boolean>(true);
+  const [downloadingSingleKey, setDownloadingSingleKey] = useState<string | null>(null);
   const [isFinalizingAll, setIsFinalizingAll] = useState(false);
-  const [isExportingZip, setIsExportingZip] = useState(false);
   const [batches, setBatches] = useState<PaperDeliveryBatchItem[]>([]);
   const [expandedBatchKey, setExpandedBatchKey] = useState<string | null>(null);
+  const { exportJob, isExporting: isExportingZip, startPackExport, cancelPackExport } =
+    usePackExportJob(paperId);
 
   useEffect(() => {
     let cancelled = false;
@@ -83,24 +101,51 @@ export const TieredVersionsBrowser: React.FC<TieredVersionsBrowserProps> = ({
     [filteredVersions]
   );
 
-  const finalizedIdsInScope = useMemo(
-    () => filteredVersions.filter((v) => v.status === 'FINALIZED').map((v) => v.id),
-    [filteredVersions]
-  );
+  const visibleIds = useMemo(() => filteredVersions.map((v) => v.id), [filteredVersions]);
 
-  const handleDownloadScopedZip = async () => {
-    if (isExportingZip || finalizedIdsInScope.length === 0) return;
-    setIsExportingZip(true);
+  const allVisibleSelected =
+    visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id));
+
+  const toggleVersionSelection = (versionId: number) => {
+    setSelectedIds((prev) =>
+      prev.includes(versionId) ? prev.filter((id) => id !== versionId) : [...prev, versionId]
+    );
+  };
+
+  const toggleSelectVisible = () => {
+    if (allVisibleSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !visibleIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+    }
+  };
+
+  const handleDownloadPack = async () => {
+    if (isExportingZip || versions.length === 0) return;
+    const targetIds = selectedIds.length > 0 ? selectedIds : visibleIds;
+    if (targetIds.length === 0) return;
+    await startPackExport({
+      format: exportFormat,
+      versionIds: targetIds,
+      includeKeys: includeKeysInPack,
+      includeDrafts: true,
+    });
+  };
+
+  const handleDownloadSinglePdf = async (
+    versionId: number,
+    target: 'paper' | 'answer-key'
+  ) => {
+    const key = `${versionId}-${target}`;
+    if (downloadingSingleKey !== null) return;
+    setDownloadingSingleKey(key);
     try {
-      await papersApi.exportTieredZip(paperId, {
-        versionIds: finalizedIdsInScope,
-        includeKeys: true,
-      });
-      toast.success('Downloaded Print Pack (.zip) with Answer Keys.');
+      await papersApi.exportVersionPdf(paperId, versionId, { target });
+      toast.success(target === 'answer-key' ? 'Downloaded Answer Key PDF.' : 'Downloaded Question Paper PDF.');
     } catch (err: any) {
-      toast.error(err?.response?.data?.detail || 'Failed to download print pack ZIP.');
+      toast.error(err?.response?.data?.detail || 'Failed to export PDF.');
     } finally {
-      setIsExportingZip(false);
+      setDownloadingSingleKey(null);
     }
   };
 
@@ -148,19 +193,27 @@ export const TieredVersionsBrowser: React.FC<TieredVersionsBrowserProps> = ({
               <span>Assign / Print by Tier →</span>
             </Link>
           )}
-          {finalizedIdsInScope.length > 0 && hasTieredVersions && (
+          {versions.length > 0 && (
             <button
               type="button"
-              disabled={isExportingZip}
-              onClick={handleDownloadScopedZip}
-              className="px-3 py-1.5 rounded-pill border border-border bg-surface text-ink hover:border-forest font-heading font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 transition-colors"
+              disabled={isExportingZip || (selectedIds.length === 0 && visibleIds.length === 0)}
+              onClick={handleDownloadPack}
+              className="px-3.5 py-1.5 rounded-pill border border-forest bg-forest/10 text-forest hover:bg-forest hover:text-white font-heading font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 transition-colors"
             >
               {isExportingZip ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-forest" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
-                <Download className="w-3.5 h-3.5 text-forest" />
+                <Download className="w-3.5 h-3.5" />
               )}
-              <span>Print Pack (.zip)</span>
+              <span>
+                {isExportingZip
+                  ? 'Bundling ZIP...'
+                  : selectedIds.length > 0
+                  ? `Download Selected (${selectedIds.length}) ${exportFormat.toUpperCase()} .zip`
+                  : selectedTierFilter !== 'ALL'
+                  ? `Download Tier (${visibleIds.length}) ${exportFormat.toUpperCase()} .zip`
+                  : `Download All (${visibleIds.length}) ${exportFormat.toUpperCase()} .zip`}
+              </span>
             </button>
           )}
           {canCreatePaper && draftCountInScope > 0 && (
@@ -183,6 +236,76 @@ export const TieredVersionsBrowser: React.FC<TieredVersionsBrowserProps> = ({
           </span>
         </div>
       </div>
+
+      {/* Bulk Export Options & Multi-Select Toolbar (Responsive across Desktop / Tablet / Mobile) */}
+      {versions.length > 0 && (
+        <div className="bg-surface-muted/50 border border-border rounded-card p-2.5 sm:p-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleSelectVisible}
+              className="px-2.5 py-1.5 rounded-pill border border-border bg-surface text-ink hover:border-forest font-heading font-semibold text-[11px] inline-flex items-center gap-1.5 cursor-pointer min-h-[34px]"
+            >
+              {allVisibleSelected ? (
+                <CheckSquare className="w-3.5 h-3.5 text-forest" />
+              ) : (
+                <Square className="w-3.5 h-3.5 text-ink/50" />
+              )}
+              <span>
+                {allVisibleSelected
+                  ? `Unselect Visible (${visibleIds.length})`
+                  : `Select Visible (${visibleIds.length})`}
+              </span>
+            </button>
+
+            {selectedIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="px-2.5 py-1 rounded-pill text-[11px] font-heading font-semibold text-ember hover:underline cursor-pointer"
+              >
+                Clear ({selectedIds.length} selected)
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="inline-flex items-center border border-border rounded-pill overflow-hidden bg-surface">
+              {(['pdf', 'docx'] as const).map((fmt) => (
+                <button
+                  key={fmt}
+                  type="button"
+                  onClick={() => setExportFormat(fmt)}
+                  className={`px-2.5 py-1 text-[11px] font-heading font-semibold uppercase cursor-pointer transition-colors ${
+                    exportFormat === fmt
+                      ? 'bg-forest text-white'
+                      : 'text-ink/70 hover:bg-surface-muted'
+                  }`}
+                >
+                  {fmt}
+                </button>
+              ))}
+            </div>
+
+            <label className="inline-flex items-center gap-1.5 text-[11px] font-heading font-medium text-ink/80 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeKeysInPack}
+                onChange={(e) => setIncludeKeysInPack(e.target.checked)}
+                className="accent-forest"
+              />
+              <span>Include Answer Keys</span>
+            </label>
+          </div>
+        </div>
+      )}
+
+      {/* Live Low-RAM Export Progress Banner */}
+      <ExportPackProgressBanner
+        job={exportJob}
+        isExporting={isExportingZip}
+        onCancel={() => void cancelPackExport()}
+      />
 
       {/* Tier Filter Pills (scrollable cleanly across Mobile/Tablet/Desktop) */}
       {hasTieredVersions && (
@@ -240,16 +363,32 @@ export const TieredVersionsBrowser: React.FC<TieredVersionsBrowserProps> = ({
           const isFinal = v.status === 'FINALIZED';
           const hasTier = typeof v.proficiency_tier === 'number' && v.proficiency_tier >= 1;
           const isMaster = hasTier && (v.variant_index || 1) === 1;
+          const isChecked = selectedIds.includes(v.id);
 
           return (
             <div
               key={v.id}
               style={getStaggerDelay(Math.min(idx, 12), breakpoint === 'mobile')}
-              className={`animate-card-enter bg-surface border border-border rounded-card shadow-card hover:border-forest flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              className={`animate-card-enter bg-surface border rounded-card shadow-card hover:border-forest flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                isChecked ? 'border-forest ring-1 ring-forest/20' : 'border-border'
+              } ${
                 breakpoint === 'mobile' ? 'p-3.5' : 'p-4 sm:p-5'
               } ${breakpoint === 'desktop' ? MOTION.hoverLift.className : MOTION.touch.card.className}`}
             >
-              <div className="space-y-1.5 min-w-0">
+              <div className="flex items-start gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => toggleVersionSelection(v.id)}
+                  aria-label={`Select Version ${v.version_label} for bulk download`}
+                  className="mt-1 p-1 rounded hover:bg-surface-muted text-forest shrink-0 cursor-pointer"
+                >
+                  {isChecked ? (
+                    <CheckSquare className="w-4 h-4 text-forest" />
+                  ) : (
+                    <Square className="w-4 h-4 text-ink/35" />
+                  )}
+                </button>
+                <div className="space-y-1.5 min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-heading font-bold text-base sm:text-lg text-ink">
                     Version {v.version_label}
@@ -289,9 +428,38 @@ export const TieredVersionsBrowser: React.FC<TieredVersionsBrowserProps> = ({
                     {new Date(v.created_at).toLocaleDateString()}
                   </span>
                 </div>
+                </div>
               </div>
 
-              <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 self-end sm:self-auto shrink-0">
+                <button
+                  type="button"
+                  disabled={downloadingSingleKey !== null}
+                  onClick={() => void handleDownloadSinglePdf(v.id, 'paper')}
+                  className="px-2.5 py-1.5 rounded-pill border border-border bg-bg text-ink hover:border-forest hover:text-forest font-heading font-semibold text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-55 min-h-[34px]"
+                  title="Download this question paper directly as PDF"
+                >
+                  {downloadingSingleKey === `${v.id}-paper` ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-forest" />
+                  ) : (
+                    <FileDown className="w-3.5 h-3.5 text-forest" />
+                  )}
+                  <span>PDF</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={downloadingSingleKey !== null}
+                  onClick={() => void handleDownloadSinglePdf(v.id, 'answer-key')}
+                  className="px-2.5 py-1.5 rounded-pill border border-border bg-bg text-ink/80 hover:border-emerald-600 hover:text-emerald-700 font-heading font-semibold text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-55 min-h-[34px]"
+                  title="Download teacher Answer Key PDF for this set"
+                >
+                  {downloadingSingleKey === `${v.id}-answer-key` ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5 text-emerald-700" />
+                  )}
+                  <span>Key PDF</span>
+                </button>
                 {isFinal && (
                   <Link
                     to={`/papers/${paperId}/versions/${v.id}/deliver`}
@@ -399,16 +567,18 @@ export const TieredVersionsBrowser: React.FC<TieredVersionsBrowserProps> = ({
                       {b.batch_id && (
                         <button
                           type="button"
+                          disabled={isExportingZip}
                           onClick={() =>
-                            void papersApi.exportTieredZip(paperId, {
+                            void startPackExport({
+                              format: exportFormat,
                               batchId: b.batch_id || undefined,
-                              includeKeys: true,
+                              includeKeys: includeKeysInPack,
                             })
                           }
-                          className="px-3 py-1 rounded-pill border border-border bg-bg text-ink text-[11px] font-heading font-semibold hover:border-forest inline-flex items-center gap-1 cursor-pointer"
+                          className="px-3 py-1 rounded-pill border border-border bg-bg text-ink text-[11px] font-heading font-semibold hover:border-forest inline-flex items-center gap-1 cursor-pointer disabled:opacity-55"
                         >
                           <Download className="w-3 h-3 text-forest" />
-                          <span>.zip</span>
+                          <span>{exportFormat.toUpperCase()} .zip</span>
                         </button>
                       )}
                       <button

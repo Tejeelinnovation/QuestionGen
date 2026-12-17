@@ -2551,6 +2551,143 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
         self.assertEqual([item["tier"] for item in poll.data["tier_summary"]], [1, 2, 3, 5, 6, 10])
         self.assertEqual(PaperVersion.objects.filter(paper=paper).count(), 12)
 
+    def test_individual_and_async_bulk_pdf_pack_export(self):
+        """
+        Verify low-RAM ExamPaperPdfService individual export, Hindi/Math/diagram rendering,
+        PDF ZIP export via export-tiered-zip/?format=pdf, and AsyncPackExportRunner
+        selected/all ZIP creation + FileResponse streaming + cancellation cleanup.
+        """
+        import base64
+        import io
+        import os
+        import zipfile
+        from unittest.mock import patch
+        import pymupdf
+        from PIL import Image
+        from rest_framework.test import APIClient
+        from papers.models import PaperExportJob, PaperStatus, GenerationJobStatus
+        from papers.services.pack_export import AsyncPackExportRunner
+
+        # Build valid tiny PNG data URI diagram
+        img_buf = io.BytesIO()
+        Image.new("RGB", (120, 80), (31, 77, 58)).save(img_buf, format="PNG")
+        b64_png = "data:image/png;base64," + base64.b64encode(img_buf.getvalue()).decode("ascii")
+
+        paper = Paper.objects.create(
+            title="Hindi & Diagram Print Pack Test",
+            school=self.school,
+            created_by=self.teacher,
+            subjects=["Biology"],
+            duration_minutes=60,
+            total_question_count=2,
+            status=PaperStatus.FINALIZED,
+        )
+
+        snap_q = [
+            {
+                "question_id": 901,
+                "question_text": "पादप जगत में $H_2O$ तथा $\\pi r^2 \\le 10$ की व्याख्या कीजिए।",
+                "question_type": "SHORT_ANSWER",
+                "marks": 3,
+                "difficulty": "MEDIUM",
+                "options": None,
+                "correct_answer": "प्रकाश संश्लेषण में जल आवश्यक है।",
+                "diagram": {"figure_id": "fig_bio_test", "title": "Plant Cell", "image_url": b64_png},
+            },
+            {
+                "question_id": 902,
+                "question_text": "Choose the primary photosynthetic pigment.",
+                "question_type": "MCQ",
+                "marks": 1,
+                "difficulty": "EASY",
+                "options": {"A": "Chlorophyll a", "B": "Hemoglobin", "C": "Keratin", "D": "Myosin"},
+                "correct_answer": "A",
+            },
+        ]
+        v1 = PaperVersion.objects.create(
+            paper=paper,
+            version_label="T2-S1",
+            proficiency_tier=2,
+            variant_index=1,
+            status=VersionStatus.FINALIZED,
+            question_snapshot=snap_q,
+        )
+        v2 = PaperVersion.objects.create(
+            paper=paper,
+            version_label="T5-S1",
+            proficiency_tier=5,
+            variant_index=1,
+            status=VersionStatus.DRAFT,
+            question_snapshot=snap_q,
+        )
+
+        client = APIClient()
+        client.force_authenticate(user=self.teacher)
+
+        # 1. Individual PDF export (student question paper + teacher answer key)
+        pdf_res = client.get(f"/api/papers/{paper.id}/versions/{v1.id}/export-pdf/?target=paper&lines_per_mark=2")
+        self.assertEqual(pdf_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(pdf_res["Content-Type"], "application/pdf")
+        self.assertTrue(pdf_res.content.startswith(b"%PDF-"))
+        pdf_doc = pymupdf.open(stream=pdf_res.content, filetype="pdf")
+        extracted = "".join(pg.get_text() for pg in pdf_doc)
+        self.assertIn("Chlorophyll a", extracted)
+        self.assertIn("Page 1 of", extracted)
+        self.assertGreaterEqual(len(pdf_doc[0].get_images()), 1)
+        pdf_doc.close()
+
+        key_res = client.get(f"/api/papers/{paper.id}/versions/{v1.id}/export-pdf/?target=answer-key")
+        self.assertEqual(key_res.status_code, status.HTTP_200_OK)
+        key_doc = pymupdf.open(stream=key_res.content, filetype="pdf")
+        self.assertIn("ANSWER KEY", "".join(pg.get_text() for pg in key_doc))
+        key_doc.close()
+
+        # 2. Sync PDF ZIP export
+        sync_zip = client.get(
+            f"/api/papers/{paper.id}/export-tiered-zip/?pack_format=pdf&version_ids={v1.id},{v2.id}&include_keys=1"
+        )
+        self.assertEqual(sync_zip.status_code, status.HTTP_200_OK)
+        with zipfile.ZipFile(io.BytesIO(sync_zip.content), "r") as zf:
+            names = zf.namelist()
+            self.assertEqual(len(names), 4)
+            self.assertTrue(any(n.endswith("Question_Paper.pdf") for n in names))
+            self.assertTrue(any(n.endswith("Answer_Key.pdf") for n in names))
+
+        # 3. Async disk-backed bulk PDF ZIP export (multi-select / all) + FileResponse download
+        with patch("papers.services.pack_export.threading.Thread") as mock_thread:
+            start_res = client.post(
+                f"/api/papers/{paper.id}/export-pack-async/",
+                {"format": "pdf", "version_ids": [v1.id, v2.id], "include_keys": False},
+                format="json",
+            )
+        self.assertEqual(start_res.status_code, status.HTTP_202_ACCEPTED)
+        mock_thread.return_value.start.assert_called_once()
+        export_job_id = start_res.data["job_id"]
+
+        AsyncPackExportRunner.execute_job(export_job_id)
+
+        st_res = client.get(f"/api/papers/{paper.id}/export-jobs/{export_job_id}/")
+        self.assertEqual(st_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(st_res.data["status"], GenerationJobStatus.COMPLETED)
+        self.assertEqual(st_res.data["completed_items"], 2)
+        self.assertGreater(st_res.data["file_size_bytes"], 5000)
+
+        dl_res = client.get(f"/api/papers/{paper.id}/export-jobs/{export_job_id}/download/")
+        self.assertEqual(dl_res.status_code, status.HTTP_200_OK)
+        streamed_bytes = b"".join(dl_res.streaming_content)
+        dl_res.close()
+        with zipfile.ZipFile(io.BytesIO(streamed_bytes), "r") as zf:
+            self.assertEqual(len(zf.namelist()), 2)
+            self.assertTrue(all(name.endswith(".pdf") for name in zf.namelist()))
+
+        # Cleanup temp ZIP via cancel endpoint & verify removal
+        cancel_res = client.post(f"/api/papers/{paper.id}/export-jobs/{export_job_id}/cancel/")
+        self.assertEqual(cancel_res.status_code, status.HTTP_200_OK)
+        job_obj = PaperExportJob.objects.get(pk=export_job_id)
+        if job_obj.file_path:
+            self.assertFalse(os.path.exists(job_obj.file_path))
+
+
 
 
 

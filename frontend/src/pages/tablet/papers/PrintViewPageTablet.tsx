@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { papersApi } from '../../../api/papers';
 import type { PaperPrintData } from '../../../types';
-import { FileText, Download, Printer, Edit3 } from 'lucide-react';
+import { FileDown, FileText, Download, Printer, Edit3 } from 'lucide-react';
 import { EditPaperTitleSubjectModal } from '../../papers/components/EditPaperTitleSubjectModal';
 import { PrintablePaperSheet } from '../../../components/papers/PrintablePaperSheet';
 import { Skeleton } from '../../../components/ui/skeleton';
@@ -21,6 +21,7 @@ export const PrintViewPageTablet: React.FC = () => {
   const [questionLineOverrides, setQuestionLineOverrides] = useState<Record<number, number>>({});
   const [isExportingDocx, setIsExportingDocx] = useState(false);
   const [isExportingKey, setIsExportingKey] = useState(false);
+  const [exportingPdfTarget, setExportingPdfTarget] = useState<'paper' | 'answer-key' | null>(null);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
 
   useEffect(() => {
@@ -83,6 +84,22 @@ export const PrintViewPageTablet: React.FC = () => {
     } finally {
       setIsExportingDocx(false);
       setIsExportingKey(false);
+    }
+  };
+
+  const handleExportPdf = async (target: 'paper' | 'answer-key' = 'paper') => {
+    if (exportingPdfTarget !== null) return;
+    setExportingPdfTarget(target);
+    try {
+      await papersApi.exportVersionPdf(paperId, vId, {
+        target,
+        linesPerMark,
+        overrides: questionLineOverrides,
+      });
+    } catch (err: any) {
+      alert(err.response?.data?.detail || 'Failed to generate PDF file.');
+    } finally {
+      setExportingPdfTarget(null);
     }
   };
 
@@ -175,6 +192,28 @@ export const PrintViewPageTablet: React.FC = () => {
             >
               ← Version Detail
             </Link>
+
+            {/* Download Paper PDF */}
+            <button
+              onClick={() => void handleExportPdf('paper')}
+              disabled={exportingPdfTarget !== null}
+              id="tablet-export-pdf-btn"
+              className="px-3.5 py-2 rounded-pill bg-forest text-white hover:bg-forest/90 transition-all text-xs font-heading font-semibold min-h-[40px] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              <span>{exportingPdfTarget === 'paper' ? 'Building PDF...' : 'Paper PDF'}</span>
+            </button>
+
+            {/* Download Answer Key PDF */}
+            <button
+              onClick={() => void handleExportPdf('answer-key')}
+              disabled={exportingPdfTarget !== null}
+              id="tablet-export-key-pdf-btn"
+              className="px-3 py-2 rounded-pill border border-forest/35 bg-forest/10 text-forest hover:bg-forest/15 transition-all text-xs font-heading font-semibold min-h-[40px] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{exportingPdfTarget === 'answer-key' ? 'Building Key...' : 'Key PDF'}</span>
+            </button>
 
             {/* Word (.docx) */}
             <button

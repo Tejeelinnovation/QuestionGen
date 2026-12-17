@@ -459,3 +459,61 @@ class PdfInspectionJob(TimestampedModel):
     def __str__(self) -> str:
         return f"InspectJob {self.id} ({self.status}) — {self.filename}"
 
+
+class PaperExportJob(TimestampedModel):
+    """
+    Persistent background job for disk-backed, RAM-safe bulk PDF/DOCX ZIP export.
+    Writes each PDF/DOCX sequentially to temporary disk storage so Render's ~100 MB
+    RAM headroom is never exceeded even across 50-100+ paper sets.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    paper = models.ForeignKey(
+        Paper,
+        on_delete=models.CASCADE,
+        related_name="export_jobs",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="paper_export_jobs",
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=GenerationJobStatus.choices,
+        default=GenerationJobStatus.QUEUED,
+        db_index=True,
+    )
+    export_format = models.CharField(max_length=12, default="pdf")
+    include_keys = models.BooleanField(default=True)
+    lines_per_mark = models.PositiveSmallIntegerField(default=2)
+    line_style = models.CharField(max_length=16, default="dotted")
+    version_ids = models.JSONField(default=list, blank=True)
+    total_items = models.PositiveIntegerField(default=1)
+    completed_items = models.PositiveIntegerField(default=0)
+    current_stage = models.CharField(
+        max_length=180,
+        blank=True,
+        default="Queued for print pack export...",
+    )
+    file_path = models.CharField(max_length=512, blank=True, default="")
+    filename = models.CharField(max_length=255, blank=True, default="")
+    file_size_bytes = models.BigIntegerField(default=0)
+    error_message = models.TextField(blank=True, default="")
+    started_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = "Paper Export Job"
+        verbose_name_plural = "Paper Export Jobs"
+        indexes = [
+            models.Index(fields=["paper", "status"], name="paperexport_paper_status_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"ExportJob {self.id} ({self.status}, {self.export_format}) for Paper #{self.paper_id}"
+
+

@@ -9,7 +9,31 @@ import type {
   TierCoverageReport,
   TieredDeliveryDispatchResponse,
   PaperDeliverySummaryResponse,
+  PaperExportJobStatusResponse,
 } from '../types';
+
+function triggerBlobDownload(
+  data: BlobPart,
+  mimeType: string,
+  dispositionHeader: string | undefined,
+  fallbackFilename: string
+): void {
+  const blob = new Blob([data], { type: mimeType });
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+
+  let filename = fallbackFilename;
+  if (dispositionHeader && dispositionHeader.indexOf('filename=') !== -1) {
+    const match = dispositionHeader.match(/filename="?([^"]+)"?/);
+    if (match && match[1]) filename = match[1];
+  }
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  window.URL.revokeObjectURL(url);
+  document.body.removeChild(link);
+}
 
 export interface CreatePaperInput {
   title: string;
@@ -415,25 +439,43 @@ export const papersApi = {
       `/api/papers/${paperId}/versions/${versionId}/export-docx/?${params.toString()}`,
       { responseType: 'blob' }
     );
+    triggerBlobDownload(
+      response.data,
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      response.headers['content-disposition'],
+      `Exam_v${versionId}.docx`
+    );
+  },
 
-    const blob = new Blob([response.data], {
-      type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    });
-    const url = window.URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-
-    const disposition = response.headers['content-disposition'];
-    let filename = `Exam_v${versionId}.docx`;
-    if (disposition && disposition.indexOf('filename=') !== -1) {
-      const match = disposition.match(/filename="?([^"]+)"?/);
-      if (match && match[1]) filename = match[1];
+  exportVersionPdf: async (
+    paperId: number,
+    versionId: number,
+    options?: {
+      target?: 'paper' | 'answer-key';
+      linesPerMark?: number;
+      overrides?: Record<number, number>;
+      lineStyle?: 'dotted' | 'dashed' | 'solid';
     }
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    window.URL.revokeObjectURL(url);
-    document.body.removeChild(link);
+  ): Promise<void> => {
+    const params = new URLSearchParams();
+    if (options?.target) params.set('target', options.target);
+    if (options?.linesPerMark !== undefined) params.set('lines_per_mark', String(options.linesPerMark));
+    if (options?.lineStyle) params.set('line_style', options.lineStyle);
+    if (options?.overrides && Object.keys(options.overrides).length > 0) {
+      params.set('overrides', JSON.stringify(options.overrides));
+    }
+
+    const response = await apiClient.get(
+      `/api/papers/${paperId}/versions/${versionId}/export-pdf/?${params.toString()}`,
+      { responseType: 'blob' }
+    );
+    const suffix = options?.target === 'answer-key' ? 'Answer_Key' : 'Question_Paper';
+    triggerBlobDownload(
+      response.data,
+      'application/pdf',
+      response.headers['content-disposition'],
+      `Exam_v${versionId}_${suffix}.pdf`
+    );
   },
 
   getDeliveries: async (): Promise<Delivery[]> => {
@@ -451,14 +493,18 @@ export const papersApi = {
   exportTieredZip: async (
     paperId: number,
     options?: {
+      format?: 'pdf' | 'docx';
       batchId?: string;
       versionIds?: number[];
       tiers?: number[];
       includeKeys?: boolean;
+      includeDrafts?: boolean;
       linesPerMark?: number;
+      lineStyle?: 'dotted' | 'dashed' | 'solid';
     }
   ): Promise<void> => {
     const params = new URLSearchParams();
+    if (options?.format) params.set('pack_format', options.format);
     if (options?.batchId) params.set('batch_id', options.batchId);
     if (options?.versionIds && options.versionIds.length > 0) {
       params.set('version_ids', options.versionIds.join(','));
@@ -467,31 +513,85 @@ export const papersApi = {
       params.set('tiers', options.tiers.join(','));
     }
     params.set('include_keys', options?.includeKeys === false ? '0' : '1');
+    if (options?.includeDrafts) params.set('include_drafts', '1');
     if (options?.linesPerMark !== undefined) {
       params.set('lines_per_mark', String(options.linesPerMark));
     }
+    if (options?.lineStyle) params.set('line_style', options.lineStyle);
 
     const response = await apiClient.get(
       `/api/papers/${paperId}/export-tiered-zip/?${params.toString()}`,
       { responseType: 'blob' }
     );
+    triggerBlobDownload(
+      response.data,
+      'application/zip',
+      response.headers['content-disposition'],
+      `Paper_${paperId}_Print_Pack.zip`
+    );
+  },
 
-    const blob = new Blob([response.data], { type: 'application/zip' });
-    const url = window.URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-
-    const disposition = response.headers['content-disposition'];
-    let filename = `Paper_${paperId}_Tiered_Print_Pack.zip`;
-    if (disposition && disposition.indexOf('filename=') !== -1) {
-      const match = disposition.match(/filename="?([^"]+)"?/);
-      if (match && match[1]) filename = match[1];
+  startPackExportJob: async (
+    paperId: number,
+    options?: {
+      format?: 'pdf' | 'docx';
+      batchId?: string;
+      versionIds?: number[];
+      tiers?: number[];
+      includeKeys?: boolean;
+      includeDrafts?: boolean;
+      linesPerMark?: number;
+      lineStyle?: 'dotted' | 'dashed' | 'solid';
     }
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    window.URL.revokeObjectURL(url);
-    document.body.removeChild(link);
+  ): Promise<PaperExportJobStatusResponse> => {
+    const response = await apiClient.post<PaperExportJobStatusResponse>(
+      `/api/papers/${paperId}/export-pack-async/`,
+      {
+        format: options?.format ?? 'pdf',
+        batch_id: options?.batchId ?? '',
+        version_ids: options?.versionIds,
+        tiers: options?.tiers,
+        include_keys: options?.includeKeys ?? true,
+        include_drafts: options?.includeDrafts ?? true,
+        lines_per_mark: options?.linesPerMark ?? 2,
+        line_style: options?.lineStyle ?? 'dotted',
+      }
+    );
+    return response.data;
+  },
+
+  getPackExportJobStatus: async (
+    paperId: number,
+    jobId: string
+  ): Promise<PaperExportJobStatusResponse> => {
+    const response = await apiClient.get<PaperExportJobStatusResponse>(
+      `/api/papers/${paperId}/export-jobs/${jobId}/`
+    );
+    return response.data;
+  },
+
+  cancelPackExportJob: async (paperId: number, jobId: string): Promise<{ status: string }> => {
+    const response = await apiClient.post<{ status: string }>(
+      `/api/papers/${paperId}/export-jobs/${jobId}/cancel/`
+    );
+    return response.data;
+  },
+
+  downloadPackExportJobFile: async (
+    paperId: number,
+    jobId: string,
+    fallbackFilename?: string
+  ): Promise<void> => {
+    const response = await apiClient.get(
+      `/api/papers/${paperId}/export-jobs/${jobId}/download/`,
+      { responseType: 'blob' }
+    );
+    triggerBlobDownload(
+      response.data,
+      'application/zip',
+      response.headers['content-disposition'],
+      fallbackFilename || `Paper_${paperId}_Print_Pack.zip`
+    );
   },
 
   deletePaper: async (id: number): Promise<{ detail: string }> => {

@@ -18,6 +18,7 @@ from .views import (
     PaperVersionPrintView,
     PaperVersionAnswerKeyView,
     PaperVersionDocxExportView,
+    PaperVersionPdfExportView,
     PaperPdfInspectView,
     PaperPdfAsyncInspectView,
     PaperPdfInspectJobStatusView,
@@ -31,6 +32,10 @@ from .views import (
     PaperTierCoverageView,
     PaperTieredDeliverView,
     PaperTieredZipExportView,
+    PaperPackAsyncExportView,
+    PaperExportJobStatusView,
+    PaperExportJobCancelView,
+    PaperExportJobDownloadView,
     PaperDeliverySummaryView,
 )
 
@@ -62,8 +67,12 @@ urlpatterns = [
     # Phase 4: Class tier-coverage check & tier-locked random dispatch
     path("papers/<int:pk>/tier-coverage/", PaperTierCoverageView.as_view(), name="paper-tier-coverage"),
     path("papers/<int:pk>/deliver-tiered/", PaperTieredDeliverView.as_view(), name="paper-deliver-tiered"),
-    # Phase 5: Multi-tier ZIP Print Pack Export & Paper Batch Delivery Summary
+    # Phase 5 + Async Disk-Backed ZIP Print Pack Export & Paper Batch Delivery Summary
     path("papers/<int:pk>/export-tiered-zip/", PaperTieredZipExportView.as_view(), name="paper-export-tiered-zip"),
+    path("papers/<int:pk>/export-pack-async/", PaperPackAsyncExportView.as_view(), name="paper-export-pack-async"),
+    path("papers/<int:pk>/export-jobs/<uuid:job_id>/", PaperExportJobStatusView.as_view(), name="paper-export-job-status"),
+    path("papers/<int:pk>/export-jobs/<uuid:job_id>/cancel/", PaperExportJobCancelView.as_view(), name="paper-export-job-cancel"),
+    path("papers/<int:pk>/export-jobs/<uuid:job_id>/download/", PaperExportJobDownloadView.as_view(), name="paper-export-job-download"),
     path("papers/<int:pk>/delivery-summary/", PaperDeliverySummaryView.as_view(), name="paper-delivery-summary"),
     # Paper versions: GET /api/papers/{id}/versions/, POST /api/papers/{id}/versions/
     path("papers/<int:pk>/versions/", PaperVersionListCreateView.as_view(), name="paper-version-list-create"),
@@ -79,8 +88,9 @@ urlpatterns = [
     path("papers/<int:pk>/versions/<int:version_pk>/print/", PaperVersionPrintView.as_view(), name="paper-version-print"),
     # Teacher Answer Key & Solution Scheme: GET /api/papers/{id}/versions/{version_id}/answer-key/
     path("papers/<int:pk>/versions/<int:version_pk>/answer-key/", PaperVersionAnswerKeyView.as_view(), name="paper-version-answer-key"),
-    # Microsoft Word (.docx) Export: GET /api/papers/{id}/versions/{version_id}/export-docx/
+    # Microsoft Word (.docx) & Direct Board PDF Exports
     path("papers/<int:pk>/versions/<int:version_pk>/export-docx/", PaperVersionDocxExportView.as_view(), name="paper-version-export-docx"),
+    path("papers/<int:pk>/versions/<int:version_pk>/export-pdf/", PaperVersionPdfExportView.as_view(), name="paper-version-export-pdf"),
     # Deliveries: GET /api/deliveries/, GET /api/deliveries/{id}/
     path("deliveries/", DeliveryListView.as_view(), name="delivery-list"),
     path("deliveries/<int:pk>/", DeliveryDetailView.as_view(), name="delivery-detail"),

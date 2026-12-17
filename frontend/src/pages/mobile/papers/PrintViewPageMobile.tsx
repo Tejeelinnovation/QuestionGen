@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { papersApi } from '../../../api/papers';
 import type { PaperPrintData } from '../../../types';
-import { Printer, ChevronLeft, FileText, Download, Edit3 } from 'lucide-react';
+import { Printer, ChevronLeft, FileDown, FileText, Download, Edit3 } from 'lucide-react';
 import { EditPaperTitleSubjectModal } from '../../papers/components/EditPaperTitleSubjectModal';
 import { PrintablePaperSheet } from '../../../components/papers/PrintablePaperSheet';
 import { Skeleton } from '../../../components/ui/skeleton';
@@ -21,6 +21,7 @@ export const PrintViewPageMobile: React.FC = () => {
   const [questionLineOverrides, setQuestionLineOverrides] = useState<Record<number, number>>({});
   const [isExportingDocx, setIsExportingDocx] = useState(false);
   const [isExportingKey, setIsExportingKey] = useState(false);
+  const [exportingPdfTarget, setExportingPdfTarget] = useState<'paper' | 'answer-key' | null>(null);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
 
   useEffect(() => {
@@ -79,6 +80,22 @@ export const PrintViewPageMobile: React.FC = () => {
     } finally {
       setIsExportingDocx(false);
       setIsExportingKey(false);
+    }
+  };
+
+  const handleExportPdf = async (target: 'paper' | 'answer-key' = 'paper') => {
+    if (exportingPdfTarget !== null) return;
+    setExportingPdfTarget(target);
+    try {
+      await papersApi.exportVersionPdf(paperId, vId, {
+        target,
+        linesPerMark,
+        overrides: questionLineOverrides,
+      });
+    } catch (err: any) {
+      alert(err.response?.data?.detail || 'Failed to generate PDF file.');
+    } finally {
+      setExportingPdfTarget(null);
     }
   };
 
@@ -174,6 +191,35 @@ export const PrintViewPageMobile: React.FC = () => {
           >
             <Edit3 className="w-3 h-3 text-forest" />
             <span>Edit</span>
+          </button>
+        </div>
+
+        {/* Direct PDF Export Buttons */}
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => void handleExportPdf('paper')}
+            disabled={exportingPdfTarget !== null}
+            id="mobile-export-pdf-btn"
+            className="py-2 px-3 rounded-card bg-forest text-white active:scale-95 transition-all text-xs font-heading font-semibold flex items-center justify-center gap-1.5 min-h-[42px] disabled:opacity-50 cursor-pointer shadow-xs"
+          >
+            <FileDown className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">
+              {exportingPdfTarget === 'paper' ? 'Building PDF...' : 'Download PDF'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleExportPdf('answer-key')}
+            disabled={exportingPdfTarget !== null}
+            id="mobile-export-key-pdf-btn"
+            className="py-2 px-3 rounded-card border border-forest/35 bg-forest/10 text-forest active:scale-95 transition-all text-xs font-heading font-semibold flex items-center justify-center gap-1.5 min-h-[42px] disabled:opacity-50 cursor-pointer shadow-xs"
+          >
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">
+              {exportingPdfTarget === 'answer-key' ? 'Building...' : 'Key PDF'}
+            </span>
           </button>
         </div>
 

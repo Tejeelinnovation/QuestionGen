@@ -4,6 +4,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Download,
+  FileDown,
   FileText,
   Info,
   Loader2,
@@ -13,8 +14,11 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { papersApi, type AsyncGenerationJob } from '../../../api/papers';
+import { useToast } from '../../../context/ToastContext';
+import { usePackExportJob } from '../../../hooks/usePackExportJob';
+import { ExportPackProgressBanner } from './ExportPackProgressBanner';
 import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
-import type { AsyncGenerationJob } from '../../../api/papers';
 import type {
   TierCoverageReport,
   TieredDeliveryDispatchResponse,
@@ -500,7 +504,40 @@ export const TieredDispatchResultBanner: React.FC<TieredDispatchResultBannerProp
   isExportingZip = false,
   onDownloadBatchZip,
 }) => {
+  const toast = useToast();
   const [includeKeysInZip, setIncludeKeysInZip] = React.useState(true);
+  const [packFormat, setPackFormat] = React.useState<'pdf' | 'docx'>('pdf');
+  const [exportingPdfKey, setExportingPdfKey] = React.useState<string | null>(null);
+  const { exportJob, isExporting: isAsyncExporting, startPackExport, cancelPackExport } =
+    usePackExportJob(paperId);
+
+  const busyZip = isExportingZip || isAsyncExporting;
+
+  const handleTriggerSinglePdf = async (versionId: number, target: 'paper' | 'answer-key') => {
+    const k = `${versionId}-${target}`;
+    if (exportingPdfKey !== null) return;
+    setExportingPdfKey(k);
+    try {
+      await papersApi.exportVersionPdf(paperId, versionId, { target });
+    } catch (err: any) {
+      toast.error(err?.response?.data?.detail || 'Failed to generate PDF.');
+    } finally {
+      setExportingPdfKey(null);
+    }
+  };
+
+  const handleTriggerBatchZip = async () => {
+    if (busyZip) return;
+    if (result.batch_id) {
+      await startPackExport({
+        format: packFormat,
+        batchId: result.batch_id,
+        includeKeys: includeKeysInZip,
+      });
+    } else if (onDownloadBatchZip) {
+      onDownloadBatchZip(includeKeysInZip);
+    }
+  };
   return (
     <div className="bg-forest text-white rounded-card p-5 sm:p-7 shadow-float space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -539,31 +576,59 @@ export const TieredDispatchResultBanner: React.FC<TieredDispatchResultBannerProp
       )}
 
       {result.mode === 'PRINT' && onDownloadBatchZip && (
-        <div className="rounded-card bg-white/10 border border-white/20 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <label className="flex items-center gap-2 text-xs text-white/90 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={includeKeysInZip}
-              onChange={(e) => setIncludeKeysInZip(e.target.checked)}
-              className="accent-lime"
-            />
-            <span>Include Teacher Answer Keys in ZIP folders</span>
-          </label>
-          <button
-            type="button"
-            disabled={isExportingZip}
-            onClick={() => onDownloadBatchZip(includeKeysInZip)}
-            className="px-4 py-2 rounded-pill bg-lime text-ink font-heading font-bold text-xs hover:bg-lime/90 transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 shrink-0"
-          >
-            {isExportingZip ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Download className="w-3.5 h-3.5" />
-            )}
-            <span>
-              {isExportingZip ? 'Bundling ZIP...' : 'Download Full Print Pack (.zip)'}
-            </span>
-          </button>
+        <div className="space-y-2.5">
+          <div className="rounded-card bg-white/10 border border-white/20 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="inline-flex items-center border border-white/25 rounded-pill overflow-hidden bg-white/10">
+                {(['pdf', 'docx'] as const).map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    onClick={() => setPackFormat(fmt)}
+                    className={`px-2.5 py-1 text-[11px] font-heading font-bold uppercase cursor-pointer transition-colors ${
+                      packFormat === fmt
+                        ? 'bg-lime text-ink'
+                        : 'text-white/80 hover:bg-white/10'
+                    }`}
+                  >
+                    {fmt}
+                  </button>
+                ))}
+              </div>
+              <label className="flex items-center gap-2 text-xs text-white/90 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeKeysInZip}
+                  onChange={(e) => setIncludeKeysInZip(e.target.checked)}
+                  className="accent-lime"
+                />
+                <span>Include Answer Keys</span>
+              </label>
+            </div>
+            <button
+              type="button"
+              disabled={busyZip}
+              onClick={() => void handleTriggerBatchZip()}
+              className="px-4 py-2 rounded-pill bg-lime text-ink font-heading font-bold text-xs hover:bg-lime/90 transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 shrink-0"
+            >
+              {busyZip ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {busyZip
+                  ? 'Bundling ZIP...'
+                  : `Download Full ${packFormat.toUpperCase()} Print Pack (.zip)`}
+              </span>
+            </button>
+          </div>
+          <ExportPackProgressBanner
+            job={exportJob}
+            isExporting={isAsyncExporting}
+            onCancel={() => void cancelPackExport()}
+            variant="dark"
+          />
         </div>
       )}
 
@@ -611,18 +676,36 @@ export const TieredDispatchResultBanner: React.FC<TieredDispatchResultBannerProp
                   </Link>
                   <button
                     type="button"
-                    disabled={exportingKey === `${d.paper_version}-paper`}
-                    onClick={() => onExportDocx(d.paper_version, 'paper')}
+                    disabled={exportingPdfKey !== null}
+                    onClick={() => void handleTriggerSinglePdf(d.paper_version, 'paper')}
                     className="px-2.5 py-1 rounded-pill bg-surface text-ink text-[11px] font-heading font-semibold hover:bg-bg inline-flex items-center gap-1 cursor-pointer disabled:opacity-55"
                   >
+                    <FileDown className="w-3 h-3 text-forest" />
+                    <span>Paper .pdf</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingPdfKey !== null}
+                    onClick={() => void handleTriggerSinglePdf(d.paper_version, 'answer-key')}
+                    className="px-2.5 py-1 rounded-pill bg-white/15 text-white text-[11px] font-heading font-semibold hover:bg-white/25 inline-flex items-center gap-1 cursor-pointer disabled:opacity-55"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>Key .pdf</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingKey === `${d.paper_version}-paper`}
+                    onClick={() => onExportDocx(d.paper_version, 'paper')}
+                    className="px-2.5 py-1 rounded-pill bg-white/10 text-white/90 text-[11px] font-heading font-semibold hover:bg-white/20 inline-flex items-center gap-1 cursor-pointer disabled:opacity-55"
+                  >
                     <FileText className="w-3 h-3" />
-                    <span>Paper .docx</span>
+                    <span>.docx</span>
                   </button>
                   <button
                     type="button"
                     disabled={exportingKey === `${d.paper_version}-answer-key`}
                     onClick={() => onExportDocx(d.paper_version, 'answer-key')}
-                    className="px-2.5 py-1 rounded-pill bg-white/15 text-white text-[11px] font-heading font-semibold hover:bg-white/25 inline-flex items-center gap-1 cursor-pointer disabled:opacity-55"
+                    className="px-2.5 py-1 rounded-pill bg-white/10 text-white/90 text-[11px] font-heading font-semibold hover:bg-white/20 inline-flex items-center gap-1 cursor-pointer disabled:opacity-55"
                   >
                     <Download className="w-3 h-3" />
                     <span>Key .docx</span>

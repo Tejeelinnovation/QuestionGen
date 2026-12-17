@@ -19,7 +19,7 @@ Teacher Question Workflow Endpoints:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, List, Optional, Tuple
 
 import logging
 import os
@@ -47,7 +47,9 @@ from .models import (
     Delivery,
     DeliveryMode,
     DeliveryStatus,
+    GenerationJobStatus,
     Paper,
+    PaperExportJob,
     PaperStatus,
     PaperVersion,
     VersionStatus,
@@ -1131,6 +1133,80 @@ class PaperVersionDocxExportView(APIView):
         return response
 
 
+class PaperVersionPdfExportView(APIView):
+    """
+    GET /api/papers/{id}/versions/{version_id}/export-pdf/
+
+    Downloads an individual PaperVersion (or its Answer Key) as a compact,
+    board-grade A4 PDF built with PyMuPDF Story + font subsetting (~25-60 KB, <5 MB RAM).
+    Query Parameters:
+    - target: 'paper' (default) or 'answer-key'
+    - lines_per_mark: integer (default: 2)
+    - overrides: JSON-encoded dict of {question_id: line_count}
+    - line_style: 'dotted' (default), 'dashed', or 'solid'
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk, version_pk):
+        import json
+
+        paper = get_scoped_papers(request.user).filter(pk=pk).first()
+        if not paper:
+            return Response({"detail": "Paper not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        version = paper.versions.filter(pk=version_pk).first()
+        if not version:
+            return Response({"detail": "Paper version not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        target = request.query_params.get("target", "paper").lower().strip()
+        if target == "answer-key" and not (
+            request.user.has_capability("CREATE_PAPER") or request.user.has_capability("ASSIGN_TEST")
+        ):
+            return Response(
+                {"detail": "You do not have permission to download answer keys."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        try:
+            lines_per_mark = max(0, min(6, int(request.query_params.get("lines_per_mark", 2))))
+        except (ValueError, TypeError):
+            lines_per_mark = 2
+
+        line_style = request.query_params.get("line_style", "dotted")
+        raw_overrides = request.query_params.get("overrides", "{}")
+        try:
+            overrides = json.loads(raw_overrides) if isinstance(raw_overrides, str) else dict(raw_overrides)
+        except Exception:
+            overrides = {}
+
+        from .docx_export import ExamPaperDocxService
+        from .pdf_export import ExamPaperPdfService
+
+        clean_title = ExamPaperDocxService.clean_paper_title(paper.title, subjects=paper.subjects)
+        safe_title = re.sub(r"[^a-zA-Z0-9_\-]+", "_", clean_title).strip("_")
+        safe_title = re.sub(r"_+", "_", safe_title) or "Exam"
+        v_safe = re.sub(r"[^a-zA-Z0-9_\-]+", "_", str(version.version_label)).strip("_") or str(version.pk)
+
+        service = ExamPaperPdfService()
+        if target == "answer-key":
+            buf = service.generate_answer_key(version)
+            filename = f"{safe_title}_v{v_safe}_Answer_Key.pdf"
+        else:
+            buf = service.generate_student_paper(
+                version=version,
+                lines_per_mark=lines_per_mark,
+                question_line_overrides=overrides,
+                line_style=line_style,
+            )
+            filename = f"{safe_title}_v{v_safe}_Question_Paper.pdf"
+
+        response = HttpResponse(buf.getvalue(), content_type="application/pdf")
+        response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        response["X-Filename"] = filename
+        return response
+
+
 
 # ---------------------------------------------------------------------------
 # 10. Deliveries List & Detail Views
@@ -1766,29 +1842,81 @@ class PaperTieredDeliverView(APIView):
         )
 
 
+def _resolve_export_versions(
+    paper: Paper,
+    *,
+    batch_id: str = "",
+    raw_vids: Any = None,
+    raw_tiers: Any = None,
+    include_drafts: bool = False,
+) -> Tuple[Optional[List[PaperVersion]], Optional[str]]:
+    """
+    Shared version resolution helper for both synchronous and async ZIP print packs.
+    Returns `(versions_list, error_detail_or_none)`.
+    """
+    qs = paper.versions.select_related("paper", "paper__school").order_by("proficiency_tier", "variant_index", "id")
+
+    batch_clean = (batch_id or "").strip()
+    if batch_clean:
+        try:
+            batch_ver_ids = list(
+                Delivery.objects.filter(
+                    paper_version__paper=paper,
+                    batch_id=batch_clean,
+                ).values_list("paper_version_id", flat=True)
+            )
+        except Exception:
+            return None, "Invalid batch_id UUID."
+        qs = qs.filter(id__in=batch_ver_ids)
+    else:
+        parsed_vids: List[int] = []
+        if isinstance(raw_vids, (list, tuple)):
+            for x in raw_vids:
+                if str(x).strip().isdigit():
+                    parsed_vids.append(int(str(x).strip()))
+        elif isinstance(raw_vids, str) and raw_vids.strip():
+            parsed_vids = [int(x.strip()) for x in raw_vids.split(",") if x.strip().isdigit()]
+
+        if parsed_vids:
+            qs = qs.filter(id__in=parsed_vids)
+        elif not include_drafts:
+            finalized_qs = qs.filter(status=VersionStatus.FINALIZED)
+            if finalized_qs.exists():
+                qs = finalized_qs
+
+        parsed_tiers: List[int] = []
+        if isinstance(raw_tiers, (list, tuple)):
+            for x in raw_tiers:
+                if str(x).strip().isdigit():
+                    parsed_tiers.append(int(str(x).strip()))
+        elif isinstance(raw_tiers, str) and raw_tiers.strip():
+            parsed_tiers = [int(x.strip()) for x in raw_tiers.split(",") if x.strip().isdigit()]
+
+        if parsed_tiers:
+            qs = qs.filter(proficiency_tier__in=parsed_tiers)
+
+    return list(qs), None
+
+
 class PaperTieredZipExportView(APIView):
     """
     GET /api/papers/{id}/export-tiered-zip/
 
-    Bundles customizable multi-tier paraphrased PaperVersions into an organized ZIP
-    containing Microsoft Word (.docx) Question Papers and optional Answer Keys.
+    Disk-backed ZIP Print Pack export (supports format=pdf or format=docx).
     Query params:
+    - pack_format: 'docx' (default for legacy callers) or 'pdf'
     - batch_id: optional UUID of a tiered Delivery batch
     - version_ids: optional comma-separated PaperVersion IDs
     - tiers: optional comma-separated tiers (e.g. '2,5,6,10')
     - include_keys: '1' (default) or '0'
     - lines_per_mark: integer (default 2)
+    - line_style: 'dotted' (default), 'dashed', or 'solid'
     """
 
     permission_classes = [IsAuthenticated]
 
     def get(self, request, pk):
-        import gc
-        import io
-        import zipfile
-        from django.http import HttpResponse
-        from users.tiers import get_proficiency_label
-        from .docx_export import ExamPaperDocxService
+        from .services.pack_export import build_print_pack_zip_to_disk
 
         paper = get_scoped_papers(request.user).filter(pk=pk).first()
         if not paper:
@@ -1800,88 +1928,248 @@ class PaperTieredZipExportView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        qs = paper.versions.order_by("proficiency_tier", "variant_index", "id")
-
-        batch_id = (request.query_params.get("batch_id") or "").strip()
-        if batch_id:
-            try:
-                batch_ver_ids = list(
-                    Delivery.objects.filter(
-                        paper_version__paper=paper,
-                        batch_id=batch_id,
-                    ).values_list("paper_version_id", flat=True)
-                )
-            except Exception:
-                return Response({"detail": "Invalid batch_id UUID."}, status=status.HTTP_400_BAD_REQUEST)
-            qs = qs.filter(id__in=batch_ver_ids)
-        else:
-            raw_vids = (request.query_params.get("version_ids") or "").strip()
-            if raw_vids:
-                vids = [int(x.strip()) for x in raw_vids.split(",") if x.strip().isdigit()]
-                qs = qs.filter(id__in=vids)
-            else:
-                qs = qs.filter(status=VersionStatus.FINALIZED)
-
-            raw_tiers = (request.query_params.get("tiers") or "").strip()
-            if raw_tiers:
-                tier_nums = [int(x.strip()) for x in raw_tiers.split(",") if x.strip().isdigit()]
-                if tier_nums:
-                    qs = qs.filter(proficiency_tier__in=tier_nums)
-
-        versions = list(qs[:60])
+        versions, err = _resolve_export_versions(
+            paper,
+            batch_id=request.query_params.get("batch_id") or "",
+            raw_vids=request.query_params.get("version_ids") or "",
+            raw_tiers=request.query_params.get("tiers") or "",
+            include_drafts=str(request.query_params.get("include_drafts", "0")).lower() in ("1", "true", "yes"),
+        )
+        if err:
+            return Response({"detail": err}, status=status.HTTP_400_BAD_REQUEST)
         if not versions:
             return Response(
                 {"detail": "No matching paper versions found for ZIP print pack export."},
                 status=status.HTTP_404_NOT_FOUND,
             )
 
+        export_format = (
+            request.query_params.get("pack_format")
+            or request.query_params.get("export_format")
+            or "docx"
+        ).lower().strip()
         include_keys = str(request.query_params.get("include_keys", "1")).lower() not in ("0", "false", "no")
         try:
             lines_per_mark = max(0, min(6, int(request.query_params.get("lines_per_mark", 2))))
-        except (TypeError, ValueError):
+        except (ValueError, TypeError):
             lines_per_mark = 2
+        line_style = request.query_params.get("line_style", "dotted")
 
-        service = ExamPaperDocxService()
-        clean_title = service.clean_paper_title(paper.title, subjects=paper.subjects)
-        safe_title = re.sub(r"[^a-zA-Z0-9_\-]+", "_", clean_title).strip("_")
-        safe_title = re.sub(r"_+", "_", safe_title) or "Exam"
+        zip_path, zip_filename, _ = build_print_pack_zip_to_disk(
+            paper=paper,
+            versions=versions,
+            export_format=export_format,
+            include_keys=include_keys,
+            lines_per_mark=lines_per_mark,
+            line_style=line_style,
+        )
+        try:
+            with open(zip_path, "rb") as zf_in:
+                payload = zf_in.read()
+        finally:
+            if os.path.exists(zip_path):
+                try:
+                    os.remove(zip_path)
+                except OSError:
+                    pass
 
-        zip_buf = io.BytesIO()
-        with zipfile.ZipFile(zip_buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for ver in versions:
-                if ver.proficiency_tier is not None:
-                    safe_label = re.sub(r"[^a-zA-Z0-9]+", "_", get_proficiency_label(ver.proficiency_tier)).strip("_")
-                    folder = f"Tier_{int(ver.proficiency_tier):02d}_{safe_label}"
-                else:
-                    folder = "Standard_Versions"
-
-                paper_buf = service.generate_student_paper(
-                    version=ver,
-                    lines_per_mark=lines_per_mark,
-                )
-                zf.writestr(
-                    f"{folder}/{safe_title}_v{ver.version_label}_Question_Paper.docx",
-                    paper_buf.getvalue(),
-                )
-                del paper_buf
-
-                if include_keys:
-                    key_buf = service.generate_answer_key(ver)
-                    zf.writestr(
-                        f"{folder}/{safe_title}_v{ver.version_label}_Answer_Key.docx",
-                        key_buf.getvalue(),
-                    )
-                    del key_buf
-
-        payload = zip_buf.getvalue()
-        zip_buf.close()
-        gc.collect()
-
-        zip_filename = f"{safe_title}_Tiered_Print_Pack.zip"
         response = HttpResponse(payload, content_type="application/zip")
         response["Content-Disposition"] = f'attachment; filename="{zip_filename}"'
         response["X-Filename"] = zip_filename
         return response
+
+
+class PaperPackAsyncExportView(APIView):
+    """
+    POST /api/papers/{id}/export-pack-async/
+
+    Starts a low-RAM background PaperExportJob writing PDFs (or DOCXs) sequentially
+    onto disk so 50-100+ sets never exhaust Render RAM or hit HTTP request timeouts.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        from .services.pack_export import AsyncPackExportRunner
+
+        paper = get_scoped_papers(request.user).filter(pk=pk).first()
+        if not paper:
+            return Response({"detail": "Paper not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not request.user.has_capability("CREATE_PAPER") and not request.user.has_capability("ASSIGN_TEST"):
+            return Response(
+                {"detail": "You do not have permission to export print packs."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        data = request.data or {}
+        versions, err = _resolve_export_versions(
+            paper,
+            batch_id=str(data.get("batch_id") or ""),
+            raw_vids=data.get("version_ids"),
+            raw_tiers=data.get("tiers"),
+            include_drafts=bool(data.get("include_drafts", True)),
+        )
+        if err:
+            return Response({"detail": err}, status=status.HTTP_400_BAD_REQUEST)
+        if not versions:
+            return Response(
+                {"detail": "No matching paper versions found to bundle."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        export_format = str(data.get("format") or "pdf").lower().strip()
+        if export_format not in ("pdf", "docx"):
+            export_format = "pdf"
+        include_keys = bool(data.get("include_keys", True))
+        try:
+            lines_per_mark = max(0, min(6, int(data.get("lines_per_mark", 2))))
+        except (ValueError, TypeError):
+            lines_per_mark = 2
+        line_style = str(data.get("line_style") or "dotted")
+
+        job = AsyncPackExportRunner.start_job(
+            paper=paper,
+            user=request.user,
+            versions=versions,
+            export_format=export_format,
+            include_keys=include_keys,
+            lines_per_mark=lines_per_mark,
+            line_style=line_style,
+        )
+        return Response(
+            {
+                "job_id": str(job.id),
+                "paper_id": paper.id,
+                "status": job.status,
+                "export_format": job.export_format,
+                "total_items": job.total_items,
+                "completed_items": 0,
+                "progress_percent": 0,
+                "current_stage": job.current_stage,
+            },
+            status=status.HTTP_202_ACCEPTED,
+        )
+
+
+class PaperExportJobStatusView(APIView):
+    """GET /api/papers/{id}/export-jobs/{job_id}/"""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk, job_id):
+        paper = get_scoped_papers(request.user).filter(pk=pk).first()
+        if not paper:
+            return Response({"detail": "Paper not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        job = PaperExportJob.objects.filter(pk=job_id, paper=paper).first()
+        if not job:
+            return Response({"detail": "Export job not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if job.status in (GenerationJobStatus.QUEUED, GenerationJobStatus.RUNNING):
+            last_hb = job.updated_at or job.started_at or job.created_at
+            stale_sec = (timezone.now() - last_hb).total_seconds() if last_hb else 0
+            if stale_sec > 240:
+                job.status = GenerationJobStatus.FAILED
+                job.error_message = "Export interrupted due to server restart. Please try again."
+                job.current_stage = "Interrupted (server restarted)."
+                job.completed_at = timezone.now()
+                job.save(update_fields=["status", "error_message", "current_stage", "completed_at", "updated_at"])
+
+        total = max(1, job.total_items)
+        pct = 100 if job.status == GenerationJobStatus.COMPLETED else min(99, int((job.completed_items / total) * 100))
+        return Response(
+            {
+                "job_id": str(job.id),
+                "paper_id": paper.id,
+                "status": job.status,
+                "export_format": job.export_format,
+                "total_items": job.total_items,
+                "completed_items": job.completed_items,
+                "progress_percent": pct,
+                "current_stage": job.current_stage,
+                "filename": job.filename,
+                "file_size_bytes": job.file_size_bytes,
+                "error_message": job.error_message,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class PaperExportJobCancelView(APIView):
+    """POST /api/papers/{id}/export-jobs/{job_id}/cancel/"""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk, job_id):
+        paper = get_scoped_papers(request.user).filter(pk=pk).first()
+        if not paper:
+            return Response({"detail": "Paper not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        job = PaperExportJob.objects.filter(pk=job_id, paper=paper).first()
+        if not job:
+            return Response({"detail": "Export job not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if job.status in (GenerationJobStatus.QUEUED, GenerationJobStatus.RUNNING):
+            job.status = GenerationJobStatus.CANCELLED
+            job.current_stage = "Export cancelled by user."
+            job.completed_at = timezone.now()
+            job.save(update_fields=["status", "current_stage", "completed_at", "updated_at"])
+
+        if job.file_path and os.path.exists(job.file_path):
+            try:
+                os.remove(job.file_path)
+            except OSError:
+                pass
+
+        return Response(
+            {"job_id": str(job.id), "status": job.status, "current_stage": job.current_stage},
+            status=status.HTTP_200_OK,
+        )
+
+
+class PaperExportJobDownloadView(APIView):
+    """
+    GET /api/papers/{id}/export-jobs/{job_id}/download/
+
+    Streams the completed on-disk ZIP file in 64 KB chunks via FileResponse so Render
+    memory stays near zero regardless of how many PDF sets are bundled.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk, job_id):
+        from django.http import FileResponse
+
+        paper = get_scoped_papers(request.user).filter(pk=pk).first()
+        if not paper:
+            return Response({"detail": "Paper not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        job = PaperExportJob.objects.filter(pk=job_id, paper=paper).first()
+        if not job:
+            return Response({"detail": "Export job not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if job.status != GenerationJobStatus.COMPLETED:
+            return Response(
+                {"detail": f"Export is not ready yet (status: {job.status})."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        if not job.file_path or not os.path.exists(job.file_path):
+            return Response(
+                {"detail": "Export file has expired or server restarted. Please bundle again."},
+                status=status.HTTP_410_GONE,
+            )
+
+        filename = job.filename or f"Paper_{paper.id}_Print_Pack.zip"
+        resp = FileResponse(
+            open(job.file_path, "rb"),
+            as_attachment=True,
+            filename=filename,
+            content_type="application/zip",
+        )
+        resp["X-Filename"] = filename
+        return resp
 
 
 class PaperDeliverySummaryView(APIView):
