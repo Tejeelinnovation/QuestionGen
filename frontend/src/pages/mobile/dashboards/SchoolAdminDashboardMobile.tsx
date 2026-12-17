@@ -7,6 +7,9 @@ import type { User, Delivery, School } from '../../../types';
 import { getStaggerDelay, MOTION } from '../../../lib/motion';
 import { UpdateUserModal } from '../../../components/users/UpdateUserModal';
 import { CreateUserDrawer } from '../../../components/users/CreateUserDrawer';
+import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
+import { StudentProgressionStatusChips } from '../../../components/users/StudentProgressionStatusChips';
+import { StudentProgressionModal } from '../../../components/users/StudentProgressionModal';
 import { BulkImportModal } from '../../../components/schools/BulkImportModal';
 import { Pagination } from '../../../components/ui/pagination';
 import { PhoneInput } from '../../../components/ui/phone-input';
@@ -27,6 +30,7 @@ import {
   X,
   Eye,
   EyeOff,
+  TrendingUp,
 } from 'lucide-react';
 import {
   SkeletonFacultyRoster,
@@ -45,6 +49,7 @@ export const SchoolAdminDashboardMobile: React.FC = () => {
   const [isLoadingDeliveries, setIsLoadingDeliveries] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [editUserId, setEditUserId] = useState<number | null>(null);
+  const [progressionStudentId, setProgressionStudentId] = useState<number | null>(null);
   const [isCreateStudentOpen, setIsCreateStudentOpen] = useState(false);
   const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
   const [bulkImportRole, setBulkImportRole] = useState<'student' | 'teacher'>('student');
@@ -703,18 +708,37 @@ export const SchoolAdminDashboardMobile: React.FC = () => {
                         <span className="pill pill-lime text-[10px] py-0.5">Student</span>
                       </div>
                     </div>
-                    <div className="flex items-center justify-between pt-2 border-t border-border/50 text-xs">
-                      <div className="text-xs text-ink/60 font-mono truncate max-w-[170px]">
-                        @{s.username} {s.email && `• ${s.email}`} {s.mobile_number && `• ${s.mobile_number}`}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <ProficiencyBadge
+                        tier={s.proficiency_tier}
+                        label={s.proficiency_label}
+                        showOrder
+                        compact
+                      />
+                      <StudentProgressionStatusChips student={s} compact />
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/50 text-xs">
+                      <div className="text-xs text-ink/60 font-mono truncate max-w-[140px]">
+                        @{s.username}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setEditUserId(s.id)}
-                        className="px-2.5 py-1.5 rounded-pill border border-border bg-bg text-ink text-xs font-heading font-semibold flex items-center gap-1 active:scale-95 transition-transform cursor-pointer"
-                      >
-                        <Edit2 className="w-3 h-3" />
-                        <span>Edit & Perms</span>
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setProgressionStudentId(s.id)}
+                          className="px-2.5 py-1.5 rounded-pill border border-border bg-bg text-ink text-xs font-heading font-semibold flex items-center gap-1 active:scale-95 transition-transform cursor-pointer"
+                        >
+                          <TrendingUp className="w-3 h-3 text-forest" />
+                          <span>Growth</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditUserId(s.id)}
+                          className="px-2.5 py-1.5 rounded-pill border border-border bg-bg text-ink text-xs font-heading font-semibold flex items-center gap-1 active:scale-95 transition-transform cursor-pointer"
+                        >
+                          <Edit2 className="w-3 h-3" />
+                          <span>Edit</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
@@ -825,6 +849,15 @@ export const SchoolAdminDashboardMobile: React.FC = () => {
         isOpen={editUserId !== null}
         onClose={() => setEditUserId(null)}
         onUserUpdated={() => fetchUsers()}
+      />
+
+      <StudentProgressionModal
+        studentId={progressionStudentId}
+        isOpen={progressionStudentId !== null}
+        onClose={() => setProgressionStudentId(null)}
+        onStudentUpdated={(updated) =>
+          setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)))
+        }
       />
 
       {/* Excel Bulk Provisioning Modal */}

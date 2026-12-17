@@ -8,6 +8,7 @@ import type {
   SchoolUpdateInput,
   PaginatedResponse,
   UserStats,
+  StudentProgressionHistoryResponse,
 } from '../types';
 
 export interface UserQueryParams {
@@ -122,6 +123,22 @@ export const usersApi = {
     return {
       ...response.data,
       users: (response.data.users || []).map(normalizeUser),
+    };
+  },
+
+  toggleTierLock: async (userId: number, tierLocked?: boolean): Promise<User> => {
+    const body = tierLocked !== undefined ? { tier_locked: tierLocked } : {};
+    const response = await apiClient.post<User>(`/api/users/${userId}/toggle-tier-lock/`, body);
+    return normalizeUser(response.data);
+  },
+
+  getProgressionHistory: async (userId: number): Promise<StudentProgressionHistoryResponse> => {
+    const response = await apiClient.get<StudentProgressionHistoryResponse>(
+      `/api/users/${userId}/progression-history/`
+    );
+    return {
+      ...response.data,
+      student: normalizeUser(response.data.student),
     };
   },
 

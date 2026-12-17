@@ -9,8 +9,8 @@ from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 
 from schools.models import ClassSection, School
-from .models import Capability, CapabilityName, User, UserCapability
-from .tiers import DEFAULT_PROFICIENCY_TIER
+from .models import Capability, CapabilityName, TierProgressionLog, User, UserCapability
+from .tiers import DEFAULT_PROFICIENCY_TIER, get_proficiency_label
 
 
 # ---------------------------------------------------------------------------
@@ -147,6 +147,8 @@ class UserSerializer(serializers.ModelSerializer):
     school_board = serializers.SerializerMethodField()
     school_curriculum = serializers.SerializerMethodField()
     proficiency_label = serializers.CharField(read_only=True)
+    next_proficiency_label = serializers.SerializerMethodField()
+    latest_progression_event = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -170,6 +172,14 @@ class UserSerializer(serializers.ModelSerializer):
             "primary_subject",
             "proficiency_tier",
             "proficiency_label",
+            "next_proficiency_label",
+            "tier_locked",
+            "tier_streak_up",
+            "tier_streak_down",
+            "tier_exams_since_change",
+            "tier_support_flag",
+            "tier_last_changed_at",
+            "latest_progression_event",
             "created_by",
             "created_by_username",
             "role",
@@ -179,6 +189,35 @@ class UserSerializer(serializers.ModelSerializer):
             "date_joined",
         ]
         read_only_fields = fields
+
+    def get_next_proficiency_label(self, obj) -> str | None:
+        tier = int(getattr(obj, "proficiency_tier", 1) or 1)
+        if tier >= 10:
+            return None
+        return get_proficiency_label(tier + 1)
+
+    def get_latest_progression_event(self, obj):
+        if getattr(obj, "role", "") and obj.role.lower() != "student":
+            return None
+        log = (
+            obj.tier_progression_logs.select_related("trigger_attempt__delivery__paper_version__paper")
+            .order_by("-created_at", "-id")
+            .first()
+        )
+        if not log:
+            return None
+        return {
+            "id": log.id,
+            "from_tier": log.from_tier,
+            "from_label": get_proficiency_label(log.from_tier),
+            "to_tier": log.to_tier,
+            "to_label": get_proficiency_label(log.to_tier),
+            "direction": log.direction,
+            "reason": log.reason,
+            "exam_percentage": float(log.exam_percentage) if log.exam_percentage is not None else None,
+            "rolling_average": float(log.rolling_average) if log.rolling_average is not None else None,
+            "created_at": log.created_at.isoformat() if log.created_at else None,
+        }
 
     def get_school_board(self, obj) -> str:
         if obj.school and isinstance(obj.school.config, dict):
@@ -421,6 +460,7 @@ class UpdateUserSerializer(serializers.ModelSerializer):
         max_value=10,
         required=False,
     )
+    tier_locked = serializers.BooleanField(required=False)
 
     class Meta:
         model = User
@@ -432,6 +472,7 @@ class UpdateUserSerializer(serializers.ModelSerializer):
             "class_section",
             "primary_subject",
             "proficiency_tier",
+            "tier_locked",
             "is_active",
         ]
 
@@ -454,6 +495,55 @@ class UpdateUserSerializer(serializers.ModelSerializer):
                         }
                     )
         return attrs
+
+
+class TierProgressionLogSerializer(serializers.ModelSerializer):
+    """Read-only serializer for student tier transition timeline."""
+
+    from_label = serializers.SerializerMethodField()
+    to_label = serializers.SerializerMethodField()
+    direction_display = serializers.CharField(source="get_direction_display", read_only=True)
+    changed_by_username = serializers.CharField(
+        source="changed_by.username", read_only=True, default=None
+    )
+    paper_title = serializers.SerializerMethodField()
+
+    class Meta:
+        model = TierProgressionLog
+        fields = [
+            "id",
+            "from_tier",
+            "from_label",
+            "to_tier",
+            "to_label",
+            "direction",
+            "direction_display",
+            "reason",
+            "trigger_attempt",
+            "paper_title",
+            "changed_by",
+            "changed_by_username",
+            "exam_percentage",
+            "rolling_average",
+            "streak_count",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+    def get_from_label(self, obj) -> str:
+        return get_proficiency_label(obj.from_tier)
+
+    def get_to_label(self, obj) -> str:
+        return get_proficiency_label(obj.to_tier)
+
+    def get_paper_title(self, obj) -> str | None:
+        att = getattr(obj, "trigger_attempt", None)
+        if not att:
+            return None
+        try:
+            return att.delivery.paper_version.paper.title
+        except AttributeError:
+            return None
 
 
 class BulkTierUpdateSerializer(serializers.Serializer):

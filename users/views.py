@@ -41,7 +41,7 @@ from core.throttles import AuthRateThrottle
 
 logger = logging.getLogger(__name__)
 from .demo_service import consume_demo_ticket, generate_demo_ticket
-from .models import Capability, CapabilityName, User, UserCapability
+from .models import Capability, CapabilityName, TierProgressionLog, User, UserCapability
 from .permissions import (
     HasCapability,
     IsWithinCreatedByScope,
@@ -56,6 +56,7 @@ from .serializers import (
     LoginSerializer,
     PasswordResetConfirmSerializer,
     PasswordResetRequestSerializer,
+    TierProgressionLogSerializer,
     UpdateUserSerializer,
     UserSerializer,
 )
@@ -805,7 +806,23 @@ class UserViewSet(ScopedUserQuerysetMixin, viewsets.GenericViewSet):
 
         serializer = UpdateUserSerializer(user, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
-        serializer.save()
+
+        old_tier = int(user.proficiency_tier or 1)
+        validated = dict(serializer.validated_data)
+        requested_tier = validated.pop("proficiency_tier", None)
+
+        for attr, value in validated.items():
+            setattr(user, attr, value)
+        user.save()
+
+        if requested_tier is not None and int(requested_tier) != old_tier:
+            from attempts.progression import record_manual_tier_change
+
+            record_manual_tier_change(
+                student=user,
+                new_tier=int(requested_tier),
+                changed_by=request.user,
+            )
 
         log_action(
             request.user,
@@ -813,6 +830,7 @@ class UserViewSet(ScopedUserQuerysetMixin, viewsets.GenericViewSet):
             user,
             metadata={"changed_fields": list(serializer.validated_data.keys())},
         )
+        user.refresh_from_db()
         return Response(UserSerializer(user, context={"request": request}).data)
 
     # ------------------------------------------------------------------
@@ -872,7 +890,18 @@ class UserViewSet(ScopedUserQuerysetMixin, viewsets.GenericViewSet):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-        User.objects.filter(pk__in=[t.pk for t in targets]).update(proficiency_tier=new_tier)
+        from django.db import transaction
+        from attempts.progression import record_manual_tier_change
+
+        with transaction.atomic():
+            for t in targets:
+                record_manual_tier_change(
+                    student=t,
+                    new_tier=new_tier,
+                    changed_by=caller,
+                    reason=f"Class/group tier updated by {caller.username}.",
+                )
+
         log_action(
             caller,
             "user.bulk_tier_updated",
@@ -889,6 +918,127 @@ class UserViewSet(ScopedUserQuerysetMixin, viewsets.GenericViewSet):
                 "updated_count": len(targets),
                 "proficiency_tier": new_tier,
                 "users": UserSerializer(updated_qs, many=True, context={"request": request}).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    # ------------------------------------------------------------------
+    # toggle_tier_lock — POST /api/users/{id}/toggle-tier-lock/
+    # ------------------------------------------------------------------
+
+    @action(detail=True, methods=["post"], url_path="toggle-tier-lock")
+    def toggle_tier_lock(self, request, pk=None):
+        """
+        Pause or resume automated tier progression for a scoped student.
+        Optional body: {"tier_locked": true|false}. Defaults to toggling current state.
+        """
+        caller = request.user
+        allowed = (
+            caller.is_superuser
+            or caller.has_capability(CapabilityName.CREATE_SCHOOL)
+            or caller.has_capability(CapabilityName.CREATE_SCHOOL_ADMIN)
+            or caller.has_capability(CapabilityName.VIEW_SCHOOL_WIDE_CONTROLS)
+            or caller.has_capability(CapabilityName.CREATE_STUDENT)
+        )
+        if not allowed:
+            return Response(
+                {"detail": "You do not have permission to lock or unlock student progression."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        target = self._get_scoped_user(request, pk)
+        if isinstance(target, Response):
+            return target
+        for perm in [IsWithinSchoolScope(), IsWithinCreatedByScope()]:
+            if not perm.has_object_permission(request, self, target):
+                return Response({"detail": perm.message}, status=status.HTTP_403_FORBIDDEN)
+
+        if target.role_label != "Student":
+            return Response(
+                {"detail": f"User '@{target.username}' is not a Student."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        raw_lock = request.data.get("tier_locked") if isinstance(request.data, dict) else None
+        if raw_lock is None:
+            new_lock = not bool(target.tier_locked)
+        else:
+            new_lock = bool(raw_lock)
+
+        target.tier_locked = new_lock
+        target.save(update_fields=["tier_locked"])
+        log_action(
+            caller,
+            "user.tier_lock_toggled",
+            target,
+            metadata={"student_id": target.id, "tier_locked": new_lock},
+        )
+        return Response(UserSerializer(target, context={"request": request}).data, status=status.HTTP_200_OK)
+
+    # ------------------------------------------------------------------
+    # progression_history — GET /api/users/{id}/progression-history/
+    # ------------------------------------------------------------------
+
+    @action(detail=True, methods=["get"], url_path="progression-history")
+    def progression_history(self, request, pk=None):
+        """
+        Return full automated/manual tier progression logs and recent evaluated attempts
+        for a student. Accessible to the student themselves or scoped teachers/admins.
+        """
+        caller = request.user
+        is_self = str(caller.id) == str(pk)
+        if is_self:
+            target = caller
+        else:
+            target = self._get_scoped_user(request, pk)
+            if isinstance(target, Response):
+                return target
+            for perm in [IsWithinSchoolScope(), IsWithinCreatedByScope()]:
+                if not perm.has_object_permission(request, self, target):
+                    return Response({"detail": perm.message}, status=status.HTTP_403_FORBIDDEN)
+
+        from attempts.models import Attempt, AttemptStatus
+        from attempts.progression import compute_rolling_weighted_average
+
+        logs = TierProgressionLog.objects.filter(student=target).select_related(
+            "changed_by",
+            "trigger_attempt__delivery__paper_version__paper",
+        )[:25]
+
+        recent_attempts = (
+            Attempt.objects.filter(student=target, status=AttemptStatus.EVALUATED)
+            .select_related("delivery__paper_version__paper")
+            .order_by("-submitted_at", "-id")[:10]
+        )
+        attempts_payload = []
+        for att in recent_attempts:
+            max_s = float(att.max_score or 0)
+            sc = float(att.score or 0)
+            pct = round((sc / max_s) * 100.0, 1) if max_s > 0 else 0.0
+            attempts_payload.append({
+                "id": att.id,
+                "paper_title": getattr(getattr(att.delivery.paper_version, "paper", None), "title", ""),
+                "version_label": getattr(att.delivery.paper_version, "version_label", ""),
+                "version_tier": getattr(att.delivery.paper_version, "proficiency_tier", None),
+                "score": sc,
+                "max_score": max_s,
+                "percentage": pct,
+                "warning_count": att.warning_count,
+                "submitted_at": att.submitted_at.isoformat() if att.submitted_at else None,
+                "progression_outcome": att.progression_outcome or {},
+            })
+
+        rolling_avg = compute_rolling_weighted_average(
+            target,
+            max_attempts=min(5, max(1, target.tier_exams_since_change or 1)),
+        )
+
+        return Response(
+            {
+                "student": UserSerializer(target, context={"request": request}).data,
+                "rolling_average": rolling_avg,
+                "logs": TierProgressionLogSerializer(logs, many=True).data,
+                "recent_attempts": attempts_payload,
             },
             status=status.HTTP_200_OK,
         )

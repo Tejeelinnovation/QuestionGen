@@ -7,8 +7,10 @@ import { CreateUserDrawer } from '../../../components/users/CreateUserDrawer';
 import { UpdateUserModal } from '../../../components/users/UpdateUserModal';
 import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
 import { BulkTierToolbar } from '../../../components/users/BulkTierToolbar';
+import { StudentProgressionStatusChips } from '../../../components/users/StudentProgressionStatusChips';
+import { StudentProgressionModal } from '../../../components/users/StudentProgressionModal';
 import { canEditUser } from '../../../utils/userPermissions';
-import { Plus, Edit2, Trash2, Lock, AlertCircle, CheckCircle2, X, Search, SlidersHorizontal, RotateCcw } from 'lucide-react';
+import { Plus, Edit2, Trash2, Lock, AlertCircle, CheckCircle2, X, Search, SlidersHorizontal, RotateCcw, TrendingUp } from 'lucide-react';
 import type { Paper, User, Delivery } from '../../../types';
 import { getStaggerDelay, MOTION } from '../../../lib/motion';
 import {
@@ -178,6 +180,7 @@ export const TeacherDashboardTablet: React.FC = () => {
   // Modals state
   const [isCreateStudentOpen, setIsCreateStudentOpen] = useState(false);
   const [editUserId, setEditUserId] = useState<number | null>(null);
+  const [progressionStudentId, setProgressionStudentId] = useState<number | null>(null);
   const [selectedStudentIds, setSelectedStudentIds] = useState<number[]>([]);
 
   const toggleStudentSelect = (id: number) => {
@@ -875,13 +878,23 @@ export const TeacherDashboardTablet: React.FC = () => {
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                          <StudentProgressionStatusChips student={s} compact />
                           <ProficiencyBadge
                             tier={s.proficiency_tier}
                             label={s.proficiency_label}
                             showOrder
                             compact
                           />
+                          <button
+                            type="button"
+                            onClick={() => setProgressionStudentId(s.id)}
+                            title="Inspect automated tier progression & lock"
+                            className="px-2 py-0.5 rounded-pill border border-border bg-bg text-ink hover:border-forest hover:text-forest text-[11px] font-heading font-semibold transition-all flex items-center gap-1 cursor-pointer"
+                          >
+                            <TrendingUp className="w-3 h-3 text-forest" />
+                            <span>Growth</span>
+                          </button>
                           {canEdit && (
                             <button
                               type="button"
@@ -927,6 +940,15 @@ export const TeacherDashboardTablet: React.FC = () => {
         isOpen={editUserId !== null}
         onClose={() => setEditUserId(null)}
         onUserUpdated={() => fetchStudents()}
+      />
+
+      <StudentProgressionModal
+        studentId={progressionStudentId}
+        isOpen={progressionStudentId !== null}
+        onClose={() => setProgressionStudentId(null)}
+        onStudentUpdated={(updated) =>
+          setStudents((prev) => prev.map((st) => (st.id === updated.id ? updated : st)))
+        }
       />
 
       {/* Delete Paper Modal with Assignment Validation */}

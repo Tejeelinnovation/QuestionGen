@@ -51,6 +51,8 @@ user_revoke_permission = UserViewSet.as_view({"delete": "revoke_permission"})
 user_stats = UserViewSet.as_view({"get": "stats"})
 user_tiers = UserViewSet.as_view({"get": "tiers"})
 user_bulk_tier = UserViewSet.as_view({"post": "bulk_tier"})
+user_toggle_tier_lock = UserViewSet.as_view({"post": "toggle_tier_lock"})
+user_progression_history = UserViewSet.as_view({"get": "progression_history"})
 
 users_urlpatterns = [
     path("", user_list_create, name="user-list-create"),
@@ -58,6 +60,8 @@ users_urlpatterns = [
     path("tiers/", user_tiers, name="user-tiers"),
     path("bulk-tier/", user_bulk_tier, name="user-bulk-tier"),
     path("<int:pk>/", user_detail, name="user-detail"),
+    path("<int:pk>/toggle-tier-lock/", user_toggle_tier_lock, name="user-toggle-tier-lock"),
+    path("<int:pk>/progression-history/", user_progression_history, name="user-progression-history"),
     path("<int:pk>/permissions/", user_grant_permission, name="user-grant-permission"),
     path(
         "<int:pk>/permissions/<str:capability>/",

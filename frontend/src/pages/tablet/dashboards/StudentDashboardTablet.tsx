@@ -5,6 +5,7 @@ import { deliveriesApi } from '../../../api/deliveries';
 import { attemptsApi } from '../../../api/attempts';
 import { useAuth } from '../../../auth/AuthContext';
 import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
+import { TierChallengeProgressCard } from '../../../components/users/TierChallengeProgressCard';
 import type { Delivery } from '../../../types';
 import { getStaggerDelay, MOTION } from '../../../lib/motion';
 import { SkeletonDeliveriesList } from '../../../components/ui/skeleton';
@@ -72,6 +73,8 @@ export const StudentDashboardTablet: React.FC = () => {
           Track upcoming and submitted examination papers assigned to your student profile.
         </p>
       </div>
+
+      {user && <TierChallengeProgressCard user={user} />}
 
       {isLoading && (
         <SkeletonDeliveriesList count={3} />

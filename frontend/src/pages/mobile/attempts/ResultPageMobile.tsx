@@ -4,6 +4,7 @@ import { attemptsApi } from '../../../api/attempts';
 import type { StudentAttemptResult } from '../../../types';
 import { Clock, ArrowLeft, FileDown, Loader2 } from 'lucide-react';
 import { SkeletonScorecard } from '../../../components/ui/skeleton';
+import { TierChallengeProgressCard } from '../../../components/users/TierChallengeProgressCard';
 
 export const ResultPageMobile: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -151,6 +152,10 @@ export const ResultPageMobile: React.FC = () => {
           </div>
         )}
       </div>
+
+      {isEvaluated && result.progression_outcome?.status && (
+        <TierChallengeProgressCard outcome={result.progression_outcome} compact />
+      )}
 
       {/* ── Question-by-Question Breakdown ── */}
       <div className="space-y-3">

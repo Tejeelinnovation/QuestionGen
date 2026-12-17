@@ -6,6 +6,9 @@ import { papersApi } from '../../../api/papers';
 import { getStaggerDelay, MOTION } from '../../../lib/motion';
 import { UpdateUserModal } from '../../../components/users/UpdateUserModal';
 import { CreateUserDrawer } from '../../../components/users/CreateUserDrawer';
+import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
+import { StudentProgressionStatusChips } from '../../../components/users/StudentProgressionStatusChips';
+import { StudentProgressionModal } from '../../../components/users/StudentProgressionModal';
 import { BulkImportModal } from '../../../components/schools/BulkImportModal';
 import { PhoneInput } from '../../../components/ui/phone-input';
 import { ClassManagementView } from '../../../components/schools/ClassManagementView';
@@ -22,6 +25,7 @@ import {
   X,
   Eye,
   EyeOff,
+  TrendingUp,
 } from 'lucide-react';
 import type { User, Delivery, School } from '../../../types';
 import { Pagination } from '../../../components/ui/pagination';
@@ -42,6 +46,7 @@ export const SchoolAdminDashboardTablet: React.FC = () => {
   const [isLoadingDeliveries, setIsLoadingDeliveries] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [editUserId, setEditUserId] = useState<number | null>(null);
+  const [progressionStudentId, setProgressionStudentId] = useState<number | null>(null);
   const [isCreateStudentOpen, setIsCreateStudentOpen] = useState(false);
   const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
   const [bulkImportRole, setBulkImportRole] = useState<'student' | 'teacher'>('student');
@@ -748,27 +753,44 @@ export const SchoolAdminDashboardTablet: React.FC = () => {
                             📞 {s.mobile_number}
                           </div>
                         )}
-                        {s.class_section_name && (
-                          <div className="pt-1">
+                        <div className="pt-1 flex flex-wrap items-center gap-1.5">
+                          <ProficiencyBadge
+                            tier={s.proficiency_tier}
+                            label={s.proficiency_label}
+                            showOrder
+                            compact
+                          />
+                          <StudentProgressionStatusChips student={s} compact />
+                          {s.class_section_name && (
                             <span className="pill text-[10px] bg-forest/15 text-forest border border-forest/25 font-semibold">
                               Class {s.class_section_name}
                             </span>
-                          </div>
-                        )}
+                          )}
+                        </div>
                       </div>
 
-                      <div className="pt-2 border-t border-border flex items-center justify-between">
+                      <div className="pt-2 border-t border-border flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[11px] font-mono text-ink/60">
                           {s.is_active ? 'Active' : 'Disabled'}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => setEditUserId(s.id)}
-                          className="px-3 py-1.5 rounded-pill border border-border bg-bg text-ink text-xs font-heading font-semibold hover:bg-forest hover:text-white transition-colors flex items-center gap-1 cursor-pointer min-h-[36px]"
-                        >
-                          <Edit2 className="w-3 h-3" />
-                          <span>Edit & Permissions</span>
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setProgressionStudentId(s.id)}
+                            className="px-2.5 py-1.5 rounded-pill border border-border bg-bg text-ink text-xs font-heading font-semibold hover:border-forest transition-colors flex items-center gap-1 cursor-pointer min-h-[36px]"
+                          >
+                            <TrendingUp className="w-3 h-3 text-forest" />
+                            <span>Growth</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditUserId(s.id)}
+                            className="px-3 py-1.5 rounded-pill border border-border bg-bg text-ink text-xs font-heading font-semibold hover:bg-forest hover:text-white transition-colors flex items-center gap-1 cursor-pointer min-h-[36px]"
+                          >
+                            <Edit2 className="w-3 h-3" />
+                            <span>Edit & Permissions</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -908,6 +930,15 @@ export const SchoolAdminDashboardTablet: React.FC = () => {
         isOpen={editUserId !== null}
         onClose={() => setEditUserId(null)}
         onUserUpdated={() => fetchUsers()}
+      />
+
+      <StudentProgressionModal
+        studentId={progressionStudentId}
+        isOpen={progressionStudentId !== null}
+        onClose={() => setProgressionStudentId(null)}
+        onStudentUpdated={(updated) =>
+          setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)))
+        }
       />
 
       {/* Excel Bulk Provisioning Modal */}

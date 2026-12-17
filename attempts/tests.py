@@ -1453,6 +1453,177 @@ class TierProgressionEngineTests(TestCase):
         self.assertEqual(TierProgressionLog.objects.filter(student=self.student).count(), 1)
 
 
+class TierProgressionApiIntegrationTests(APITestCase):
+    """
+    Phase 2 End-to-End Integration Tests:
+    - Auto-evaluated MCQ submit returns progression_outcome & builds streak
+    - Manual grading final answer triggers Friendly Challenge upgrade (+1)
+    - Teacher toggle-tier-lock & progression-history APIs + scope enforcement
+    """
+
+    def setUp(self):
+        self.school = School.objects.create(name="Challenge Integration High")
+        self.other_school = School.objects.create(name="Other School")
+        self.teacher = User.objects.create_user(
+            username="integ_teacher",
+            password="pass",
+            role="Teacher",
+            school=self.school,
+        )
+        grant_teacher_defaults(self.teacher)
+        self.other_teacher = User.objects.create_user(
+            username="other_integ_teacher",
+            password="pass",
+            role="Teacher",
+            school=self.other_school,
+        )
+        grant_teacher_defaults(self.other_teacher)
+
+        self.student = User.objects.create_user(
+            username="integ_student",
+            password="pass",
+            role="Student",
+            school=self.school,
+            proficiency_tier=1,
+            created_by=self.teacher,
+        )
+        grant_student_defaults(self.student)
+
+        self.paper = Paper.objects.create(
+            title="Science Tier Growth Paper",
+            created_by=self.teacher,
+            school=self.school,
+            subjects=["Science"],
+        )
+
+    def _run_mcq_exam(self, idx: int, tier: int, correct: bool):
+        snap = [
+            {
+                "question_id": 100 + idx,
+                "question_text": f"MCQ Question {idx}",
+                "question_type": "MCQ",
+                "marks": 10,
+                "options": {"A": "Right", "B": "Wrong"},
+                "correct_answer": "A",
+            }
+        ]
+        ver = PaperVersion.objects.create(
+            paper=self.paper,
+            version_label=f"T{tier}-S{idx}",
+            proficiency_tier=tier,
+            variant_index=idx,
+            total_marks=10,
+            status=VersionStatus.FINALIZED,
+            question_snapshot=snap,
+        )
+        delivery = Delivery.objects.create(
+            paper_version=ver,
+            mode=DeliveryMode.ONLINE,
+            created_by=self.teacher,
+        )
+        delivery.assigned_students.add(self.student)
+
+        self.client.force_authenticate(user=self.student)
+        start_res = self.client.get(f"/api/deliveries/{delivery.id}/start/")
+        self.assertEqual(start_res.status_code, status.HTTP_200_OK)
+        attempt_id = start_res.data["attempt_id"]
+
+        save_res = self.client.patch(
+            f"/api/attempts/{attempt_id}/answers/{100 + idx}/",
+            {"student_response": "A" if correct else "B"},
+            format="json",
+        )
+        self.assertEqual(save_res.status_code, status.HTTP_200_OK)
+
+        sub_res = self.client.post(f"/api/attempts/{attempt_id}/submit/")
+        self.assertEqual(sub_res.status_code, status.HTTP_200_OK)
+        return sub_res.data, attempt_id
+
+    def test_submit_and_manual_grading_advance_streak_and_unlock_tier(self):
+        # 2 auto-graded MCQ exams at 100% build streak 1/3 -> 2/3
+        sub1, att1_id = self._run_mcq_exam(idx=1, tier=1, correct=True)
+        self.assertEqual(sub1["status"], AttemptStatus.EVALUATED)
+        self.assertEqual(sub1["progression_outcome"]["streak_up"], 1)
+        self.assertEqual(sub1["progression_outcome"]["status"], "STREAK_BUILDING")
+
+        res1 = self.client.get(f"/api/attempts/{att1_id}/result/")
+        self.assertEqual(res1.status_code, status.HTTP_200_OK)
+        self.assertEqual(res1.data["progression_outcome"]["streak_up"], 1)
+
+        sub2, _ = self._run_mcq_exam(idx=2, tier=1, correct=True)
+        self.assertEqual(sub2["progression_outcome"]["streak_up"], 2)
+
+        # 3rd exam has a descriptive SHORT_ANSWER -> stays SUBMITTED until teacher grades
+        snap_sa = [
+            {
+                "question_id": 501,
+                "question_text": "State Newton's second law.",
+                "question_type": "SHORT_ANSWER",
+                "marks": 10,
+                "correct_answer": "F = ma",
+            }
+        ]
+        v3 = PaperVersion.objects.create(
+            paper=self.paper,
+            version_label="T1-S3",
+            proficiency_tier=1,
+            variant_index=3,
+            total_marks=10,
+            status=VersionStatus.FINALIZED,
+            question_snapshot=snap_sa,
+        )
+        del3 = Delivery.objects.create(
+            paper_version=v3,
+            mode=DeliveryMode.ONLINE,
+            created_by=self.teacher,
+        )
+        del3.assigned_students.add(self.student)
+
+        self.client.force_authenticate(user=self.student)
+        st3 = self.client.get(f"/api/deliveries/{del3.id}/start/")
+        att3_id = st3.data["attempt_id"]
+        self.client.patch(
+            f"/api/attempts/{att3_id}/answers/501/",
+            {"student_response": "Force equals mass times acceleration."},
+            format="json",
+        )
+        sub3 = self.client.post(f"/api/attempts/{att3_id}/submit/")
+        self.assertEqual(sub3.data["status"], AttemptStatus.SUBMITTED)
+        self.student.refresh_from_db()
+        self.assertEqual(self.student.proficiency_tier, 1)
+
+        # Teacher grades answer with 9/10 (90%) -> triggers EVALUATED & Friendly Challenge upgrade to Explorer (2)
+        self.client.force_authenticate(user=self.teacher)
+        grade_res = self.client.post(
+            f"/api/attempts/{att3_id}/answers/501/grade/",
+            {"marks_awarded": 9, "is_correct": True},
+            format="json",
+        )
+        self.assertEqual(grade_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(grade_res.data["attempt_status"], AttemptStatus.EVALUATED)
+        self.assertEqual(grade_res.data["progression_outcome"]["status"], "UPGRADED")
+        self.assertEqual(grade_res.data["progression_outcome"]["to_tier"], 2)
+
+        self.student.refresh_from_db()
+        self.assertEqual(self.student.proficiency_tier, 2)
+
+        # Teacher inspects progression-history & toggles lock; cross-school teacher gets 404/403
+        hist_res = self.client.get(f"/api/users/{self.student.id}/progression-history/")
+        self.assertEqual(hist_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(hist_res.data["logs"]), 1)
+        self.assertEqual(hist_res.data["logs"][0]["to_tier"], 2)
+        self.assertEqual(len(hist_res.data["recent_attempts"]), 3)
+
+        lock_res = self.client.post(f"/api/users/{self.student.id}/toggle-tier-lock/", {}, format="json")
+        self.assertEqual(lock_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(lock_res.data["tier_locked"])
+
+        self.client.force_authenticate(user=self.other_teacher)
+        cross_res = self.client.post(f"/api/users/{self.student.id}/toggle-tier-lock/", {}, format="json")
+        self.assertIn(cross_res.status_code, [status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND])
+
+
+
 
 
 

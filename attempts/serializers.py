@@ -95,6 +95,7 @@ class AttemptSubmitResponseSerializer(serializers.ModelSerializer):
             "max_score",
             "started_at",
             "submitted_at",
+            "progression_outcome",
             "message",
         ]
 
@@ -127,6 +128,7 @@ class StudentAttemptResultSerializer(serializers.ModelSerializer):
             "warning_count",
             "is_evaluation_pending",
             "evaluation_message",
+            "progression_outcome",
             "started_at",
             "submitted_at",
             "answers",

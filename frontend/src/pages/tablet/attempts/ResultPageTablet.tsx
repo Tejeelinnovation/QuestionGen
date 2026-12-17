@@ -4,6 +4,7 @@ import { FileDown, Loader2 } from 'lucide-react';
 import { attemptsApi } from '../../../api/attempts';
 import { getStaggerDelay } from '../../../lib/motion';
 import { SkeletonScorecard } from '../../../components/ui/skeleton';
+import { TierChallengeProgressCard } from '../../../components/users/TierChallengeProgressCard';
 import type { StudentAttemptResult } from '../../../types';
 
 export const ResultPageTablet: React.FC = () => {
@@ -194,6 +195,10 @@ export const ResultPageTablet: React.FC = () => {
               </button>
             </div>
           </div>
+
+          {result.progression_outcome?.status && (
+            <TierChallengeProgressCard outcome={result.progression_outcome} />
+          )}
 
           {/* ── QUESTION BREAKDOWN (COLOR-CODED LEFT BORDERS) ── */}
           <div className="space-y-4">

@@ -9,6 +9,8 @@ import { CreateUserDrawer } from '../../../components/users/CreateUserDrawer';
 import { UpdateUserModal } from '../../../components/users/UpdateUserModal';
 import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
 import { BulkTierToolbar } from '../../../components/users/BulkTierToolbar';
+import { StudentProgressionStatusChips } from '../../../components/users/StudentProgressionStatusChips';
+import { StudentProgressionModal } from '../../../components/users/StudentProgressionModal';
 import { canEditUser } from '../../../utils/userPermissions';
 import {
   FilePlus,
@@ -25,6 +27,7 @@ import {
   Search,
   SlidersHorizontal,
   RotateCcw,
+  TrendingUp,
 } from 'lucide-react';
 import {
   SkeletonPaperGrid,
@@ -191,6 +194,7 @@ export const TeacherDashboardMobile: React.FC = () => {
   // Modal / Drawer state
   const [isCreateStudentOpen, setIsCreateStudentOpen] = useState(false);
   const [editUserId, setEditUserId] = useState<number | null>(null);
+  const [progressionStudentId, setProgressionStudentId] = useState<number | null>(null);
   const [selectedStudentIds, setSelectedStudentIds] = useState<number[]>([]);
 
   const toggleStudentSelect = (id: number) => {
@@ -793,11 +797,20 @@ export const TeacherDashboardMobile: React.FC = () => {
                           showOrder
                           compact
                         />
+                        <StudentProgressionStatusChips student={s} compact />
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setProgressionStudentId(s.id)}
+                      className="px-2.5 py-1.5 rounded-pill border border-border bg-bg text-ink hover:border-forest text-[11px] font-heading font-semibold transition-all flex items-center gap-1 cursor-pointer min-h-[36px]"
+                    >
+                      <TrendingUp className="w-3 h-3 text-forest" />
+                      <span>Growth</span>
+                    </button>
                     {canEdit && (
                       <button
                         type="button"
@@ -839,6 +852,15 @@ export const TeacherDashboardMobile: React.FC = () => {
         isOpen={editUserId !== null}
         onClose={() => setEditUserId(null)}
         onUserUpdated={() => fetchStudents()}
+      />
+
+      <StudentProgressionModal
+        studentId={progressionStudentId}
+        isOpen={progressionStudentId !== null}
+        onClose={() => setProgressionStudentId(null)}
+        onStudentUpdated={(updated) =>
+          setStudents((prev) => prev.map((st) => (st.id === updated.id ? updated : st)))
+        }
       />
 
       {/* ── Mobile Delete Confirmation / Academic Integrity Guard Modal ── */}

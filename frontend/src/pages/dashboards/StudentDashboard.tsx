@@ -6,6 +6,7 @@ import { attemptsApi } from '../../api/attempts';
 import { useBreakpoint } from '../../hooks/useBreakpoint';
 import { useAuth } from '../../auth/AuthContext';
 import { ProficiencyBadge } from '../../components/users/ProficiencyBadge';
+import { TierChallengeProgressCard } from '../../components/users/TierChallengeProgressCard';
 import { StudentDashboardTablet } from '../tablet/dashboards/StudentDashboardTablet';
 import { StudentDashboardMobile } from '../mobile/dashboards/StudentDashboardMobile';
 import { AnimatedCard } from '../../components/ui/animated-card';
@@ -86,6 +87,8 @@ const StudentDashboardDesktop: React.FC = () => {
           </span>.
         </p>
       </div>
+
+      {user && <TierChallengeProgressCard user={user} />}
 
       {isLoading && (
         <SkeletonDeliveriesList count={3} />

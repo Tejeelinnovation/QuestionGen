@@ -30,6 +30,7 @@ from core.audit import log_action
 from core.throttles import ExamSubmitRateThrottle
 from papers.models import Delivery, DeliveryMode
 from .models import Answer, Attempt, AttemptStatus
+from .progression import evaluate_student_progression
 from .permissions import (
     CanAttemptTest,
     can_access_attempt_result,
@@ -354,6 +355,11 @@ class AttemptSubmitView(APIView):
                 AttemptStatus.SUBMITTED if has_pending else AttemptStatus.EVALUATED
             )
             attempt.save()
+
+            if attempt.status == AttemptStatus.EVALUATED:
+                outcome = evaluate_student_progression(attempt)
+                if outcome is not None:
+                    attempt.progression_outcome = outcome
 
             log_action(
                 user=request.user,
@@ -723,6 +729,10 @@ class AttemptAnswerGradeView(APIView):
                 attempt.status = AttemptStatus.EVALUATED
             attempt.save()
 
+            progression_outcome = None
+            if attempt.status == AttemptStatus.EVALUATED:
+                progression_outcome = evaluate_student_progression(attempt)
+
             log_action(
                 user=request.user,
                 action="answer.graded",
@@ -744,6 +754,7 @@ class AttemptAnswerGradeView(APIView):
                 "is_correct": answer.is_correct,
                 "attempt_score": float(attempt.score),
                 "attempt_status": attempt.status,
+                "progression_outcome": progression_outcome,
             },
             status=status.HTTP_200_OK,
         )
@@ -823,6 +834,9 @@ class AttemptProctoringWarningView(APIView):
             auto_submitted = True
 
         attempt.save()
+
+        if auto_submitted and attempt.status == AttemptStatus.EVALUATED:
+            evaluate_student_progression(attempt)
 
         # Write immutable audit log entry for Super Admin
         log_action(
@@ -946,6 +960,8 @@ class DeliveryBatchEvaluateView(APIView):
                 att.score = max(0.0, running_score)
                 att.status = AttemptStatus.SUBMITTED if has_pending else AttemptStatus.EVALUATED
                 att.save()
+                if att.status == AttemptStatus.EVALUATED:
+                    evaluate_student_progression(att)
                 evaluated_count += 1
                 scores.append(att.score)
 

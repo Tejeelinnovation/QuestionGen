@@ -4,6 +4,7 @@ import { deliveriesApi } from '../../../api/deliveries';
 import { attemptsApi } from '../../../api/attempts';
 import { useAuth } from '../../../auth/AuthContext';
 import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
+import { TierChallengeProgressCard } from '../../../components/users/TierChallengeProgressCard';
 import type { Delivery } from '../../../types';
 import { getStaggerDelay, MOTION } from '../../../lib/motion';
 import { BookOpen, Clock, ArrowRight, Award, FileDown, Loader2 } from 'lucide-react';
@@ -104,6 +105,8 @@ export const StudentDashboardMobile: React.FC = () => {
           Total Assigned Tests: {deliveries.length}
         </div>
       </div>
+
+      {user && <TierChallengeProgressCard user={user} compact />}
 
       {/* ── Main Delivery Cards List ── */}
       <div className="space-y-3">

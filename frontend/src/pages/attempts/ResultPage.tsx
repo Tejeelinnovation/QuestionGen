@@ -7,6 +7,7 @@ import { useBreakpoint } from '../../hooks/useBreakpoint';
 import { ResultPageTablet } from '../tablet/attempts/ResultPageTablet';
 import { ResultPageMobile } from '../mobile/attempts/ResultPageMobile';
 import { SkeletonScorecard } from '../../components/ui/skeleton';
+import { TierChallengeProgressCard } from '../../components/users/TierChallengeProgressCard';
 import { getStaggerDelay } from '../../lib/motion';
 
 const ResultPageDesktop: React.FC = () => {
@@ -190,6 +191,10 @@ const ResultPageDesktop: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {result.progression_outcome?.status && (
+            <TierChallengeProgressCard outcome={result.progression_outcome} />
+          )}
 
           {/* ── DETAILED QUESTION BREAKDOWN (COLOR-CODED LEFT BORDERS) ── */}
           <div className="space-y-4">

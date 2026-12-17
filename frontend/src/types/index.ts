@@ -57,6 +57,75 @@ export interface Capability {
   description: string;
 }
 
+export interface LatestProgressionEvent {
+  id: number;
+  from_tier: number;
+  from_label: string;
+  to_tier: number;
+  to_label: string;
+  direction: 'UP' | 'DOWN' | 'TEACHER_MANUAL' | string;
+  reason: string;
+  exam_percentage: number | null;
+  rolling_average: number | null;
+  created_at: string | null;
+}
+
+export interface ProgressionOutcome {
+  status: string;
+  direction: 'UP' | 'DOWN' | null;
+  from_tier: number;
+  to_tier: number;
+  from_label: string;
+  to_label: string;
+  next_tier: number | null;
+  next_tier_label: string | null;
+  streak_up: number;
+  streak_needed_up: number;
+  streak_down: number;
+  downgrade_needed: number;
+  support_flag: boolean;
+  rolling_average: number;
+  exam_percentage: number;
+  message: string;
+}
+
+export interface TierProgressionLogItem {
+  id: number;
+  from_tier: number;
+  from_label: string;
+  to_tier: number;
+  to_label: string;
+  direction: 'UP' | 'DOWN' | 'TEACHER_MANUAL' | string;
+  direction_display: string;
+  reason: string;
+  trigger_attempt: number | null;
+  paper_title: string | null;
+  changed_by: number | null;
+  changed_by_username: string | null;
+  exam_percentage: string | number | null;
+  rolling_average: string | number | null;
+  streak_count: number;
+  created_at: string;
+}
+
+export interface StudentProgressionHistoryResponse {
+  student: User;
+  rolling_average: number;
+  logs: TierProgressionLogItem[];
+  recent_attempts: Array<{
+    id: number;
+    paper_title: string;
+    version_label: string;
+    version_tier: number | null;
+    score: number;
+    max_score: number;
+    percentage: number;
+    warning_count: number;
+    submitted_at: string | null;
+    progression_outcome: Partial<ProgressionOutcome>;
+  }>;
+}
+
 export interface User {
   id: number;
   username: string;
@@ -78,6 +147,14 @@ export interface User {
   primary_subject?: string;
   proficiency_tier?: number;
   proficiency_label?: string;
+  next_proficiency_label?: string | null;
+  tier_locked?: boolean;
+  tier_streak_up?: number;
+  tier_streak_down?: number;
+  tier_exams_since_change?: number;
+  tier_support_flag?: boolean;
+  tier_last_changed_at?: string | null;
+  latest_progression_event?: LatestProgressionEvent | null;
   created_by?: number | null;
   created_by_username?: string | null;
   capabilities: CapabilityName[];
@@ -108,6 +185,7 @@ export interface UserUpdateInput {
   class_section?: number | null;
   primary_subject?: string;
   proficiency_tier?: number;
+  tier_locked?: boolean;
   is_active?: boolean;
 }
 
@@ -606,6 +684,7 @@ export interface AttemptSubmitResponse {
   max_score: number;
   started_at: string;
   submitted_at: string;
+  progression_outcome?: ProgressionOutcome | null;
   message: string;
 }
 
@@ -631,6 +710,7 @@ export interface StudentAttemptResult {
   warning_count?: number;
   is_evaluation_pending?: boolean;
   evaluation_message?: string;
+  progression_outcome?: ProgressionOutcome | null;
   started_at: string;
   submitted_at: string;
   answers: StudentResultAnswerItem[];
