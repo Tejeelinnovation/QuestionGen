@@ -1,6 +1,7 @@
 import React from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ChevronLeft } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ChevronLeft, Home, Layers } from 'lucide-react';
+import { useAuth } from '../../../../auth/AuthContext';
 
 export type WorkflowStep = 'setup' | 'configure' | 'review' | 'version' | 'deliver' | 'print';
 
@@ -28,10 +29,12 @@ interface PaperWorkflowNavMobileProps {
 
 export const PaperWorkflowNavMobile: React.FC<PaperWorkflowNavMobileProps> = ({
   currentStep,
+  paperId,
   paperTitle,
   backTo,
 }) => {
   const navigate = useNavigate();
+  const { dashboardPath } = useAuth();
   const meta = STEP_META[currentStep];
 
   const handleBack = () => {
@@ -44,17 +47,36 @@ export const PaperWorkflowNavMobile: React.FC<PaperWorkflowNavMobileProps> = ({
 
   return (
     <div className="pb-3 border-b border-border space-y-1.5 font-body">
-      <div className="flex items-center justify-between text-xs">
-        <button
-          type="button"
-          onClick={handleBack}
-          className="inline-flex items-center gap-1 font-heading font-semibold text-forest active:scale-95 transition-transform cursor-pointer py-1"
-        >
-          <ChevronLeft className="w-4 h-4" />
-          <span>Back</span>
-        </button>
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleBack}
+            className="inline-flex items-center gap-1 font-heading font-semibold text-forest active:scale-95 transition-transform cursor-pointer py-1"
+          >
+            <ChevronLeft className="w-4 h-4" />
+            <span>Back</span>
+          </button>
+          {paperId && (
+            <Link
+              to={`/papers/${paperId}`}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-pill border border-forest/30 bg-forest/10 text-forest font-heading font-semibold text-[11px]"
+            >
+              <Layers className="w-3 h-3" />
+              <span>All Sets</span>
+            </Link>
+          )}
+          <Link
+            to={dashboardPath}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-pill border border-border bg-surface text-ink/75 font-heading font-semibold text-[11px]"
+            aria-label="Go to Main Dashboard"
+          >
+            <Home className="w-3 h-3" />
+            <span>Home</span>
+          </Link>
+        </div>
 
-        <span className="font-mono text-[11px] text-ink/60 bg-surface px-2.5 py-0.5 rounded-pill border border-border">
+        <span className="font-mono text-[11px] text-ink/60 bg-surface px-2.5 py-0.5 rounded-pill border border-border shrink-0">
           Step {meta.stepNumber} of {meta.totalSteps}
         </span>
       </div>

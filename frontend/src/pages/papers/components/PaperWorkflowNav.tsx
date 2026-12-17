@@ -40,9 +40,7 @@ export const PaperWorkflowNav: React.FC<PaperWorkflowNavProps> = ({
   const currentIndex = STEPS.findIndex((s) => s.key === currentStep);
   const { dashboardPath, role_label } = useAuth();
 
-  const getStepLink = (step: StepDef, index: number): string | null => {
-    // Only allow navigating backward to previously established steps
-    if (index > currentIndex) return null;
+  const getStepLink = (step: StepDef): string | null => {
     if (step.key === 'setup') return '/papers/new';
     if (!paperId) return null;
     if (step.key === 'configure') return `/papers/${paperId}/configure`;
@@ -52,8 +50,10 @@ export const PaperWorkflowNav: React.FC<PaperWorkflowNavProps> = ({
         ? `/papers/${paperId}/versions/${versionId}`
         : `/papers/${paperId}`;
     }
-    if (step.key === 'deliver' && versionId) {
-      return `/papers/${paperId}/versions/${versionId}/deliver`;
+    if (step.key === 'deliver') {
+      return versionId
+        ? `/papers/${paperId}/versions/${versionId}/deliver`
+        : `/papers/${paperId}/deliver-tiered`;
     }
     if (step.key === 'print' && versionId) {
       return `/papers/${paperId}/versions/${versionId}/print`;
@@ -93,20 +93,20 @@ export const PaperWorkflowNav: React.FC<PaperWorkflowNavProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-3 self-end sm:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto">
           {paperId && (
             <Link
               to={`/papers/${paperId}`}
-              className="font-heading font-medium text-ink/70 hover:text-forest transition-colors"
+              className="px-3 py-1 rounded-pill border border-forest/35 bg-forest/10 text-forest hover:bg-forest hover:text-white font-heading font-semibold text-xs transition-colors"
             >
-              Paper Versions →
+              ← All Versions &amp; Downloads
             </Link>
           )}
           <Link
             to={dashboardPath}
-            className="font-heading font-medium text-ink/60 hover:text-ink transition-colors flex items-center gap-1"
+            className="px-3 py-1 rounded-pill border border-border bg-surface text-ink/80 hover:text-ink hover:border-ink/40 font-heading font-semibold text-xs transition-colors flex items-center gap-1"
           >
-            ← {role_label ? `${role_label} Dashboard` : 'Dashboard'}
+            ← {role_label ? `${role_label} Dashboard` : 'Main Dashboard'}
           </Link>
         </div>
       </div>
@@ -117,15 +117,15 @@ export const PaperWorkflowNav: React.FC<PaperWorkflowNavProps> = ({
           {STEPS.map((step, idx) => {
             const isActive = step.key === currentStep;
             const isCompleted = idx < currentIndex;
-            const linkHref = getStepLink(step, idx);
+            const linkHref = getStepLink(step);
 
             const StepBody = (
               <div
                 className={`flex items-baseline gap-1.5 transition-all duration-200 ${
                   isActive
                     ? 'text-ink'
-                    : isCompleted
-                    ? 'text-ink/70 hover:text-ink'
+                    : linkHref
+                    ? 'text-ink/75 hover:text-forest'
                     : 'text-ink/30'
                 }`}
               >
@@ -133,8 +133,8 @@ export const PaperWorkflowNav: React.FC<PaperWorkflowNavProps> = ({
                   className={`font-mono text-xs font-semibold ${
                     isActive
                       ? 'text-forest'
-                      : isCompleted
-                      ? 'text-forest/70'
+                      : isCompleted || linkHref
+                      ? 'text-forest/75'
                       : 'text-ink/30'
                   }`}
                 >
@@ -144,8 +144,8 @@ export const PaperWorkflowNav: React.FC<PaperWorkflowNavProps> = ({
                   className={`font-heading text-xs sm:text-sm font-semibold tracking-tight ${
                     isActive
                       ? 'text-ink border-b-2 border-forest pb-0.5'
-                      : isCompleted
-                      ? 'text-ink/80'
+                      : linkHref
+                      ? 'text-ink/85 hover:underline'
                       : 'text-ink/40'
                   }`}
                 >

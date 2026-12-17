@@ -199,11 +199,11 @@ class LLMQuestionGenerationService(QuestionGenerationService):
 
             if progress_callback:
                 try:
-                    if b_idx > 0:
-                        avg_batch = (time.monotonic() - loop_started_at) / b_idx
+                    elapsed_loop = time.monotonic() - loop_started_at
+                    if b_idx >= 1 and elapsed_loop >= 4.0:
+                        est_rem = max(1, int((total_batches - b_idx) * (elapsed_loop / b_idx)))
                     else:
-                        avg_batch = paced_delay_sec + 4.5
-                    est_rem = max(2, int((total_batches - b_idx) * avg_batch))
+                        est_rem = 0
                     progress_callback(
                         {
                             "completed_chunks": b_idx,
@@ -224,6 +224,12 @@ class LLMQuestionGenerationService(QuestionGenerationService):
                 if sleep_needed > 0:
                     if progress_callback:
                         try:
+                            elapsed_loop = time.monotonic() - loop_started_at
+                            est_rem_pace = (
+                                max(1, int((total_batches - b_idx) * (elapsed_loop / b_idx)))
+                                if (b_idx >= 1 and elapsed_loop >= 4.0)
+                                else 0
+                            )
                             progress_callback(
                                 {
                                     "completed_chunks": b_idx,
@@ -231,7 +237,7 @@ class LLMQuestionGenerationService(QuestionGenerationService):
                                     "page_range": page_range_label,
                                     "stage": f"Pacing {sleep_needed:.1f}s to respect Gemini RPM limit before {page_range_label}...",
                                     "questions_drafted": len(all_parsed_drafts),
-                                    "eta_seconds": max(2, int((total_batches - b_idx) * ((time.monotonic() - loop_started_at) / max(1, b_idx)))),
+                                    "eta_seconds": est_rem_pace,
                                 }
                             )
                         except Exception:

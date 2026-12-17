@@ -5,6 +5,7 @@ import type { PaperPrintData } from '../../../types';
 import { FileDown, FileText, Download, Printer, Edit3 } from 'lucide-react';
 import { EditPaperTitleSubjectModal } from '../../papers/components/EditPaperTitleSubjectModal';
 import { PrintablePaperSheet } from '../../../components/papers/PrintablePaperSheet';
+import { PaperWorkflowNavTablet } from './components/PaperWorkflowNavTablet';
 import { Skeleton } from '../../../components/ui/skeleton';
 
 export const PrintViewPageTablet: React.FC = () => {
@@ -158,22 +159,32 @@ export const PrintViewPageTablet: React.FC = () => {
 
   return (
     <div className="space-y-6 font-body pb-16">
+      <div className="print:hidden">
+        <PaperWorkflowNavTablet
+          currentStep="print"
+          paperId={paperId}
+          paperTitle={printData.title}
+          versionId={vId}
+          versionLabel={printData.version_label}
+        />
+      </div>
+
       {/* ── Control Bar (print:hidden) ── */}
       <div className="print:hidden bg-surface border border-border rounded-card p-4 shadow-card space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="flex flex-col gap-3">
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="w-2 h-2 rounded-full bg-forest" />
+              <span className="w-2 h-2 rounded-full bg-forest shrink-0" />
               <span className="font-heading font-bold text-sm text-ink">
                 Printable Sheet Preview • Tablet
               </span>
-              <span className="font-mono text-[11px] text-ink/50">
+              <span className="font-mono text-xs text-ink/55">
                 • Version {printData.version_label}
               </span>
               <button
                 type="button"
                 onClick={() => setIsEditModalOpen(true)}
-                className="ml-1 px-2.5 py-1 text-[11px] font-heading font-semibold rounded-pill border border-border bg-bg text-ink/70 hover:text-ink hover:bg-surface-muted transition-colors inline-flex items-center gap-1 cursor-pointer"
+                className="ml-1 px-2.5 py-1 text-[11px] font-heading font-semibold rounded-pill border border-border bg-bg text-ink/75 hover:text-ink hover:bg-surface-muted transition-colors inline-flex items-center gap-1 cursor-pointer"
                 title="Modify examination title or subject before printing/exporting"
               >
                 <Edit3 className="w-3 h-3 text-forest" />
@@ -181,16 +192,22 @@ export const PrintViewPageTablet: React.FC = () => {
               </button>
             </div>
             <p className="text-xs text-ink/60 mt-0.5">
-              Configure blank lines and download editable Microsoft Word documents or print.
+              Configure blank lines and download board-formatted PDF, Word (.docx), or print.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border/60">
             <Link
               to={`/papers/${paperId}/versions/${vId}`}
               className="px-3.5 py-2 rounded-pill border border-border bg-bg text-ink text-xs font-heading font-semibold hover:bg-surface-muted min-h-[40px] flex items-center"
             >
               ← Version Detail
+            </Link>
+            <Link
+              to={`/papers/${paperId}`}
+              className="px-3.5 py-2 rounded-pill border border-border bg-bg text-ink text-xs font-heading font-semibold hover:border-forest hover:text-forest min-h-[40px] flex items-center"
+            >
+              All Versions
             </Link>
 
             {/* Download Paper PDF */}

@@ -5,6 +5,7 @@ import type { PaperPrintData } from '../../../types';
 import { Printer, ChevronLeft, FileDown, FileText, Download, Edit3 } from 'lucide-react';
 import { EditPaperTitleSubjectModal } from '../../papers/components/EditPaperTitleSubjectModal';
 import { PrintablePaperSheet } from '../../../components/papers/PrintablePaperSheet';
+import { PaperWorkflowNavMobile } from './components/PaperWorkflowNavMobile';
 import { Skeleton } from '../../../components/ui/skeleton';
 
 export const PrintViewPageMobile: React.FC = () => {
@@ -150,6 +151,15 @@ export const PrintViewPageMobile: React.FC = () => {
 
   return (
     <div className="space-y-4 font-body pb-12">
+      <div className="print:hidden">
+        <PaperWorkflowNavMobile
+          currentStep="print"
+          paperId={paperId}
+          paperTitle={printData.title}
+          backTo={`/papers/${paperId}/versions/${vId}`}
+        />
+      </div>
+
       {/* ── Mobile Non-Printed Control Bar (print:hidden) ── */}
       <div className="print:hidden space-y-3">
         {/* Top Action Row */}

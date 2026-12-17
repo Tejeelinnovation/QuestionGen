@@ -553,7 +553,6 @@ class AsyncTieredGenerationRunner:
 
         total_tiers = max(1, len(cleaned_configs))
         first_tier_label = get_proficiency_label(cleaned_configs[0]["tier"]) if cleaned_configs else "Tier"
-        est_eta = total_tiers * (14 if (specs.get("source_mode") == "pdf" or specs.get("extracted_text")) else 5)
 
         job = PaperGenerationJob.objects.create(
             paper=paper,
@@ -571,7 +570,7 @@ class AsyncTieredGenerationRunner:
             completed_chunks=0,
             current_stage=f"Queued {total_tiers} tier(s), starting with {first_tier_label}...",
             current_page_range=f"{total_tiers} Tier(s)",
-            eta_seconds=est_eta,
+            eta_seconds=0,
         )
 
         if spawn_thread:
@@ -704,10 +703,10 @@ class AsyncTieredGenerationRunner:
                 rem = max(0, total - done)
                 if rem == 0:
                     return 0
-                if done >= 1:
-                    elapsed = max(0.5, time.monotonic() - exec_started_at)
+                elapsed = max(0.0, time.monotonic() - exec_started_at)
+                if done >= 3 and elapsed >= 6.0:
                     return max(1, int(round((elapsed / done) * rem)))
-                return rem * 4
+                return 0
 
             def _publish_progress(*, lane1: Optional[str] = None, lane2: Optional[str] = None, tier_tag: Optional[str] = None) -> None:
                 nonlocal lane1_status, lane2_status

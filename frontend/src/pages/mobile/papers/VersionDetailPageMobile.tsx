@@ -4,7 +4,7 @@ import { papersApi } from '../../../api/papers';
 import { useAuth } from '../../../auth/AuthContext';
 import type { PaperVersion, QuestionSnapshotItem } from '../../../types';
 import { PaperWorkflowNavMobile } from './components/PaperWorkflowNavMobile';
-import { Lock, Send, Printer, CheckCircle2, Copy, Loader2 } from 'lucide-react';
+import { Lock, Send, Printer, CheckCircle2, Copy, Loader2, FileDown, Download } from 'lucide-react';
 import { SkeletonPaperDetail } from '../../../components/ui/skeleton';
 import { MathText } from '../../../components/ui/MathText';
 import { API_BASE_URL } from '../../../api/client';
@@ -29,8 +29,21 @@ export const VersionDetailPageMobile: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
   const [isCloning, setIsCloning] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState<'paper' | 'answer-key' | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  const handleDownloadPdf = async (target: 'paper' | 'answer-key') => {
+    if (exportingPdf !== null) return;
+    setExportingPdf(target);
+    try {
+      await papersApi.exportVersionPdf(paperId, vId, { target });
+    } catch (err: any) {
+      setErrorMessage(err?.response?.data?.detail || 'Failed to export PDF.');
+    } finally {
+      setExportingPdf(null);
+    }
+  };
 
   const handleCloneSame = async () => {
     setIsCloning(true);
@@ -184,6 +197,24 @@ export const VersionDetailPageMobile: React.FC = () => {
               <Printer className="w-3.5 h-3.5 text-ink/60" />
               <span>Print View</span>
             </Link>
+            <button
+              type="button"
+              disabled={exportingPdf !== null}
+              onClick={() => void handleDownloadPdf('paper')}
+              className="py-3 px-3 rounded-pill bg-forest/10 border border-forest/35 text-forest font-heading font-semibold text-xs active:scale-95 transition-all flex items-center justify-center gap-1.5 min-h-[44px] cursor-pointer disabled:opacity-55"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              <span>{exportingPdf === 'paper' ? 'Building...' : 'Download PDF'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={exportingPdf !== null}
+              onClick={() => void handleDownloadPdf('answer-key')}
+              className="py-3 px-3 rounded-pill border border-border bg-bg text-ink font-heading font-semibold text-xs active:scale-95 transition-all flex items-center justify-center gap-1.5 min-h-[44px] cursor-pointer disabled:opacity-55"
+            >
+              <Download className="w-3.5 h-3.5 text-forest" />
+              <span>{exportingPdf === 'answer-key' ? 'Building...' : 'Key PDF'}</span>
+            </button>
           </div>
         )}
 

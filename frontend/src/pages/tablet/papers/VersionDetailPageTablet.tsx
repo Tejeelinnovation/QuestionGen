@@ -4,7 +4,7 @@ import { papersApi } from '../../../api/papers';
 import { useAuth } from '../../../auth/AuthContext';
 import type { PaperVersion } from '../../../types';
 import { PaperWorkflowNavTablet } from './components/PaperWorkflowNavTablet';
-import { Loader2, Copy } from 'lucide-react';
+import { Loader2, Copy, ArrowLeft, FileDown, Download } from 'lucide-react';
 import { SkeletonPaperDetail } from '../../../components/ui/skeleton';
 import { useToast } from '../../../context/ToastContext';
 import { MathText } from '../../../components/ui/MathText';
@@ -31,8 +31,22 @@ export const VersionDetailPageTablet: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [isFinalizing, setIsFinalizing] = useState(false);
   const [isCloning, setIsCloning] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState<'paper' | 'answer-key' | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  const handleDownloadPdf = async (target: 'paper' | 'answer-key') => {
+    if (exportingPdf !== null) return;
+    setExportingPdf(target);
+    try {
+      await papersApi.exportVersionPdf(paperId, vId, { target });
+      toast.success(target === 'answer-key' ? 'Downloaded Answer Key PDF.' : 'Downloaded Question Paper PDF.');
+    } catch (err: any) {
+      toast.error(err?.response?.data?.detail || 'Failed to export PDF.');
+    } finally {
+      setExportingPdf(null);
+    }
+  };
 
   const fetchVersion = async () => {
     setIsLoading(true);
@@ -189,6 +203,34 @@ export const VersionDetailPageTablet: React.FC = () => {
                 <span>→</span>
               </Link>
             )}
+
+            <Link
+              to={`/papers/${paperId}`}
+              className="px-4 py-3 rounded-pill bg-white/10 hover:bg-white/20 border border-white/20 text-white font-heading font-semibold text-xs transition-colors min-h-[44px] flex items-center justify-center gap-1.5"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>All Versions</span>
+            </Link>
+
+            <button
+              type="button"
+              disabled={exportingPdf !== null}
+              onClick={() => void handleDownloadPdf('paper')}
+              className="px-4 py-3 rounded-pill bg-lime text-ink font-heading font-semibold text-xs hover:bg-lime/90 transition-colors min-h-[44px] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              <span>{exportingPdf === 'paper' ? 'Building PDF...' : 'Download PDF'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={exportingPdf !== null}
+              onClick={() => void handleDownloadPdf('answer-key')}
+              className="px-4 py-3 rounded-pill bg-white/15 hover:bg-white/25 border border-white/25 text-white font-heading font-semibold text-xs transition-colors min-h-[44px] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{exportingPdf === 'answer-key' ? 'Building Key...' : 'Key PDF'}</span>
+            </button>
 
             <Link
               to={`/papers/${paperId}/versions/${vId}/print`}

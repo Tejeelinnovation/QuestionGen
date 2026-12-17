@@ -28,7 +28,7 @@ from django.utils import timezone
 
 from papers.docx_export import ExamPaperDocxService
 from papers.models import GenerationJobStatus, Paper, PaperExportJob, PaperVersion
-from papers.pdf_export import ExamPaperPdfService
+from papers.pdf_export import ExamPaperPdfService, build_paper_export_filename
 from papers.services.job_utils import JobCancelledError, start_job_heartbeat
 from users.tiers import get_proficiency_label
 
@@ -127,6 +127,13 @@ def build_print_pack_zip_to_disk(
 
                     if fmt == "pdf":
                         assert pdf_svc is not None
+                        _, pdf_paper_name = build_paper_export_filename(
+                            paper.title,
+                            ver.version_label,
+                            subjects=paper.subjects,
+                            target="paper",
+                            ext="pdf",
+                        )
                         fd_p, tmp_p = tempfile.mkstemp(prefix="qgs_item_p_", suffix=".pdf")
                         os.close(fd_p)
                         try:
@@ -136,7 +143,7 @@ def build_print_pack_zip_to_disk(
                                 lines_per_mark=lines_per_mark,
                                 line_style=line_style,
                             )
-                            zf.write(tmp_p, arcname=f"{folder}/{safe_title}_v{v_label_safe}_Question_Paper.pdf")
+                            zf.write(tmp_p, arcname=f"{folder}/{pdf_paper_name}")
                         finally:
                             if os.path.exists(tmp_p):
                                 try:
@@ -150,11 +157,18 @@ def build_print_pack_zip_to_disk(
                         if include_keys:
                             if should_cancel and should_cancel():
                                 raise JobCancelledError("Export cancelled by user.")
+                            _, pdf_key_name = build_paper_export_filename(
+                                paper.title,
+                                ver.version_label,
+                                subjects=paper.subjects,
+                                target="answer-key",
+                                ext="pdf",
+                            )
                             fd_k, tmp_k = tempfile.mkstemp(prefix="qgs_item_k_", suffix=".pdf")
                             os.close(fd_k)
                             try:
                                 pdf_svc.generate_answer_key_to_file(ver, tmp_k)
-                                zf.write(tmp_k, arcname=f"{folder}/{safe_title}_v{v_label_safe}_Answer_Key.pdf")
+                                zf.write(tmp_k, arcname=f"{folder}/{pdf_key_name}")
                             finally:
                                 if os.path.exists(tmp_k):
                                     try:

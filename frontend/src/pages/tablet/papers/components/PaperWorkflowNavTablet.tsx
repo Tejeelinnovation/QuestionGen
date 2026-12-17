@@ -1,5 +1,6 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
+import { useAuth } from '../../../../auth/AuthContext';
 
 export type WorkflowStep = 'setup' | 'configure' | 'review' | 'version' | 'deliver' | 'print';
 
@@ -36,9 +37,9 @@ export const PaperWorkflowNavTablet: React.FC<PaperWorkflowNavTabletProps> = ({
   versionLabel,
 }) => {
   const currentIndex = STEPS.findIndex((s) => s.key === currentStep);
+  const { dashboardPath } = useAuth();
 
-  const getStepLink = (step: StepDef, index: number): string | null => {
-    if (index > currentIndex) return null;
+  const getStepLink = (step: StepDef): string | null => {
     if (step.key === 'setup') return '/papers/new';
     if (!paperId) return null;
     if (step.key === 'configure') return `/papers/${paperId}/configure`;
@@ -48,8 +49,10 @@ export const PaperWorkflowNavTablet: React.FC<PaperWorkflowNavTabletProps> = ({
         ? `/papers/${paperId}/versions/${versionId}`
         : `/papers/${paperId}`;
     }
-    if (step.key === 'deliver' && versionId) {
-      return `/papers/${paperId}/versions/${versionId}/deliver`;
+    if (step.key === 'deliver') {
+      return versionId
+        ? `/papers/${paperId}/versions/${versionId}/deliver`
+        : `/papers/${paperId}/deliver-tiered`;
     }
     if (step.key === 'print' && versionId) {
       return `/papers/${paperId}/versions/${versionId}/print`;
@@ -80,15 +83,21 @@ export const PaperWorkflowNavTablet: React.FC<PaperWorkflowNavTabletProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           {paperId && (
             <Link
               to={`/papers/${paperId}`}
-              className="text-xs font-heading font-semibold text-forest hover:underline"
+              className="px-2.5 py-1 rounded-pill border border-forest/35 bg-forest/10 text-xs font-heading font-semibold text-forest hover:bg-forest hover:text-white transition-colors"
             >
-              All Versions →
+              ← All Sets
             </Link>
           )}
+          <Link
+            to={dashboardPath}
+            className="px-2.5 py-1 rounded-pill border border-border bg-surface text-xs font-heading font-semibold text-ink/75 hover:text-ink"
+          >
+            Dashboard
+          </Link>
         </div>
       </div>
 
@@ -98,15 +107,15 @@ export const PaperWorkflowNavTablet: React.FC<PaperWorkflowNavTabletProps> = ({
           {STEPS.map((step, idx) => {
             const isActive = step.key === currentStep;
             const isCompleted = idx < currentIndex;
-            const linkHref = getStepLink(step, idx);
+            const linkHref = getStepLink(step);
 
             const content = (
               <div
                 className={`flex items-center gap-1.5 px-3 py-2 rounded-pill text-xs font-heading font-semibold transition-all min-h-[40px] ${
                   isActive
                     ? 'bg-forest text-white shadow-sm'
-                    : isCompleted
-                    ? 'bg-surface-muted text-ink border border-border'
+                    : linkHref
+                    ? 'bg-surface-muted text-ink border border-border hover:border-forest'
                     : 'text-ink/40 border border-border/50 bg-bg'
                 }`}
               >

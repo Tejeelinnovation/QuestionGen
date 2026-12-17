@@ -125,7 +125,6 @@ class AsyncPdfInspectionRunner:
                     pass
             raise
 
-        est_sec = max(3, int(total_pages * (2.2 if is_scanned_likely else 0.6)))
         job = PdfInspectionJob.objects.create(
             created_by=user if getattr(user, "is_authenticated", False) else None,
             filename=filename[:255],
@@ -136,7 +135,7 @@ class AsyncPdfInspectionRunner:
                 f"Queued full scan of {total_pages} page(s)"
                 + (" (Handwritten/Scanned OCR + Diagrams)..." if is_scanned_likely else "...")
             ),
-            eta_seconds=est_sec,
+            eta_seconds=0,
         )
 
         if spawn_thread:

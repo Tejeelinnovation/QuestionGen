@@ -469,12 +469,12 @@ export const papersApi = {
       `/api/papers/${paperId}/versions/${versionId}/export-pdf/?${params.toString()}`,
       { responseType: 'blob' }
     );
-    const suffix = options?.target === 'answer-key' ? 'Answer_Key' : 'Question_Paper';
+    const suffix = options?.target === 'answer-key' ? '_Answer_Key' : '';
     triggerBlobDownload(
       response.data,
       'application/pdf',
       response.headers['content-disposition'],
-      `Exam_v${versionId}_${suffix}.pdf`
+      `Exam_Version_${versionId}${suffix}.pdf`
     );
   },
 

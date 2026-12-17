@@ -159,7 +159,6 @@ class AsyncPaperGenerationRunner:
             page_chunks=chunks,
         )
         total_chunks = max(1, len(planned))
-        est_eta = total_chunks * 8
 
         # Convert Decimals cleanly for JSON persistence
         sanitized_constraints = dict(constraints_data)
@@ -176,7 +175,7 @@ class AsyncPaperGenerationRunner:
             completed_chunks=0,
             current_stage=f"Queued ({total_chunks} paced AI batch{'es' if total_chunks > 1 else ''})...",
             current_page_range=chunks[0]["label"] if chunks else "",
-            eta_seconds=est_eta,
+            eta_seconds=0,
         )
 
         if spawn_thread:

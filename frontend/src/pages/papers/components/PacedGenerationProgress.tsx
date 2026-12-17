@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import type { AsyncGenerationJob } from '../../../api/papers';
 import { useBreakpoint } from '../../../hooks/useBreakpoint';
+import { useLiveProgressTiming } from '../../../hooks/useLiveProgressTiming';
 import { AlertCircle, Clock, FileText, Layers, Loader2, RefreshCw, Sparkles, X } from 'lucide-react';
 
 interface PacedGenerationProgressProps {
@@ -34,28 +35,13 @@ export const PacedGenerationProgress: React.FC<PacedGenerationProgressProps> = (
         ? 0
         : Math.min(99, Math.round((completedUnits / totalUnits) * 100));
 
-  const [displayEta, setDisplayEta] = useState<number>(job.eta_seconds || 0);
-
-  useEffect(() => {
-    setDisplayEta(Math.max(0, job.eta_seconds || 0));
-  }, [job.eta_seconds, job.completed_chunks, job.status]);
-
-  useEffect(() => {
-    if (job.status !== 'QUEUED' && job.status !== 'RUNNING') return;
-    const timer = window.setInterval(() => {
-      setDisplayEta((prev) => (prev > 1 ? prev - 1 : prev));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [job.status]);
-
-  const formatEta = (sec: number) => {
-    if (completedUnits === 0 && !sec) return 'Calibrating...';
-    if (sec <= 0) return 'Finalizing...';
-    if (sec < 60) return `~${sec}s left`;
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return `~${m}m ${s}s left`;
-  };
+  const { hasMeasuredEta, metricLabel, primaryDisplay, elapsedLabel } = useLiveProgressTiming({
+    jobKey: job.job_id,
+    status: job.status,
+    etaSeconds: job.eta_seconds,
+    completedCount: completedUnits,
+    totalCount: totalUnits,
+  });
 
   const headingTitle = isTiered
     ? isPdf
@@ -68,11 +54,13 @@ export const PacedGenerationProgress: React.FC<PacedGenerationProgressProps> = (
   const metricTwoUnit = isTiered
     ? `${job.questions_drafted} set${job.questions_drafted === 1 ? '' : 's'}`
     : `${job.questions_drafted} questions`;
-  const metricThreeSub = isTiered
-    ? isPdf
-      ? 'Live elapsed speed (0 PDF re-scans)'
-      : 'Live elapsed speed (Question Bank + AI)'
-    : 'Paced to protect Gemini RPM';
+  const metricThreeSub = !hasMeasuredEta
+    ? 'Measuring real pace...'
+    : isTiered
+      ? isPdf
+        ? `Elapsed ${elapsedLabel} (0 PDF re-scans)`
+        : `Elapsed ${elapsedLabel} (Bank + AI)`
+      : `Elapsed ${elapsedLabel} • Paced safely`;
   const footerNote = isTiered
     ? isPdf
       ? 'Generating calibrated question sets from your scanned PDF chunks and paraphrasing each tier safely. You can cancel anytime without losing your uploaded PDF.'
@@ -161,7 +149,7 @@ export const PacedGenerationProgress: React.FC<PacedGenerationProgressProps> = (
           <span className="truncate">
             {job.current_stage || (isTiered ? 'Building tier sets...' : 'Processing PDF chunks...')}
           </span>
-          <span className="shrink-0">{formatEta(displayEta)}</span>
+          <span className="shrink-0">{primaryDisplay}</span>
         </div>
       </div>
     );
@@ -206,9 +194,9 @@ export const PacedGenerationProgress: React.FC<PacedGenerationProgressProps> = (
             </span>
           </div>
           <div className="p-2.5 rounded-card bg-bg border border-border flex items-center justify-between gap-2">
-            <span className="text-ink/60 shrink-0">{metricTwoLabel} &amp; ETA</span>
+            <span className="text-ink/60 shrink-0">{metricTwoLabel} &amp; Time</span>
             <span className="font-mono font-bold text-forest shrink-0">
-              {metricTwoUnit} • {formatEta(displayEta)}
+              {metricTwoUnit} • {primaryDisplay}
             </span>
           </div>
         </div>
@@ -289,10 +277,10 @@ export const PacedGenerationProgress: React.FC<PacedGenerationProgressProps> = (
           <div className="p-3 rounded-card bg-bg border border-border space-y-0.5">
             <div className="text-[10px] font-mono uppercase text-ink/55 flex items-center gap-1">
               <Clock className="w-3 h-3 text-ember" />
-              <span>Estimated Remaining</span>
+              <span>{metricLabel}</span>
             </div>
             <div className="font-heading font-bold text-sm text-ink">
-              {formatEta(displayEta)}
+              {primaryDisplay}
             </div>
             <div className="font-mono text-[10px] text-ink/60">{metricThreeSub}</div>
           </div>

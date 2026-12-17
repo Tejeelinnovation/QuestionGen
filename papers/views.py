@@ -1173,25 +1173,26 @@ class PaperVersionPdfExportView(APIView):
         except (ValueError, TypeError):
             lines_per_mark = 2
 
-        line_style = request.query_params.get("line_style", "dotted")
+        line_style = request.query_params.get("line_style", "dashed")
         raw_overrides = request.query_params.get("overrides", "{}")
         try:
             overrides = json.loads(raw_overrides) if isinstance(raw_overrides, str) else dict(raw_overrides)
         except Exception:
             overrides = {}
 
-        from .docx_export import ExamPaperDocxService
-        from .pdf_export import ExamPaperPdfService
+        from .pdf_export import ExamPaperPdfService, build_paper_export_filename
 
-        clean_title = ExamPaperDocxService.clean_paper_title(paper.title, subjects=paper.subjects)
-        safe_title = re.sub(r"[^a-zA-Z0-9_\-]+", "_", clean_title).strip("_")
-        safe_title = re.sub(r"_+", "_", safe_title) or "Exam"
-        v_safe = re.sub(r"[^a-zA-Z0-9_\-]+", "_", str(version.version_label)).strip("_") or str(version.pk)
+        _, filename = build_paper_export_filename(
+            paper.title,
+            version.version_label,
+            subjects=paper.subjects,
+            target="answer-key" if target == "answer-key" else "paper",
+            ext="pdf",
+        )
 
         service = ExamPaperPdfService()
         if target == "answer-key":
             buf = service.generate_answer_key(version)
-            filename = f"{safe_title}_v{v_safe}_Answer_Key.pdf"
         else:
             buf = service.generate_student_paper(
                 version=version,
@@ -1199,7 +1200,6 @@ class PaperVersionPdfExportView(APIView):
                 question_line_overrides=overrides,
                 line_style=line_style,
             )
-            filename = f"{safe_title}_v{v_safe}_Question_Paper.pdf"
 
         response = HttpResponse(buf.getvalue(), content_type="application/pdf")
         response["Content-Disposition"] = f'attachment; filename="{filename}"'

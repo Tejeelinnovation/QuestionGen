@@ -2628,6 +2628,7 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
         pdf_res = client.get(f"/api/papers/{paper.id}/versions/{v1.id}/export-pdf/?target=paper&lines_per_mark=2")
         self.assertEqual(pdf_res.status_code, status.HTTP_200_OK)
         self.assertEqual(pdf_res["Content-Type"], "application/pdf")
+        self.assertIn("Hindi & Diagram Print Pack Test_Version_T2-S1.pdf", pdf_res["Content-Disposition"])
         self.assertTrue(pdf_res.content.startswith(b"%PDF-"))
         pdf_doc = pymupdf.open(stream=pdf_res.content, filetype="pdf")
         extracted = "".join(pg.get_text() for pg in pdf_doc)
@@ -2638,6 +2639,7 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
 
         key_res = client.get(f"/api/papers/{paper.id}/versions/{v1.id}/export-pdf/?target=answer-key")
         self.assertEqual(key_res.status_code, status.HTTP_200_OK)
+        self.assertIn("Hindi & Diagram Print Pack Test_Version_T2-S1_Answer_Key.pdf", key_res["Content-Disposition"])
         key_doc = pymupdf.open(stream=key_res.content, filetype="pdf")
         self.assertIn("ANSWER KEY", "".join(pg.get_text() for pg in key_doc))
         key_doc.close()
@@ -2650,8 +2652,8 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
         with zipfile.ZipFile(io.BytesIO(sync_zip.content), "r") as zf:
             names = zf.namelist()
             self.assertEqual(len(names), 4)
-            self.assertTrue(any(n.endswith("Question_Paper.pdf") for n in names))
-            self.assertTrue(any(n.endswith("Answer_Key.pdf") for n in names))
+            self.assertTrue(any(n.endswith("_Version_T2-S1.pdf") for n in names))
+            self.assertTrue(any(n.endswith("_Version_T2-S1_Answer_Key.pdf") for n in names))
 
         # 3. Async disk-backed bulk PDF ZIP export (multi-select / all) + FileResponse download
         with patch("papers.services.pack_export.threading.Thread") as mock_thread:

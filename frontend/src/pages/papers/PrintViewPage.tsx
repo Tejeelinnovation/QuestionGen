@@ -7,6 +7,7 @@ import { PrintViewPageTablet } from '../tablet/papers/PrintViewPageTablet';
 import { PrintViewPageMobile } from '../mobile/papers/PrintViewPageMobile';
 
 import { PrintablePaperSheet } from '../../components/papers/PrintablePaperSheet';
+import { PaperWorkflowNav } from './components/PaperWorkflowNav';
 
 import { FileDown, FileText, Download, Printer, Edit3 } from 'lucide-react';
 import { EditPaperTitleSubjectModal } from './components/EditPaperTitleSubjectModal';
@@ -163,22 +164,32 @@ const PrintViewPageDesktop: React.FC = () => {
 
   return (
     <div className="max-w-4xl mx-auto space-y-6 font-body">
+      <div className="print:hidden">
+        <PaperWorkflowNav
+          currentStep="print"
+          paperId={paperId}
+          paperTitle={printData.title}
+          versionId={vId}
+          versionLabel={printData.version_label}
+        />
+      </div>
+
       {/* ── NON-PRINTED CONTROL BAR (Document-forward framing, print:hidden) ── */}
-      <div className="print:hidden bg-surface border border-border rounded-card p-4 shadow-card space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-0.5">
+      <div className="print:hidden bg-surface border border-border rounded-card p-4 sm:p-5 shadow-card space-y-4">
+        <div className="flex flex-col gap-3.5">
+          <div className="space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="w-2 h-2 rounded-full bg-forest" />
-              <span className="font-heading font-bold text-sm text-ink">
+              <span className="w-2 h-2 rounded-full bg-forest shrink-0" />
+              <span className="font-heading font-bold text-base text-ink">
                 Official Examination Document
               </span>
-              <span className="font-mono text-[11px] text-ink/50">
+              <span className="font-mono text-xs text-ink/55">
                 • Version {printData.version_label}
               </span>
               <button
                 type="button"
                 onClick={() => setIsEditModalOpen(true)}
-                className="ml-1 px-2 py-0.5 text-[11px] font-heading font-semibold rounded-pill border border-border bg-bg text-ink/70 hover:text-ink hover:bg-surface-muted transition-colors inline-flex items-center gap-1 cursor-pointer"
+                className="ml-1 px-2.5 py-0.5 text-[11px] font-heading font-semibold rounded-pill border border-border bg-bg text-ink/75 hover:text-ink hover:bg-surface-muted transition-colors inline-flex items-center gap-1 cursor-pointer"
                 title="Modify examination title or subject before printing/exporting"
               >
                 <Edit3 className="w-3 h-3 text-forest" />
@@ -186,16 +197,23 @@ const PrintViewPageDesktop: React.FC = () => {
               </button>
             </div>
             <p className="text-xs text-ink/60">
-              Configure blank writing lines and export to Microsoft Word (.docx) or print directly.
+              Configure blank writing lines and download board-formatted PDF, Word (.docx), or print directly.
             </p>
           </div>
 
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border/60">
             <Link
               to={`/papers/${paperId}/versions/${vId}`}
-              className="px-3 py-1.5 text-xs font-heading font-semibold rounded-pill border border-border bg-bg text-ink/70 hover:text-ink hover:bg-surface-muted transition-colors"
+              className="px-3 py-1.5 text-xs font-heading font-semibold rounded-pill border border-border bg-bg text-ink/80 hover:text-ink hover:bg-surface-muted transition-colors"
             >
               ← Version Detail
+            </Link>
+
+            <Link
+              to={`/papers/${paperId}`}
+              className="px-3 py-1.5 text-xs font-heading font-semibold rounded-pill border border-border bg-bg text-ink/80 hover:border-forest hover:text-forest transition-colors"
+            >
+              All Versions
             </Link>
 
             {/* Download Paper PDF */}

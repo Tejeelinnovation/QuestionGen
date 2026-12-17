@@ -1,9 +1,10 @@
 """
 Ultra-Low-RAM Examination Paper & Answer Key PDF Generator (PyMuPDF Story).
 
-Generates board-grade A4 examination question papers and teacher answer keys as PDF
-directly in Python with full Unicode shaping (English, Hindi/Sanskrit Devanagari,
-Urdu/Arabic RTL, Math symbols, tables, code blocks, SMILES/cladograms, and diagrams).
+Generates publication-grade A4 examination question papers and teacher answer keys
+visually matching the board-exam PrintablePaperSheet layout in classic black-and-white
+formatting with full Unicode shaping (English, Hindi/Sanskrit Devanagari, Urdu/Arabic RTL,
+Math symbols, tables, code blocks, SMILES/cladograms, and diagrams).
 
 Designed specifically for constrained containers (~100 MB free RAM on Render):
 - Uses temporary disk files for MuPDF `DocumentWriter` + `subset_fonts()` (~25-60 KB/PDF).
@@ -31,151 +32,233 @@ from papers.publishing import ExamSection, FormattedExamQuestion, PaperPublishin
 logger = logging.getLogger(__name__)
 
 
+def build_paper_export_filename(
+    raw_title: Optional[str],
+    version_label: Any,
+    *,
+    subjects: Optional[List[str]] = None,
+    target: str = "paper",
+    ext: str = "pdf",
+) -> Tuple[str, str]:
+    """
+    Build clean human-readable filenames matching Browser Save-as-PDF naming:
+      - Paper:      `<Clean Title>_Version_<Label>.pdf` (e.g. `Chemistry Exam Paper_Version_T1-S1.pdf`)
+      - Answer Key: `<Clean Title>_Version_<Label>_Answer_Key.pdf`
+    Returns `(clean_title, full_filename)`.
+    """
+    clean_title = ExamPaperDocxService.clean_paper_title(raw_title, subjects=subjects)
+    safe_title = re.sub(r'[\\/:*?"<>|]+', " ", clean_title)
+    safe_title = re.sub(r"\s+", " ", safe_title).strip() or "Exam Paper"
+    v_str = re.sub(r'[\\/:*?"<>|\s]+', "_", str(version_label or "A")).strip("_") or "A"
+
+    suffix = "_Answer_Key" if target == "answer-key" else ""
+    clean_ext = ext.lstrip(".").lower() or "pdf"
+    filename = f"{safe_title}_Version_{v_str}{suffix}.{clean_ext}"
+    return clean_title, filename
+
+
 PDF_BASE_CSS = """
 * {
     box-sizing: border-box;
 }
 body {
     font-size: 9.8pt;
-    line-height: 1.42;
-    color: #1e293b;
+    line-height: 1.46;
+    color: #0f172a;
     margin: 0;
     padding: 0;
 }
 .inst-header {
     text-align: center;
-    border-bottom: 1.5pt solid #1e293b;
+    border-bottom: 1.5pt solid #000000;
     padding-bottom: 8pt;
-    margin-bottom: 8pt;
+    margin-bottom: 9pt;
 }
 .school-name {
-    font-size: 13.5pt;
+    font-size: 10pt;
     font-weight: bold;
-    color: #0f172a;
-    letter-spacing: 0.4pt;
-    margin: 0 0 2pt 0;
+    color: #000000;
+    letter-spacing: 0.9pt;
+    text-transform: uppercase;
+    margin: 0 0 3pt 0;
 }
 .paper-title {
-    font-size: 11.5pt;
+    font-size: 18pt;
     font-weight: bold;
-    color: #1f4d3a;
-    margin: 0 0 3pt 0;
+    color: #000000;
+    text-transform: uppercase;
+    letter-spacing: 0.2pt;
+    margin: 0 0 6pt 0;
 }
 .key-banner {
     display: inline-block;
-    background-color: #ecfdf5;
-    border: 1pt solid #15803d;
-    color: #15803d;
-    font-size: 8.5pt;
+    border: 1pt solid #000000;
+    background-color: #f3f4f6;
+    color: #000000;
+    font-size: 8pt;
     font-weight: bold;
+    letter-spacing: 0.5pt;
+    text-transform: uppercase;
     padding: 2pt 8pt;
-    margin: 2pt 0 4pt 0;
+    margin: 0 0 5pt 0;
 }
-.meta-row {
-    font-size: 8.5pt;
-    color: #334155;
-    margin-top: 2pt;
-}
-.meta-table {
+.meta-bar {
     width: 100%;
     border-collapse: collapse;
-    margin-top: 4pt;
-    margin-bottom: 6pt;
-    font-size: 8.5pt;
-}
-.meta-table td {
-    border: 0.6pt solid #cbd5e1;
-    padding: 4pt 6pt;
-    background-color: #f8fafc;
-}
-.instructions-box {
-    border: 0.6pt solid #cbd5e1;
-    background-color: #f8fafc;
-    padding: 6pt 8pt;
-    margin: 6pt 0 8pt 0;
-    font-size: 8.5pt;
-    color: #334155;
-}
-.instructions-title {
+    border-top: 0.6pt solid #cbd5e1;
+    margin-top: 3pt;
+    font-size: 8pt;
     font-weight: bold;
-    color: #0f172a;
-    margin-bottom: 2pt;
+    color: #000000;
+}
+.meta-bar td {
+    padding: 4pt 2pt 2pt 2pt;
+    border: none;
+}
+.subject-line {
+    font-size: 8.2pt;
+    font-weight: bold;
+    color: #000000;
+    margin-top: 2pt;
+}
+.instructions-row {
+    text-align: left;
+    font-size: 8.3pt;
+    font-style: italic;
+    color: #1e293b;
+    border-top: 0.6pt dashed #cbd5e1;
+    margin-top: 5pt;
+    padding-top: 4pt;
+}
+.cand-box {
+    width: 100%;
+    border-collapse: collapse;
+    border: 1pt solid #000000;
+    margin-top: 6pt;
+    margin-bottom: 10pt;
+    font-size: 8pt;
+    color: #000000;
+}
+.cand-box td {
+    padding: 4.5pt 8pt;
+    border: none;
 }
 .section-hdr {
-    background-color: #f1f5f9;
-    border-left: 3pt solid #1f4d3a;
-    padding: 5pt 8pt;
-    margin: 10pt 0 6pt 0;
-    page-break-after: avoid;
+    border-top: 1.4pt solid #000000;
+    border-bottom: 1.4pt solid #000000;
+    background-color: #f5f6f7;
+    padding: 5pt 7pt;
+    margin: 12pt 0 7pt 0;
+}
+.section-hdr-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+.section-hdr-table td {
+    border: none;
+    padding: 0;
+    vertical-align: top;
 }
 .section-title {
-    font-size: 10.5pt;
+    font-size: 9.8pt;
     font-weight: bold;
-    color: #0f172a;
-    margin: 0;
+    text-transform: uppercase;
+    color: #000000;
+    letter-spacing: 0.3pt;
+}
+.section-meta {
+    font-size: 8.2pt;
+    font-weight: bold;
+    color: #000000;
+    text-align: right;
+    white-space: nowrap;
 }
 .section-sub {
-    font-size: 8.2pt;
-    color: #475569;
-    margin: 2pt 0 0 0;
+    font-size: 8.3pt;
+    font-style: italic;
+    color: #1e293b;
+    margin-top: 2pt;
 }
 .case-box {
-    border: 0.6pt solid #94a3b8;
-    background-color: #f8fafc;
-    padding: 6pt 8pt;
-    margin: 6pt 0 5pt 0;
-    font-size: 9pt;
-    color: #1e293b;
+    border-left: 2.5pt solid #0284c7;
+    background-color: #f0f9ff;
+    padding: 5pt 8pt;
+    margin: 5pt 0 5pt 0;
+    font-size: 8.8pt;
+    font-style: italic;
+    color: #0f172a;
 }
 .question-block {
-    margin: 6pt 0 7pt 0;
-    page-break-inside: avoid;
+    margin: 6pt 0 9pt 0;
 }
-.q-stem {
-    margin: 0 0 3pt 0;
+.q-header-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+.q-header-table td {
+    border: none;
+    padding: 0;
+    vertical-align: top;
+}
+.q-stem-cell {
+    font-size: 9.8pt;
+    color: #000000;
+    padding-right: 10pt;
 }
 .q-num {
     font-weight: bold;
-    color: #0f172a;
+    color: #000000;
 }
-.q-marks {
+.q-marks-cell {
+    width: 68pt;
+    text-align: right;
+    white-space: nowrap;
+    font-size: 8.3pt;
     font-weight: bold;
-    font-size: 8.5pt;
-    color: #4338ca;
+    color: #000000;
 }
 .diagram-wrap {
     text-align: center;
-    margin: 5pt 0 5pt 0;
-    page-break-inside: avoid;
+    margin: 6pt 0 5pt 0;
+}
+.diagram-frame-tbl {
+    margin: 0 auto;
+    border-collapse: collapse;
+}
+.diagram-frame-tbl td {
+    border: 0.6pt solid #cbd5e1;
+    padding: 3pt;
+    text-align: center;
 }
 .diagram-caption {
     font-size: 8pt;
     font-style: italic;
-    color: #64748b;
+    color: #475569;
     margin-top: 2pt;
 }
 .diagram-fallback {
     font-size: 8.5pt;
     font-style: italic;
-    color: #4338ca;
+    color: #334155;
     text-align: center;
-    margin: 3pt 0;
+    margin: 4pt 0;
 }
 .opts-table {
-    width: 100%;
+    width: 96%;
     border-collapse: collapse;
-    margin: 2pt 0 3pt 14pt;
+    margin: 4pt 0 2pt 16pt;
 }
 .opts-table td {
     padding: 1.5pt 8pt 1.5pt 0;
     vertical-align: top;
     font-size: 9.2pt;
+    color: #000000;
     border: none;
 }
 .data-table {
-    width: 96%;
+    width: 95%;
     border-collapse: collapse;
-    margin: 4pt 0 5pt 12pt;
+    margin: 4pt 0 5pt 16pt;
     font-size: 8.3pt;
 }
 .data-table th {
@@ -183,24 +266,25 @@ body {
     border: 0.6pt solid #94a3b8;
     padding: 3pt 5pt;
     font-weight: bold;
-    color: #0f172a;
+    color: #000000;
 }
 .data-table td {
     border: 0.5pt solid #cbd5e1;
     padding: 2.5pt 5pt;
+    color: #000000;
 }
 .special-box {
     border: 0.6pt solid #cbd5e1;
     background-color: #f8fafc;
     padding: 5pt 8pt;
-    margin: 4pt 0 4pt 12pt;
+    margin: 4pt 0 4pt 16pt;
     font-size: 8.5pt;
 }
 .code-box {
     border: 0.6pt solid #cbd5e1;
     background-color: #f1f5f9;
     padding: 5pt 7pt;
-    margin: 4pt 0 4pt 12pt;
+    margin: 4pt 0 4pt 16pt;
     font-family: monospace;
     font-size: 8pt;
     white-space: pre-wrap;
@@ -219,32 +303,33 @@ body {
     margin-bottom: 2pt;
 }
 .answer-line-dotted {
-    border-bottom: 0.7pt dotted #cbd5e1;
+    border-bottom: 0.7pt dashed #cbd5e1;
     height: 15pt;
     margin-left: 16pt;
     margin-bottom: 2pt;
 }
 .solution-box {
-    border-left: 2.5pt solid #15803d;
-    background-color: #f0fdf4;
-    padding: 4pt 7pt;
-    margin: 3pt 0 4pt 12pt;
+    border-left: 2pt solid #000000;
+    background-color: #f8fafc;
+    padding: 4pt 8pt;
+    margin: 4pt 0 4pt 16pt;
     font-size: 9pt;
-    color: #14532d;
+    color: #0f172a;
 }
 .solution-meta {
     font-size: 7.8pt;
-    color: #64748b;
+    color: #475569;
     margin-top: 2pt;
 }
 .end-marker {
     text-align: center;
-    font-size: 8.5pt;
+    font-size: 8pt;
     font-weight: bold;
-    color: #64748b;
-    border-top: 0.6pt solid #cbd5e1;
-    padding-top: 6pt;
-    margin-top: 14pt;
+    letter-spacing: 0.6pt;
+    color: #475569;
+    border-top: 1.4pt solid #000000;
+    padding-top: 8pt;
+    margin-top: 16pt;
 }
 .rtl {
     direction: rtl;
@@ -256,7 +341,8 @@ body {
 class ExamPaperPdfService:
     """
     Memory-safe HTML->PDF generator built on PyMuPDF Story + DocumentWriter.
-    Can share an asset directory cache across bulk ZIP exports to keep RAM usage flat.
+    Visually mirrors PrintablePaperSheet.tsx (classic black-and-white board exam format)
+    and can share an asset directory cache across bulk ZIP exports to keep RAM flat.
     """
 
     def __init__(
@@ -383,8 +469,8 @@ class ExamPaperPdfService:
         safe_key = re.sub(r"[^a-zA-Z0-9_\-]", "_", cache_key)[:48] or f"fig_{len(self._diagram_cache)}"
         ext = "jpg"
         final_bytes = raw_bytes
-        width_pt = 260
-        height_pt = 160
+        width_pt = 250
+        height_pt = 155
 
         try:
             from PIL import Image
@@ -409,13 +495,13 @@ class ExamPaperPdfService:
                 if w_px > 0 and h_px > 0:
                     aspect = w_px / float(h_px)
                     if aspect < 0.75:
-                        height_pt = 175
+                        height_pt = 170
                         width_pt = max(60, int(round(height_pt * aspect)))
                     elif aspect > 2.4:
-                        width_pt = 320
+                        width_pt = 310
                         height_pt = max(45, int(round(width_pt / aspect)))
                     else:
-                        width_pt = 250
+                        width_pt = 240
                         height_pt = max(60, int(round(width_pt / aspect)))
         except Exception:
             ext = "png"
@@ -486,39 +572,49 @@ class ExamPaperPdfService:
                 )
             elif btype == "text":
                 extra_parts.append(
-                    f'<div class="{rtl_cls.strip()}" style="margin-left:14pt;">'
+                    f'<div class="{rtl_cls.strip()}" style="margin-left:16pt;">'
                     f'{self._text_to_html(blk.get("content", ""))}</div>'
                 )
 
         return lead_html, "".join(extra_parts)
 
     # ------------------------------------------------------------------
-    # HTML Assembly (Student Question Paper & Teacher Answer Key)
+    # HTML Assembly (Matching PrintablePaperSheet Black-and-White Layout)
     # ------------------------------------------------------------------
 
-    def _build_header_html(self, version: PaperVersion, *, is_answer_key: bool) -> str:
+    def _build_header_html(
+        self,
+        version: PaperVersion,
+        *,
+        total_q_count: int,
+        is_answer_key: bool,
+    ) -> str:
         paper = version.paper
         school_name = (
-            getattr(paper.school, "name", "ACADEMIC INSTITUTION").upper()
+            getattr(paper.school, "name", "INSTITUTIONAL EXAMINATION PAPER").upper()
             if paper.school
-            else "ACADEMIC INSTITUTION"
+            else "INSTITUTIONAL EXAMINATION PAPER"
         )
         title = ExamPaperDocxService.clean_paper_title(
             getattr(paper, "title", "EXAMINATION PAPER"),
             subjects=getattr(paper, "subjects", []),
         )
-        tier_part = (
-            f"Tier #{version.proficiency_tier} ({version.proficiency_label}) • "
-            if version.proficiency_tier
-            else ""
-        )
         raw_subs = getattr(paper, "subjects", []) or []
         valid_subs = [
-            s for s in raw_subs
-            if s and not re.match(r"^[a-zA-Z]{2,5}\d{1,5}$", str(s).strip())
+            str(s).strip()
+            for s in raw_subs
+            if s
             and not str(s).lower().endswith(".pdf")
+            and "page" not in str(s).lower()
+            and "---" not in str(s)
+            and not re.match(r"^[a-z]{2,5}\d{1,5}$", str(s).strip(), re.I)
         ]
-        subj_line = f"Subject(s): {html.escape(', '.join(valid_subs))} • " if valid_subs else ""
+        subj_label = "SUBJECT" if len(valid_subs) == 1 else "SUBJECTS"
+        subj_line = (
+            f'<div class="subject-line">{subj_label}: {html.escape(" • ".join(valid_subs))}</div>'
+            if valid_subs
+            else ""
+        )
         key_badge = (
             '<div class="key-banner">TEACHER ANSWER KEY &amp; MARKING SCHEME</div>'
             if is_answer_key
@@ -526,40 +622,45 @@ class ExamPaperPdfService:
         )
 
         meta_html = (
-            f'<div class="meta-row">'
-            f"{subj_line}{html.escape(tier_part)}Set {html.escape(str(version.version_label))} • "
-            f"Time Allowed: {int(paper.duration_minutes)} Mins • "
-            f"Maximum Marks: {int(version.total_marks)}"
-            f"</div>"
+            '<table class="meta-bar"><tr>'
+            f'<td align="left">VERSION: {html.escape(str(version.version_label))}</td>'
+            f'<td align="center">TOTAL QUESTIONS: {int(total_q_count)}</td>'
+            f'<td align="center">TIME ALLOWED: {int(paper.duration_minutes or 60)} MIN</td>'
+            f'<td align="right">MAXIMUM MARKS: {int(version.total_marks or 0)}</td>'
+            "</tr></table>"
         )
 
+        inst_txt = str(getattr(paper, "instructions", "") or "").strip()
+        inst_html = ""
+        if inst_txt and not is_answer_key:
+            inst_html = (
+                '<div class="instructions-row">'
+                f'<b>CANDIDATE INSTRUCTIONS:</b> {self._text_to_html(inst_txt)}'
+                "</div>"
+            )
+
         cand_box = ""
-        inst_box = ""
         if not is_answer_key:
             cand_box = (
-                '<table class="meta-table"><tr>'
-                '<td width="38%"><b>Name:</b> _______________________</td>'
-                '<td width="20%"><b>Roll No:</b> _________</td>'
-                '<td width="24%"><b>Class/Sec:</b> __________</td>'
-                '<td width="18%"><b>Date:</b> ________</td>'
-                "</tr></table>"
+                '<table class="cand-box">'
+                "<tr>"
+                '<td width="52%" align="left">STUDENT NAME: ___________________________</td>'
+                '<td width="48%" align="right">EXAMINATION DATE: _____________________</td>'
+                "</tr>"
+                "<tr>"
+                '<td width="52%" align="left">ROLL / ADMISSION ID: ____________________</td>'
+                '<td width="48%" align="right">INVIGILATOR SIGNATURE: _________________</td>'
+                "</tr>"
+                "</table>"
             )
-            inst_txt = str(getattr(paper, "instructions", "") or "").strip()
-            if inst_txt:
-                inst_box = (
-                    '<div class="instructions-box">'
-                    '<div class="instructions-title">General Instructions:</div>'
-                    f'{self._text_to_html(inst_txt)}'
-                    "</div>"
-                )
 
         return (
-            f'<div class="inst-header">'
+            '<div class="inst-header">'
             f'<div class="school-name">{html.escape(school_name)}</div>'
             f'<div class="paper-title">{html.escape(title)}</div>'
-            f"{key_badge}{meta_html}"
-            f"</div>"
-            f"{cand_box}{inst_box}"
+            f"{key_badge}{meta_html}{subj_line}{inst_html}"
+            "</div>"
+            f"{cand_box}"
         )
 
     def _build_question_html(
@@ -568,15 +669,20 @@ class ExamPaperPdfService:
         *,
         is_answer_key: bool,
         blank_lines: int = 0,
-        line_style: str = "dotted",
+        line_style: str = "dashed",
     ) -> str:
         parts: List[str] = []
 
         if getattr(q, "case_study_passage", None):
             passage_rtl = self.docx_helper._is_rtl_text(q.case_study_passage)
             p_cls = "case-box rtl" if passage_rtl else "case-box"
+            hdr_lbl = (
+                "مطالعہ عبارت / CASE STUDY PASSAGE:"
+                if passage_rtl
+                else "CASE STUDY / COMPREHENSION PASSAGE:"
+            )
             parts.append(
-                f'<div class="{p_cls}"><b>Case Study / Reading Passage:</b><br/>'
+                f'<div class="{p_cls}"><b>{hdr_lbl}</b><br/>'
                 f'{self._text_to_html(q.case_study_passage)}</div>'
             )
 
@@ -595,8 +701,10 @@ class ExamPaperPdfService:
                 rel_name, w_pt, h_pt = cached
                 cap_html = f'<div class="diagram-caption">{html.escape(cap)}</div>' if cap else ""
                 diag_html = (
-                    f'<div class="diagram-wrap">'
+                    '<div class="diagram-wrap">'
+                    '<table class="diagram-frame-tbl" align="center"><tr><td>'
                     f'<img src="{html.escape(rel_name)}" width="{w_pt}" height="{h_pt}"/>'
+                    '</td></tr></table>'
                     f"{cap_html}</div>"
                 )
             elif not is_answer_key:
@@ -649,19 +757,27 @@ class ExamPaperPdfService:
             cls_name = (
                 "answer-line-solid"
                 if line_style == "solid"
-                else ("answer-line-dashed" if line_style == "dashed" else "answer-line-dotted")
+                else "answer-line-dashed"
             )
             tail_html = f'<div class="{cls_name}"></div>' * blank_lines
 
-        q_stem = (
-            f'<div class="q-stem{rtl_cls}">'
-            f'<span class="q-num">Q{q.global_question_number}. </span>'
-            f"{lead_html} "
-            f'<span class="q-marks">{html.escape(marks_str)}</span>'
-            f"</div>"
-        )
+        if is_rtl:
+            q_row = (
+                '<table class="q-header-table"><tr>'
+                f'<td class="q-marks-cell" style="text-align:left;">{html.escape(marks_str)}</td>'
+                f'<td class="q-stem-cell rtl"><span class="q-num">.{q.global_question_number} </span>{lead_html}</td>'
+                "</tr></table>"
+            )
+        else:
+            q_row = (
+                '<table class="q-header-table"><tr>'
+                f'<td class="q-stem-cell"><span class="q-num">{q.global_question_number}. </span>{lead_html}</td>'
+                f'<td class="q-marks-cell">{html.escape(marks_str)}</td>'
+                "</tr></table>"
+            )
+
         parts.append(
-            f'<div class="question-block">{q_stem}{extra_html}{diag_html}{opts_html}{tail_html}</div>'
+            f'<div class="question-block">{q_row}{extra_html}{diag_html}{opts_html}{tail_html}</div>'
         )
         return "".join(parts)
 
@@ -672,23 +788,34 @@ class ExamPaperPdfService:
         is_answer_key: bool,
         lines_per_mark: int = 2,
         question_line_overrides: Optional[Dict[Union[str, int], int]] = None,
-        line_style: str = "dotted",
+        line_style: str = "dashed",
     ) -> Tuple[str, str]:
         overrides = {str(k): int(v) for k, v in (question_line_overrides or {}).items()}
         sections: List[ExamSection] = self.publishing_service.compile_sections(version)
+        total_q_count = sum(len(s.questions) for s in sections) or len(version.question_snapshot or [])
         paper_title = ExamPaperDocxService.clean_paper_title(
             getattr(version.paper, "title", "EXAMINATION PAPER"),
             subjects=getattr(version.paper, "subjects", []),
         )
 
-        body_parts: List[str] = [self._build_header_html(version, is_answer_key=is_answer_key)]
+        body_parts: List[str] = [
+            self._build_header_html(
+                version,
+                total_q_count=total_q_count,
+                is_answer_key=is_answer_key,
+            )
+        ]
         for sec in sections:
-            sec_title = f"{sec.title} (Answer Key)" if is_answer_key else sec.title
+            sec_title = f"{sec.title} — ANSWER KEY" if is_answer_key else sec.title
+            sec_meta = f"[{len(sec.questions)} {'Question' if len(sec.questions) == 1 else 'Questions'} • {sec.total_marks:g} Marks]"
             body_parts.append(
-                f'<div class="section-hdr">'
-                f'<div class="section-title">{html.escape(sec_title)} — [{sec.total_marks:g} Marks]</div>'
+                '<div class="section-hdr">'
+                '<table class="section-hdr-table"><tr>'
+                f'<td class="section-title">{html.escape(sec_title)}</td>'
+                f'<td class="section-meta">{html.escape(sec_meta)}</td>'
+                "</tr></table>"
                 f'<div class="section-sub">{html.escape(sec.instructions)}</div>'
-                f"</div>"
+                "</div>"
             )
             for q in sec.questions:
                 if is_answer_key:
@@ -710,9 +837,16 @@ class ExamPaperPdfService:
                     )
                 )
 
-        end_lbl = "*** END OF ANSWER KEY ***" if is_answer_key else "*** END OF QUESTION PAPER ***"
+        end_lbl = (
+            "*** END OF ANSWER KEY • VERIFIED MARKING SCHEME ***"
+            if is_answer_key
+            else "*** END OF QUESTION PAPER • DO NOT WRITE BEYOND THIS LINE ***"
+        )
         body_parts.append(f'<div class="end-marker">{end_lbl}</div>')
-        full_html = f"<!DOCTYPE html><html><head><style>{PDF_BASE_CSS}</style></head><body>{''.join(body_parts)}</body></html>"
+        full_html = (
+            f"<!DOCTYPE html><html><head><style>{PDF_BASE_CSS}</style></head>"
+            f"<body>{''.join(body_parts)}</body></html>"
+        )
         return paper_title, full_html
 
     def _render_html_to_pdf_file(
@@ -720,19 +854,18 @@ class ExamPaperPdfService:
         html_str: str,
         *,
         header_title: str,
-        set_label: str,
         dest_path: str,
     ) -> None:
         """
-        Render Story HTML directly to a temporary PDF file on disk, add clean page numbers
-        and running headers, subset fonts cleanly to ~30 KB, and write to `dest_path`.
-        Peak RAM stay minimal (~3-5 MB even for large exam papers).
+        Render Story HTML directly to a temporary PDF file on disk, add consistent running
+        headers (`TITLE` left / `Question Generation System` right) & centered `Page X of Y`
+        footers across ALL pages, subset fonts to ~30 KB, and write to `dest_path`.
         """
         archive = pymupdf.Archive(self.asset_dir) if (self.asset_dir and os.path.isdir(self.asset_dir)) else None
         story = pymupdf.Story(html=html_str, archive=archive) if archive else pymupdf.Story(html=html_str)
 
         mediabox = pymupdf.paper_rect("a4")  # 595 x 842 pt
-        content_rect = pymupdf.Rect(38, 42, mediabox.width - 38, mediabox.height - 38)
+        content_rect = pymupdf.Rect(40, 48, mediabox.width - 40, mediabox.height - 42)
 
         fd, raw_tmp = tempfile.mkstemp(prefix="qgs_raw_pdf_", suffix=".pdf")
         os.close(fd)
@@ -751,44 +884,44 @@ class ExamPaperPdfService:
 
             doc = pymupdf.open(raw_tmp)
             total_pages = len(doc)
-            hdr_left = header_title.upper()[:58]
-            hdr_right = f"Set {set_label}" if set_label else "Question Generation System"
+            hdr_left = header_title.upper()[:64]
+            hdr_right = "Question Generation System"
 
             for p_idx, page in enumerate(doc):
                 w = page.rect.width
                 h = page.rect.height
-                if p_idx > 0:
-                    page.insert_text(
-                        pymupdf.Point(38, 26),
-                        hdr_left,
-                        fontsize=7.5,
-                        color=(0.30, 0.35, 0.42),
-                    )
-                    page.insert_text(
-                        pymupdf.Point(w - 38 - len(hdr_right) * 4.1, 26),
-                        hdr_right,
-                        fontsize=7.5,
-                        color=(0.42, 0.46, 0.52),
-                    )
-                    page.draw_line(
-                        pymupdf.Point(38, 32),
-                        pymupdf.Point(w - 38, 32),
-                        color=(0.82, 0.85, 0.88),
-                        width=0.5,
-                    )
+
+                page.insert_text(
+                    pymupdf.Point(40, 26),
+                    hdr_left,
+                    fontsize=7.8,
+                    color=(0.22, 0.25, 0.32),
+                )
+                page.insert_text(
+                    pymupdf.Point(w - 40 - len(hdr_right) * 4.2, 26),
+                    hdr_right,
+                    fontsize=7.8,
+                    color=(0.42, 0.45, 0.50),
+                )
+                page.draw_line(
+                    pymupdf.Point(40, 33),
+                    pymupdf.Point(w - 40, 33),
+                    color=(0.82, 0.84, 0.86),
+                    width=0.5,
+                )
 
                 footer_text = f"Page {p_idx + 1} of {total_pages}"
                 page.draw_line(
-                    pymupdf.Point(38, h - 28),
-                    pymupdf.Point(w - 38, h - 28),
-                    color=(0.89, 0.91, 0.93),
+                    pymupdf.Point(40, h - 28),
+                    pymupdf.Point(w - 40, h - 28),
+                    color=(0.90, 0.91, 0.92),
                     width=0.5,
                 )
                 page.insert_text(
                     pymupdf.Point((w / 2.0) - (len(footer_text) * 2.1), h - 16),
                     footer_text,
                     fontsize=8.0,
-                    color=(0.42, 0.46, 0.52),
+                    color=(0.42, 0.45, 0.50),
                 )
 
             try:
@@ -825,7 +958,7 @@ class ExamPaperPdfService:
         *,
         lines_per_mark: int = 2,
         question_line_overrides: Optional[Dict[Union[str, int], int]] = None,
-        line_style: str = "dotted",
+        line_style: str = "dashed",
     ) -> None:
         title, html_str = self._build_full_html(
             version,
@@ -837,7 +970,6 @@ class ExamPaperPdfService:
         self._render_html_to_pdf_file(
             html_str,
             header_title=title,
-            set_label=str(version.version_label),
             dest_path=dest_path,
         )
 
@@ -853,7 +985,6 @@ class ExamPaperPdfService:
         self._render_html_to_pdf_file(
             html_str,
             header_title=f"{title} — ANSWER KEY",
-            set_label=str(version.version_label),
             dest_path=dest_path,
         )
 
@@ -863,7 +994,7 @@ class ExamPaperPdfService:
         *,
         lines_per_mark: int = 2,
         question_line_overrides: Optional[Dict[Union[str, int], int]] = None,
-        line_style: str = "dotted",
+        line_style: str = "dashed",
     ) -> io.BytesIO:
         fd, tmp_pdf = tempfile.mkstemp(prefix="qgs_single_paper_", suffix=".pdf")
         os.close(fd)

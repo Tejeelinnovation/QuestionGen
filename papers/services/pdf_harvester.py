@@ -860,10 +860,22 @@ class PdfInspectionService:
                         return
                     try:
                         rem_pages = max(0, page_count - cur_page)
-                        elapsed = max(0.1, time.monotonic() - scan_started_at)
-                        avg_sec = elapsed / max(1, cur_page)
-                        if cur_page < 2 and ocr_pages_count == 0:
-                            avg_sec = max(0.3, avg_sec)
+                        elapsed = max(0.0, time.monotonic() - scan_started_at)
+                        # Only emit an ETA once real scanning/OCR work has been timed;
+                        # avoids misleading 3-7s estimates on Page 1-2 before the first OCR batch runs.
+                        has_pending_unflushed_ocr = vision_calls_made == 0 and (
+                            ocr_pages_count > 0 or len(pending_ocr_pages) > 0
+                        )
+                        if (
+                            rem_pages == 0
+                            or has_pending_unflushed_ocr
+                            or cur_page < min(3, page_count)
+                            or elapsed < 2.5
+                        ):
+                            eta_val = 0
+                        else:
+                            avg_sec = elapsed / max(1, cur_page)
+                            eta_val = max(1, int(round(rem_pages * avg_sec)))
                         progress_callback(
                             {
                                 "processed_pages": cur_page,
@@ -873,9 +885,9 @@ class PdfInspectionService:
                                 "stage": label_override
                                 or (
                                     f"Scanning Page {cur_page} of {page_count} "
-                                    f"({'Batch OCR + Diagrams' if ocr_pages_count > 0 else 'Text & Diagrams'})..."
+                                    f"({'Batch OCR + Diagrams' if (ocr_pages_count > 0 or len(pending_ocr_pages) > 0) else 'Text & Diagrams'})..."
                                 ),
-                                "eta_seconds": int(round(rem_pages * avg_sec)),
+                                "eta_seconds": eta_val,
                             }
                         )
                     except Exception:

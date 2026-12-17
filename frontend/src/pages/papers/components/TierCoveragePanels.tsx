@@ -17,6 +17,7 @@ import {
 import { papersApi, type AsyncGenerationJob } from '../../../api/papers';
 import { useToast } from '../../../context/ToastContext';
 import { usePackExportJob } from '../../../hooks/usePackExportJob';
+import { useLiveProgressTiming } from '../../../hooks/useLiveProgressTiming';
 import { ExportPackProgressBanner } from './ExportPackProgressBanner';
 import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
 import type {
@@ -239,26 +240,19 @@ export const MissingTiersGapCard: React.FC<MissingTiersGapCardProps> = ({
   onFinalizeDraftTier,
   compact = false,
 }) => {
-  const [displayEta, setDisplayEta] = React.useState<number>(activeJob?.eta_seconds || 0);
-
-  React.useEffect(() => {
-    setDisplayEta(Math.max(0, activeJob?.eta_seconds || 0));
-  }, [activeJob?.eta_seconds, activeJob?.completed_chunks, activeJob?.status]);
-
-  React.useEffect(() => {
-    if (!activeJob || (activeJob.status !== 'QUEUED' && activeJob.status !== 'RUNNING')) return;
-    const timer = window.setInterval(() => {
-      setDisplayEta((prev) => (prev > 1 ? prev - 1 : prev));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [activeJob]);
+  const totalUnits = Math.max(1, activeJob?.total_chunks || 1);
+  const doneUnits = Math.min(totalUnits, Math.max(0, activeJob?.completed_chunks || 0));
+  const { primaryDisplay: quickTimingDisplay } = useLiveProgressTiming({
+    jobKey: activeJob?.job_id,
+    status: activeJob?.status,
+    etaSeconds: activeJob?.eta_seconds,
+    completedCount: doneUnits,
+    totalCount: totalUnits,
+  });
 
   if (coverage.missing_tiers.length === 0 && !activeJob) {
     return null;
   }
-
-  const totalUnits = Math.max(1, activeJob?.total_chunks || 1);
-  const doneUnits = Math.min(totalUnits, Math.max(0, activeJob?.completed_chunks || 0));
   const jobPct =
     activeJob?.status === 'COMPLETED'
       ? 100
@@ -337,9 +331,7 @@ export const MissingTiersGapCard: React.FC<MissingTiersGapCardProps> = ({
               {activeJob.current_page_range ||
                 (coverage.has_cached_pdf_text ? 'Using scanned PDF (0 re-scans)' : 'Question Bank')}
             </span>
-            <span>
-              {doneUnits === 0 && !displayEta ? 'Calibrating...' : displayEta > 0 ? `~${displayEta}s left` : 'Finalizing...'}
-            </span>
+            <span>{quickTimingDisplay}</span>
           </div>
         </div>
       )}

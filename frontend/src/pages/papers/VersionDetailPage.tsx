@@ -9,7 +9,7 @@ import { useBreakpoint } from '../../hooks/useBreakpoint';
 import { VersionDetailPageTablet } from '../tablet/papers/VersionDetailPageTablet';
 import { VersionDetailPageMobile } from '../mobile/papers/VersionDetailPageMobile';
 import { SkeletonPaperDetail } from '../../components/ui/skeleton';
-import { Loader2, Copy } from 'lucide-react';
+import { Loader2, Copy, FileDown, Download, ArrowLeft } from 'lucide-react';
 import { API_BASE_URL } from '../../api/client';
 import { MathText } from '../../components/ui/MathText';
 import { groupVersionQuestionsIntoSections, isRtlText } from '../../utils/versionSectionUtils';
@@ -26,8 +26,22 @@ const VersionDetailPageDesktop: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [isFinalizing, setIsFinalizing] = useState(false);
   const [isCloning, setIsCloning] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState<'paper' | 'answer-key' | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  const handleDownloadPdf = async (target: 'paper' | 'answer-key') => {
+    if (exportingPdf !== null) return;
+    setExportingPdf(target);
+    try {
+      await papersApi.exportVersionPdf(paperId, vId, { target });
+      toast.success(target === 'answer-key' ? 'Downloaded Answer Key PDF.' : 'Downloaded Question Paper PDF.');
+    } catch (err: any) {
+      toast.error(err?.response?.data?.detail || 'Failed to export PDF.');
+    } finally {
+      setExportingPdf(null);
+    }
+  };
 
   const fetchVersion = async () => {
     setIsLoading(true);
@@ -190,26 +204,54 @@ const VersionDetailPageDesktop: React.FC = () => {
           </div>
 
           {/* Differentiated Actions Bar */}
-          <div className="pt-4 border-t border-white/20 flex flex-wrap items-center justify-between gap-4">
+          <div className="pt-4 border-t border-white/20 flex flex-wrap items-center justify-between gap-3">
             {/* Primary Committed Actions */}
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Link
+                to={`/papers/${paperId}`}
+                className="px-4 py-2 text-xs font-heading font-semibold rounded-pill bg-white/10 hover:bg-white/20 border border-white/25 text-white transition-colors flex items-center gap-1.5"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>All Versions &amp; Downloads</span>
+              </Link>
+
               {canAssignTest && (
                 <Link
                   to={`/papers/${paperId}/versions/${vId}/deliver`}
                   id="deliver-version-link"
-                  className="px-6 py-2.5 text-xs font-heading font-semibold rounded-pill bg-ember text-white hover:bg-ember/90 transition-all shadow-sm flex items-center gap-2"
+                  className="px-5 py-2 text-xs font-heading font-semibold rounded-pill bg-ember text-white hover:bg-ember/90 transition-all shadow-sm flex items-center gap-2"
                 >
                   <span>Deliver Online / Print Test</span>
                   <span>→</span>
                 </Link>
               )}
 
+              <button
+                type="button"
+                disabled={exportingPdf !== null}
+                onClick={() => void handleDownloadPdf('paper')}
+                className="px-4 py-2 text-xs font-heading font-semibold rounded-pill bg-lime text-ink hover:bg-lime/90 transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                <span>{exportingPdf === 'paper' ? 'Building PDF...' : 'Download PDF'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={exportingPdf !== null}
+                onClick={() => void handleDownloadPdf('answer-key')}
+                className="px-4 py-2 text-xs font-heading font-semibold rounded-pill bg-white/15 hover:bg-white/25 border border-white/25 text-white transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{exportingPdf === 'answer-key' ? 'Building Key...' : 'Key PDF'}</span>
+              </button>
+
               <Link
                 to={`/papers/${paperId}/versions/${vId}/print`}
                 id="print-layout-link"
-                className="px-5 py-2.5 text-xs font-heading font-semibold rounded-pill bg-surface text-ink hover:bg-bg transition-colors flex items-center gap-2"
+                className="px-4 py-2 text-xs font-heading font-semibold rounded-pill bg-surface text-ink hover:bg-bg transition-colors flex items-center gap-1.5"
               >
-                <span>View Print Sheet</span>
+                <span>Print Sheet</span>
                 <span>↗</span>
               </Link>
             </div>

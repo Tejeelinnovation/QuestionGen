@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import type { AsyncPdfInspectionJob } from '../../../api/papers';
 import { useBreakpoint } from '../../../hooks/useBreakpoint';
+import { useLiveProgressTiming } from '../../../hooks/useLiveProgressTiming';
 import { Clock, FileSearch, Image as ImageIcon, Loader2, ScanText, X } from 'lucide-react';
 
 interface PdfInspectionProgressProps {
@@ -24,28 +25,13 @@ export const PdfInspectionProgress: React.FC<PdfInspectionProgressProps> = ({
         ? 0
         : Math.min(99, Math.round((processedPages / totalPages) * 100));
 
-  const [displayEta, setDisplayEta] = useState<number>(job.eta_seconds || 0);
-
-  useEffect(() => {
-    setDisplayEta(Math.max(0, job.eta_seconds || 0));
-  }, [job.eta_seconds, job.processed_pages, job.status]);
-
-  useEffect(() => {
-    if (job.status !== 'RUNNING' && job.status !== 'QUEUED') return;
-    const timer = window.setInterval(() => {
-      setDisplayEta((prev) => (prev > 1 ? prev - 1 : prev));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [job.status]);
-
-  const formatEta = (sec: number) => {
-    if (processedPages === 0 && !sec) return 'Measuring speed...';
-    if (sec <= 0) return 'Finishing...';
-    if (sec < 60) return `~${sec}s left`;
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return `~${m}m ${s}s left`;
-  };
+  const { metricLabel, primaryDisplay, subtext } = useLiveProgressTiming({
+    jobKey: job.job_id,
+    status: job.status,
+    etaSeconds: job.eta_seconds,
+    completedCount: processedPages,
+    totalCount: totalPages,
+  });
 
   const renderCancelBtn = (compact = false) =>
     onCancel ? (
@@ -94,7 +80,7 @@ export const PdfInspectionProgress: React.FC<PdfInspectionProgressProps> = ({
 
         <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-white/80">
           <span className="truncate">{job.current_stage}</span>
-          <span className="shrink-0">{formatEta(displayEta)}</span>
+          <span className="shrink-0">{primaryDisplay}</span>
         </div>
 
         <div className="flex items-center gap-3 text-[10px] font-mono text-white/75 pt-1 border-t border-white/15">
@@ -154,8 +140,8 @@ export const PdfInspectionProgress: React.FC<PdfInspectionProgressProps> = ({
             <span className="font-bold text-ink">{processedPages} / {totalPages}</span>
           </div>
           <div className="p-2 rounded-card bg-bg border border-border flex items-center justify-between">
-            <span className="text-ink/60">Figures / ETA</span>
-            <span className="font-bold text-forest">{job.figures_found} • {formatEta(displayEta)}</span>
+            <span className="text-ink/60">Figures / Time</span>
+            <span className="font-bold text-forest">{job.figures_found} • {primaryDisplay}</span>
           </div>
         </div>
       </div>
@@ -220,11 +206,12 @@ export const PdfInspectionProgress: React.FC<PdfInspectionProgressProps> = ({
           <div className="p-2.5 rounded-card bg-bg border border-border">
             <div className="text-[10px] font-mono uppercase text-ink/55 flex items-center gap-1">
               <Clock className="w-3 h-3 text-ember" />
-              <span>Estimated Time</span>
+              <span>{metricLabel}</span>
             </div>
             <div className="font-heading font-bold text-sm text-ink mt-0.5">
-              {formatEta(displayEta)}
+              {primaryDisplay}
             </div>
+            <div className="font-mono text-[10px] text-ink/55 mt-0.5">{subtext}</div>
           </div>
         </div>
       </div>
