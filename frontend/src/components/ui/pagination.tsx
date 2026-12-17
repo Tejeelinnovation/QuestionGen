@@ -98,14 +98,14 @@ export const Pagination: React.FC<PaginationProps> = ({
     return (
       <nav
         aria-label="Pagination Navigation Tablet"
-        className={`flex items-center justify-between gap-4 pt-5 border-t border-border font-body ${className}`}
+        className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5 pt-5 border-t border-border font-body w-full min-w-0 ${className}`}
       >
-        <div className="font-body text-xs text-ink/70">
+        <div className="font-body text-xs text-ink/70 whitespace-nowrap">
           Showing <strong className="text-ink font-heading">{startItem}–{endItem}</strong> of{' '}
           <strong className="text-ink font-heading">{totalCount}</strong> {itemName}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1 min-w-0">
           <button
             type="button"
             onClick={() => onPageChange(currentPage - 1)}
@@ -162,10 +162,10 @@ export const Pagination: React.FC<PaginationProps> = ({
   return (
     <nav
       aria-label="Pagination Navigation Desktop"
-      className={`flex items-center justify-between gap-4 pt-6 border-t border-border font-body ${className}`}
+      className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5 pt-5 border-t border-border font-body w-full min-w-0 ${className}`}
     >
-      <div className="flex items-center gap-4">
-        <p className="text-xs font-body text-ink/75">
+      <div className="flex flex-wrap items-center gap-3 min-w-0">
+        <p className="text-xs font-body text-ink/75 whitespace-nowrap">
           Showing{' '}
           <span className="font-heading font-bold text-forest underline decoration-forest/30 underline-offset-2">
             {startItem}–{endItem}
@@ -197,13 +197,13 @@ export const Pagination: React.FC<PaginationProps> = ({
         )}
       </div>
 
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1 min-w-0 max-w-full">
         <button
           type="button"
           onClick={() => onPageChange(1)}
           disabled={currentPage <= 1}
           title="First Page"
-          className="w-8 h-8 rounded-pill border border-border bg-surface text-ink flex items-center justify-center text-xs font-heading hover:bg-ink hover:text-white transition-all disabled:opacity-40 disabled:pointer-events-none shadow-xs hover:-translate-y-0.5 cursor-pointer"
+          className="w-7 h-7 rounded-pill border border-border bg-surface text-ink flex items-center justify-center text-xs font-heading hover:bg-ink hover:text-white transition-all disabled:opacity-40 disabled:pointer-events-none shadow-xs hover:-translate-y-0.5 cursor-pointer shrink-0"
         >
           <ChevronsLeft className="w-3.5 h-3.5" />
         </button>
@@ -213,17 +213,17 @@ export const Pagination: React.FC<PaginationProps> = ({
           onClick={() => onPageChange(currentPage - 1)}
           disabled={currentPage <= 1}
           title="Previous Page"
-          className="px-3 h-8 rounded-pill border border-border bg-surface text-ink flex items-center gap-1 text-xs font-heading font-semibold hover:bg-ink hover:text-white transition-all disabled:opacity-40 disabled:pointer-events-none shadow-xs hover:-translate-y-0.5 cursor-pointer"
+          className="px-2.5 h-7 rounded-pill border border-border bg-surface text-ink flex items-center gap-1 text-xs font-heading font-semibold hover:bg-ink hover:text-white transition-all disabled:opacity-40 disabled:pointer-events-none shadow-xs hover:-translate-y-0.5 cursor-pointer shrink-0"
         >
           <ChevronLeft className="w-3.5 h-3.5" />
           <span>Prev</span>
         </button>
 
-        <div className="flex items-center gap-1 px-1">
+        <div className="flex items-center gap-1 px-0.5">
           {getPageNumbers().map((p, idx) => {
             if (typeof p === 'string') {
               return (
-                <span key={`ellipsis-${idx}`} className="px-1.5 text-xs font-heading text-ink/40 select-none">
+                <span key={`ellipsis-${idx}`} className="px-1 text-xs font-heading text-ink/40 select-none">
                   ...
                 </span>
               );
@@ -235,7 +235,7 @@ export const Pagination: React.FC<PaginationProps> = ({
                 type="button"
                 onClick={() => onPageChange(p)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`w-8 h-8 rounded-pill font-heading text-xs font-semibold transition-all shadow-xs cursor-pointer ${
+                className={`w-7 h-7 rounded-pill font-heading text-xs font-semibold transition-all shadow-xs cursor-pointer shrink-0 ${
                   isActive
                     ? 'bg-forest text-white font-bold'
                     : 'bg-surface border border-border text-ink hover:border-forest hover:-translate-y-0.5'
@@ -252,7 +252,7 @@ export const Pagination: React.FC<PaginationProps> = ({
           onClick={() => onPageChange(currentPage + 1)}
           disabled={currentPage >= totalPages}
           title="Next Page"
-          className="px-3 h-8 rounded-pill border border-border bg-surface text-ink flex items-center gap-1 text-xs font-heading font-semibold hover:bg-ink hover:text-white transition-all disabled:opacity-40 disabled:pointer-events-none shadow-xs hover:-translate-y-0.5 cursor-pointer"
+          className="px-2.5 h-7 rounded-pill border border-border bg-surface text-ink flex items-center gap-1 text-xs font-heading font-semibold hover:bg-ink hover:text-white transition-all disabled:opacity-40 disabled:pointer-events-none shadow-xs hover:-translate-y-0.5 cursor-pointer shrink-0"
         >
           <span>Next</span>
           <ChevronRight className="w-3.5 h-3.5" />
@@ -263,7 +263,7 @@ export const Pagination: React.FC<PaginationProps> = ({
           onClick={() => onPageChange(totalPages)}
           disabled={currentPage >= totalPages}
           title="Last Page"
-          className="w-8 h-8 rounded-pill border border-border bg-surface text-ink flex items-center justify-center text-xs font-heading hover:bg-ink hover:text-white transition-all disabled:opacity-40 disabled:pointer-events-none shadow-xs hover:-translate-y-0.5 cursor-pointer"
+          className="w-7 h-7 rounded-pill border border-border bg-surface text-ink flex items-center justify-center text-xs font-heading hover:bg-ink hover:text-white transition-all disabled:opacity-40 disabled:pointer-events-none shadow-xs hover:-translate-y-0.5 cursor-pointer shrink-0"
         >
           <ChevronsRight className="w-3.5 h-3.5" />
         </button>

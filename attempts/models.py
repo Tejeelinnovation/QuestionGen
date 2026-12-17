@@ -84,6 +84,15 @@ class Attempt(TimestampedModel):
         blank=True,
         help_text="Detailed audit log of proctoring events during this attempt.",
     )
+    progression_evaluated = models.BooleanField(
+        default=False,
+        help_text="True once automated tier progression has been evaluated for this attempt.",
+    )
+    progression_outcome = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Structured summary of tier progression progress or milestone change triggered by this attempt.",
+    )
 
     class Meta:
         ordering = ["-created_at"]

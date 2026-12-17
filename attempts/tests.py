@@ -1269,5 +1269,190 @@ class StudentScorecardPdfExportTests(TestCase):
         self.assertTrue(res_teacher.content.startswith(b"%PDF-"))
 
 
+class TierProgressionEngineTests(TestCase):
+    """
+    Phase 1 Unit Tests for Automated Student Tier Progression
+    ("Friendly Challenge" upgrades & slow/protected downgrades).
+    """
+
+    def setUp(self):
+        self.school = School.objects.create(name="Progression Academy")
+        self.teacher = User.objects.create_user(
+            username="prog_teacher",
+            password="pass",
+            role="Teacher",
+            school=self.school,
+        )
+        self.student = User.objects.create_user(
+            username="prog_student",
+            password="pass",
+            role="Student",
+            school=self.school,
+            proficiency_tier=1,
+            created_by=self.teacher,
+        )
+        self.paper = Paper.objects.create(
+            title="Algebra Progression Test",
+            created_by=self.teacher,
+            school=self.school,
+            subjects=["Mathematics"],
+        )
+
+    def _record_evaluated_attempt(
+        self,
+        *,
+        idx: int,
+        score: float,
+        max_score: float = 100.0,
+        version_tier: int | None = None,
+        warnings: int = 0,
+    ):
+        from .progression import evaluate_student_progression
+
+        v = PaperVersion.objects.create(
+            paper=self.paper,
+            version_label=f"T{version_tier or 1}-S{idx}",
+            proficiency_tier=version_tier,
+            variant_index=idx,
+            total_marks=int(max_score),
+            status=VersionStatus.FINALIZED,
+            question_snapshot=[
+                {
+                    "question_id": idx,
+                    "question_text": f"Progression check item {idx}",
+                    "question_type": "MCQ",
+                    "marks": int(max_score),
+                }
+            ],
+        )
+        delivery = Delivery.objects.create(
+            paper_version=v,
+            mode=DeliveryMode.ONLINE,
+            created_by=self.teacher,
+        )
+        att = Attempt.objects.create(
+            delivery=delivery,
+            student=self.student,
+            status=AttemptStatus.EVALUATED,
+            score=Decimal(str(score)),
+            max_score=Decimal(str(max_score)),
+            warning_count=warnings,
+            submitted_at=timezone.now() + timedelta(minutes=idx),
+        )
+        outcome = evaluate_student_progression(att)
+        self.student.refresh_from_db()
+        return att, outcome
+
+    def test_single_high_exam_never_upgrades_requires_three_streak(self):
+        from users.models import TierProgressionLog, TierChangeDirection
+
+        # Exam 1: 95% -> builds streak (1/3), stays Starter (1)
+        att1, out1 = self._record_evaluated_attempt(idx=1, score=95, version_tier=1)
+        self.assertEqual(self.student.proficiency_tier, 1)
+        self.assertEqual(self.student.tier_streak_up, 1)
+        self.assertEqual(out1["status"], "STREAK_BUILDING")
+
+        # Calling twice on same attempt is strictly idempotent
+        from .progression import evaluate_student_progression
+        evaluate_student_progression(att1)
+        self.student.refresh_from_db()
+        self.assertEqual(self.student.tier_streak_up, 1)
+
+        # Exam 2: 88% -> 2/3, still Starter (1)
+        _, out2 = self._record_evaluated_attempt(idx=2, score=88, version_tier=1)
+        self.assertEqual(self.student.proficiency_tier, 1)
+        self.assertEqual(self.student.tier_streak_up, 2)
+        self.assertEqual(out2["status"], "STREAK_BUILDING")
+
+        # Exam 3: 84% -> unlocks Explorer (2) with reset counters and log
+        _, out3 = self._record_evaluated_attempt(idx=3, score=84, version_tier=1)
+        self.assertEqual(self.student.proficiency_tier, 2)
+        self.assertEqual(self.student.tier_streak_up, 0)
+        self.assertEqual(self.student.tier_exams_since_change, 0)
+        self.assertEqual(out3["status"], "UPGRADED")
+        self.assertEqual(out3["direction"], TierChangeDirection.UP)
+
+        log = TierProgressionLog.objects.filter(student=self.student).first()
+        self.assertIsNotNone(log)
+        self.assertEqual(log.from_tier, 1)
+        self.assertEqual(log.to_tier, 2)
+
+    def test_proctoring_violations_and_lower_tier_exams_block_upgrade(self):
+        self.student.proficiency_tier = 3
+        self.student.save(update_fields=["proficiency_tier"])
+
+        # 92% on Tier 1 exam (easier than student's tier 3) -> cannot earn upgrade credit
+        self._record_evaluated_attempt(idx=10, score=92, version_tier=1)
+        self.assertEqual(self.student.proficiency_tier, 3)
+        self.assertEqual(self.student.tier_streak_up, 0)
+
+        # 95% on Tier 3 exam WITH 3 proctoring warnings -> forfeits upgrade credit
+        _, out_proc = self._record_evaluated_attempt(idx=11, score=95, version_tier=3, warnings=3)
+        self.assertEqual(self.student.proficiency_tier, 3)
+        self.assertEqual(self.student.tier_streak_up, 0)
+        self.assertEqual(out_proc["status"], "PROCTORING_HOLD")
+
+    def test_protected_slow_downgrade_requires_five_consecutive_low_exams(self):
+        from users.models import TierProgressionLog, TierChangeDirection
+
+        self.student.proficiency_tier = 4
+        self.student.save(update_fields=["proficiency_tier"])
+
+        # 3 low exams (< 40%) -> only raises support buffer, tier stays 4
+        for i in range(1, 4):
+            _, out = self._record_evaluated_attempt(idx=20 + i, score=30, version_tier=4)
+            self.assertEqual(self.student.proficiency_tier, 4)
+
+        self.assertTrue(self.student.tier_support_flag)
+        self.assertEqual(out["status"], "SUPPORT_BUFFER")
+
+        # 4th low exam -> still protected at tier 4
+        self._record_evaluated_attempt(idx=24, score=28, version_tier=4)
+        self.assertEqual(self.student.proficiency_tier, 4)
+
+        # 5th consecutive low exam (< 40% and rolling avg < 42%) -> steps down smoothly by 1 to tier 3
+        _, out5 = self._record_evaluated_attempt(idx=25, score=35, version_tier=4)
+        self.assertEqual(self.student.proficiency_tier, 3)
+        self.assertEqual(self.student.tier_streak_down, 0)
+        self.assertFalse(self.student.tier_support_flag)
+        self.assertEqual(out5["status"], "ADJUSTED_DOWN")
+        self.assertEqual(out5["direction"], TierChangeDirection.DOWN)
+
+        log = TierProgressionLog.objects.filter(student=self.student).first()
+        self.assertEqual(log.from_tier, 4)
+        self.assertEqual(log.to_tier, 3)
+
+    def test_teacher_lock_and_manual_change_resets_streaks(self):
+        from .progression import record_manual_tier_change
+        from users.models import TierProgressionLog, TierChangeDirection
+
+        self.student.proficiency_tier = 2
+        self.student.tier_locked = True
+        self.student.save(update_fields=["proficiency_tier", "tier_locked"])
+
+        # Even 4 strong 98% exams do nothing while locked by teacher
+        for i in range(1, 5):
+            _, out = self._record_evaluated_attempt(idx=40 + i, score=98, version_tier=2)
+            self.assertEqual(out["status"], "LOCKED")
+            self.assertEqual(self.student.proficiency_tier, 2)
+
+        # Unlock and apply manual teacher change -> logs TEACHER_MANUAL & resets cooldown
+        self.student.tier_locked = False
+        self.student.save(update_fields=["tier_locked"])
+        log = record_manual_tier_change(
+            student=self.student,
+            new_tier=5,
+            changed_by=self.teacher,
+            reason="Fast-tracked after oral viva.",
+        )
+        self.student.refresh_from_db()
+        self.assertEqual(self.student.proficiency_tier, 5)
+        self.assertEqual(self.student.tier_exams_since_change, 0)
+        self.assertIsNotNone(log)
+        self.assertEqual(log.direction, TierChangeDirection.TEACHER_MANUAL)
+        self.assertEqual(TierProgressionLog.objects.filter(student=self.student).count(), 1)
+
+
+
 
 

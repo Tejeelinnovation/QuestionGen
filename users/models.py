@@ -21,6 +21,7 @@ from django.utils.translation import gettext_lazy as _
 
 from .managers import UserManager
 from .tiers import DEFAULT_PROFICIENCY_TIER, get_proficiency_label
+from core.models import TimestampedModel
 
 
 # ---------------------------------------------------------------------------
@@ -158,6 +159,33 @@ class User(AbstractUser):
         help_text="Teacher-assigned student proficiency tier (1-10) mapped to friendly labels.",
     )
 
+    # Automated "Friendly Challenge" Progression & Protected Downgrade State
+    tier_locked = models.BooleanField(
+        default=False,
+        help_text="When True, automated tier upgrades/downgrades pause until unlocked by a teacher.",
+    )
+    tier_streak_up = models.PositiveSmallIntegerField(
+        default=0,
+        help_text="Consecutive qualifying strong evaluated exams toward next Friendly Challenge upgrade.",
+    )
+    tier_streak_down = models.PositiveSmallIntegerField(
+        default=0,
+        help_text="Consecutive low evaluated exams toward a protected downgrade.",
+    )
+    tier_exams_since_change = models.PositiveSmallIntegerField(
+        default=0,
+        help_text="Substantive evaluated exams completed since last tier transition (cooldown counter).",
+    )
+    tier_support_flag = models.BooleanField(
+        default=False,
+        help_text="Early support flag triggered after 3 consecutive low exams before any step-down.",
+    )
+    tier_last_changed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Timestamp of last automated or manual tier transition.",
+    )
+
     objects = UserManager()
 
     class Meta(AbstractUser.Meta):
@@ -285,3 +313,80 @@ class UserCapability(models.Model):
 
     def __str__(self) -> str:
         return f"{self.user.username} → {self.capability.name}"
+
+
+class TierChangeDirection(models.TextChoices):
+    UP = "UP", _("Friendly Challenge Upgrade")
+    DOWN = "DOWN", _("Protected Support Adjustment")
+    TEACHER_MANUAL = "TEACHER_MANUAL", _("Teacher / Admin Override")
+
+
+class TierProgressionLog(TimestampedModel):
+    """
+    Immutable log of every student proficiency tier transition (automated or manual).
+    Supports transparency for teachers/admins and celebration banners for students.
+    """
+
+    student = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="tier_progression_logs",
+    )
+    from_tier = models.PositiveSmallIntegerField(
+        validators=[MinValueValidator(1), MaxValueValidator(10)],
+    )
+    to_tier = models.PositiveSmallIntegerField(
+        validators=[MinValueValidator(1), MaxValueValidator(10)],
+    )
+    direction = models.CharField(
+        max_length=24,
+        choices=TierChangeDirection.choices,
+        db_index=True,
+    )
+    reason = models.TextField(
+        help_text="Human-friendly summary explaining why this milestone or adjustment happened.",
+    )
+    trigger_attempt = models.ForeignKey(
+        "attempts.Attempt",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="tier_progression_logs",
+    )
+    changed_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="tier_changes_applied",
+    )
+    exam_percentage = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    rolling_average = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    streak_count = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        verbose_name = "Tier Progression Log"
+        verbose_name_plural = "Tier Progression Logs"
+        indexes = [
+            models.Index(
+                fields=["student", "-created_at"],
+                name="tier_log_student_created_idx",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return (
+            f"{self.student.username}: {get_proficiency_label(self.from_tier)}"
+            f" -> {get_proficiency_label(self.to_tier)} ({self.direction})"
+        )

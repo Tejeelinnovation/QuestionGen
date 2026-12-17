@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Calendar, ChevronLeft, ChevronRight, Clock, X } from 'lucide-react';
 
 interface ScheduleDateTimePickerProps {
@@ -61,12 +62,50 @@ export const ScheduleDateTimePicker: React.FC<ScheduleDateTimePickerProps> = ({
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number; isMobile: boolean }>({
+    top: 0,
+    left: 0,
+    isMobile: false,
+  });
 
   const parsedValue = useMemo(() => parseLocalIso(value), [value]);
   const baseDate = useMemo(() => parsedValue || new Date(), [parsedValue]);
 
   const [viewYear, setViewYear] = useState<number>(baseDate.getFullYear());
   const [viewMonth, setViewMonth] = useState<number>(baseDate.getMonth());
+
+  const updatePosition = useCallback(() => {
+    if (typeof window === 'undefined' || !triggerRef.current) return;
+    const isMobile = window.innerWidth < 640;
+    if (isMobile) {
+      setCoords({ top: 0, left: 0, isMobile: true });
+      return;
+    }
+
+    const rect = triggerRef.current.getBoundingClientRect();
+    const popWidth = 310;
+    const popHeight = popoverRef.current?.offsetHeight || 395;
+    const margin = 12;
+
+    const spaceBelow = window.innerHeight - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+
+    let top = rect.bottom + 6;
+    if (spaceBelow < popHeight && spaceAbove > spaceBelow) {
+      top = rect.top - popHeight - 6;
+    }
+    top = Math.max(margin, Math.min(window.innerHeight - popHeight - margin, top));
+
+    let left = rect.left;
+    if (left + popWidth > window.innerWidth - margin) {
+      left = rect.right - popWidth;
+    }
+    left = Math.max(margin, Math.min(window.innerWidth - popWidth - margin, left));
+
+    setCoords({ top, left, isMobile: false });
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
@@ -76,10 +115,25 @@ export const ScheduleDateTimePicker: React.FC<ScheduleDateTimePickerProps> = ({
     }
   }, [isOpen, value, minDateTime]);
 
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    updatePosition();
+    const handleReposition = () => updatePosition();
+    window.addEventListener('resize', handleReposition);
+    window.addEventListener('scroll', handleReposition, true);
+    return () => {
+      window.removeEventListener('resize', handleReposition);
+      window.removeEventListener('scroll', handleReposition, true);
+    };
+  }, [isOpen, viewMonth, viewYear, updatePosition]);
+
   useEffect(() => {
     if (!isOpen) return;
     const handleOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      const inTrigger = containerRef.current && containerRef.current.contains(target);
+      const inPopover = popoverRef.current && popoverRef.current.contains(target);
+      if (!inTrigger && !inPopover) {
         setIsOpen(false);
       }
     };
@@ -159,6 +213,7 @@ export const ScheduleDateTimePicker: React.FC<ScheduleDateTimePickerProps> = ({
     <div ref={containerRef} className="relative">
       <div className="flex items-center gap-1.5">
         <button
+          ref={triggerRef}
           id={id}
           type="button"
           disabled={disabled}
@@ -191,8 +246,29 @@ export const ScheduleDateTimePicker: React.FC<ScheduleDateTimePickerProps> = ({
         )}
       </div>
 
-      {isOpen && (
-        <div className="fixed inset-x-3 bottom-4 sm:absolute sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-1.5 z-50 w-auto sm:w-[310px] rounded-card border border-border bg-surface shadow-float p-3.5 space-y-3">
+      {isOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className={
+              coords.isMobile
+                ? 'fixed inset-0 z-[9999] flex items-end justify-center bg-black/30 p-3'
+                : 'fixed inset-0 z-[9999] pointer-events-none'
+            }
+          >
+            <div
+              ref={popoverRef}
+              style={
+                coords.isMobile
+                  ? undefined
+                  : { top: `${coords.top}px`, left: `${coords.left}px` }
+              }
+              className={
+                coords.isMobile
+                  ? 'w-full max-w-[340px] max-h-[85vh] overflow-y-auto rounded-card border border-border bg-surface shadow-float p-3.5 space-y-2.5'
+                  : 'fixed pointer-events-auto w-[310px] max-h-[calc(100vh-24px)] overflow-y-auto rounded-card border border-border bg-surface shadow-float p-3.5 space-y-2.5'
+              }
+            >
           {/* Quick Presets */}
           <div className="flex flex-wrap gap-1.5">
             <button
@@ -369,8 +445,10 @@ export const ScheduleDateTimePicker: React.FC<ScheduleDateTimePickerProps> = ({
               Done
             </button>
           </div>
-        </div>
-      )}
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };
