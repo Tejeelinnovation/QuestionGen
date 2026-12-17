@@ -157,7 +157,8 @@ export const TeacherDashboardMobile: React.FC = () => {
       const name = `${s.first_name || ''} ${s.last_name || ''}`.toLowerCase();
       const username = (s.username || '').toLowerCase();
       const email = (s.email || '').toLowerCase();
-      return name.includes(q) || username.includes(q) || email.includes(q);
+      const clsName = (s.class_section_name || '').toLowerCase();
+      return name.includes(q) || username.includes(q) || email.includes(q) || clsName.includes(q);
     });
   }, [students, studentsSearch]);
 
@@ -790,6 +791,7 @@ export const TeacherDashboardMobile: React.FC = () => {
                       <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
                         <span className="font-mono text-[10px] text-ink/50 truncate">
                           @{s.username}
+                          {s.class_section_name ? ` • ${s.class_section_name}` : ''}
                         </span>
                         <ProficiencyBadge
                           tier={s.proficiency_tier}

@@ -14,8 +14,9 @@ IsWithinSchoolScope
     school (used on object-level checks).
 
 IsWithinCreatedByScope
-    Ensures the requesting user is the direct ``created_by`` of the target
-    user (for Teacher → Student management).
+    Ensures the requesting Teacher is the Class Teacher of the target student's
+    ``class_section`` (or direct ``created_by`` when the student is unassigned).
+    Super Admins and School Admins bypass this check.
 
 ScopedUserQuerysetMixin
     Mixin for ViewSets that filters the User queryset to only the users the
@@ -83,26 +84,31 @@ class IsWithinSchoolScope(BasePermission):
 
 class IsWithinCreatedByScope(BasePermission):
     """
-    Object-level: request.user must be the direct ``created_by`` of obj.
+    Object-level write gate: request.user must be the Class Teacher of obj's
+    assigned class_section (or direct ``created_by`` when unassigned).
 
-    Used so Teachers can only act on students they personally created.
+    Allows a Class Teacher to manage ALL students enrolled in their own class,
+    even if those student accounts were created by the School Admin.
     Super Admins and School Admins bypass this check (they use school scope).
     """
 
-    message = "You can only manage users that you created directly."
+    message = "You can only manage students enrolled in your assigned class."
 
     def has_object_permission(self, request, view, obj) -> bool:
         user = request.user
         if not user or not user.is_authenticated:
             return False
-        # Super Admins (no school) bypass created_by scope.
+        # Super Admins (no school) bypass class/created_by scope.
         if user.school_id is None:
             return True
-        # School Admins (VIEW_SCHOOL_WIDE_CONTROLS) act within school scope, not
-        # created_by scope — they bypass this check too.
+        # School Admins (VIEW_SCHOOL_WIDE_CONTROLS) act within school scope.
         if user.has_capability("VIEW_SCHOOL_WIDE_CONTROLS"):
             return True
-        # For teachers: check direct created_by link.
+        # Teachers manage students enrolled in a ClassSection where they are Class Teacher.
+        class_section = getattr(obj, "class_section", None)
+        if getattr(obj, "role", "") == "Student" and class_section is not None:
+            return class_section.class_teacher_id == user.pk
+        # Fallback for unassigned students or direct creations without a class_section.
         return getattr(obj, "created_by_id", None) == user.pk
 
 
@@ -132,8 +138,11 @@ class ScopedUserQuerysetMixin:
         from users.models import User  # noqa: PLC0415
 
         user = self.request.user
-        base_qs = User.objects.select_related("school", "created_by", "class_section").prefetch_related(
-            "user_capabilities__capability"
+        base_qs = User.objects.select_related(
+            "school", "created_by", "class_section", "class_section__class_teacher"
+        ).prefetch_related(
+            "user_capabilities__capability",
+            "managed_class",
         )
 
         # Super Admin — no school boundary.

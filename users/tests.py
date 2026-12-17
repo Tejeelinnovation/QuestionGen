@@ -900,3 +900,222 @@ class ProficiencyTierTests(TestCase):
         self.assertEqual(created_by_gr["GR-T1"]["proficiency_label"], "Bright")
         self.assertEqual(created_by_gr["GR-T2"]["proficiency_tier"], 6)
         self.assertEqual(created_by_gr["GR-T3"]["proficiency_tier"], 1)
+
+
+class ClassTeacherStudentScopeTests(TestCase):
+    """
+    Verify:
+    1. Class Teacher can enroll students only into their assigned class.
+    2. Class Teacher can manage (edit, tier, lock) ALL students in their class,
+       including students added by the School Admin.
+    3. Teachers have read-only access (retrieve & progression-history) to students
+       in other classes of the same school, without write access.
+    """
+
+    def setUp(self):
+        from schools.models import ClassSection
+
+        self.client = APIClient()
+        for cap_name in CapabilityName.values:
+            Capability.objects.get_or_create(name=cap_name)
+
+        self.school = School.objects.create(name="Navchetan Scope Test School")
+        self.school_admin = User.objects.create_user(
+            username="scope_admin",
+            email="admin@scope.edu",
+            mobile_number="+919825000001",
+            password="Password123!",
+            role="School Admin",
+            school=self.school,
+        )
+        grant_school_admin_defaults(self.school_admin)
+
+        self.teacher_a = User.objects.create_user(
+            username="scope_teacher_a",
+            email="ta@scope.edu",
+            mobile_number="+919825000002",
+            password="Password123!",
+            role="Teacher",
+            school=self.school,
+            created_by=self.school_admin,
+        )
+        grant_teacher_defaults(self.teacher_a)
+
+        self.teacher_b = User.objects.create_user(
+            username="scope_teacher_b",
+            email="tb@scope.edu",
+            mobile_number="+919825000003",
+            password="Password123!",
+            role="Teacher",
+            school=self.school,
+            created_by=self.school_admin,
+        )
+        grant_teacher_defaults(self.teacher_b)
+
+        self.teacher_unassigned = User.objects.create_user(
+            username="scope_teacher_c",
+            email="tc@scope.edu",
+            mobile_number="+919825000004",
+            password="Password123!",
+            role="Teacher",
+            school=self.school,
+            created_by=self.school_admin,
+        )
+        grant_teacher_defaults(self.teacher_unassigned)
+
+        self.class_a = ClassSection.objects.create(
+            school=self.school, standard=10, section="A", class_teacher=self.teacher_a, max_students=60
+        )
+        self.class_b = ClassSection.objects.create(
+            school=self.school, standard=10, section="B", class_teacher=self.teacher_b, max_students=60
+        )
+
+        # Student in Class A added by School Admin (NOT teacher_a)
+        self.stu_a_by_admin = User.objects.create_user(
+            username="stu_a_admin",
+            email="stua@scope.edu",
+            mobile_number="+919825000010",
+            password="Password123!",
+            role="Student",
+            school=self.school,
+            class_section=self.class_a,
+            created_by=self.school_admin,
+        )
+        grant_student_defaults(self.stu_a_by_admin)
+
+        # Student in Class B added by teacher_b
+        self.stu_b = User.objects.create_user(
+            username="stu_b",
+            email="stub@scope.edu",
+            mobile_number="+919825000011",
+            password="Password123!",
+            role="Student",
+            school=self.school,
+            class_section=self.class_b,
+            created_by=self.teacher_b,
+        )
+        grant_student_defaults(self.stu_b)
+
+    def test_class_teacher_enrollment_restricted_to_own_class(self):
+        # Teacher A cannot enroll into Class B
+        self.client.force_authenticate(user=self.teacher_a)
+        res_other = self.client.post(
+            "/api/users/",
+            {
+                "username": "new_stu_wrong_cls",
+                "password": "Password123!",
+                "email": "wrong@scope.edu",
+                "mobile_number": "+919825000021",
+                "profile": "student",
+                "school": self.school.id,
+                "class_section": self.class_b.id,
+            },
+            format="json",
+        )
+        self.assertEqual(res_other.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Teacher without any class cannot enroll students
+        self.client.force_authenticate(user=self.teacher_unassigned)
+        res_no_cls = self.client.post(
+            "/api/users/",
+            {
+                "username": "new_stu_unassigned",
+                "password": "Password123!",
+                "email": "un@scope.edu",
+                "mobile_number": "+919825000022",
+                "profile": "student",
+                "school": self.school.id,
+                "class_section": self.class_a.id,
+            },
+            format="json",
+        )
+        self.assertEqual(res_no_cls.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Teacher A CAN enroll into Class A (even omitting class_section defaults to Class A)
+        self.client.force_authenticate(user=self.teacher_a)
+        res_ok = self.client.post(
+            "/api/users/",
+            {
+                "username": "new_stu_own_cls",
+                "password": "Password123!",
+                "email": "own@scope.edu",
+                "mobile_number": "+919825000023",
+                "profile": "student",
+                "school": self.school.id,
+                "class_section": self.class_a.id,
+            },
+            format="json",
+        )
+        self.assertEqual(res_ok.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res_ok.data["class_section"], self.class_a.id)
+
+    def test_class_teacher_can_manage_admin_added_student_in_own_class(self):
+        self.client.force_authenticate(user=self.teacher_a)
+        # Can PATCH student created by School Admin in Class A
+        patch_res = self.client.patch(
+            f"/api/users/{self.stu_a_by_admin.id}/",
+            {"proficiency_tier": 6},
+            format="json",
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_res.data["proficiency_tier"], 6)
+
+        # Can toggle tier lock
+        lock_res = self.client.post(
+            f"/api/users/{self.stu_a_by_admin.id}/toggle-tier-lock/",
+            {"tier_locked": True},
+            format="json",
+        )
+        self.assertEqual(lock_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(lock_res.data["tier_locked"])
+
+        # Can bulk update tier
+        bulk_res = self.client.post(
+            "/api/users/bulk-tier/",
+            {"student_ids": [self.stu_a_by_admin.id], "proficiency_tier": 7},
+            format="json",
+        )
+        self.assertEqual(bulk_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(bulk_res.data["updated_count"], 1)
+
+        # Cannot move student out of Class A
+        move_res = self.client.patch(
+            f"/api/users/{self.stu_a_by_admin.id}/",
+            {"class_section": self.class_b.id},
+            format="json",
+        )
+        self.assertEqual(move_res.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_teacher_has_read_only_access_to_other_class_students_in_school(self):
+        self.client.force_authenticate(user=self.teacher_a)
+
+        # Read-only retrieve & progression-history for Class B student succeed (200 OK)
+        get_res = self.client.get(f"/api/users/{self.stu_b.id}/")
+        self.assertEqual(get_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(get_res.data["username"], "stu_b")
+
+        hist_res = self.client.get(f"/api/users/{self.stu_b.id}/progression-history/")
+        self.assertEqual(hist_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(hist_res.data["student"]["username"], "stu_b")
+
+        # Write operations on Class B student remain forbidden (403)
+        patch_res = self.client.patch(
+            f"/api/users/{self.stu_b.id}/",
+            {"proficiency_tier": 5},
+            format="json",
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_403_FORBIDDEN)
+
+        lock_res = self.client.post(
+            f"/api/users/{self.stu_b.id}/toggle-tier-lock/",
+            {},
+            format="json",
+        )
+        self.assertEqual(lock_res.status_code, status.HTTP_403_FORBIDDEN)
+
+        bulk_res = self.client.post(
+            "/api/users/bulk-tier/",
+            {"student_ids": [self.stu_b.id], "proficiency_tier": 5},
+            format="json",
+        )
+        self.assertEqual(bulk_res.status_code, status.HTTP_403_FORBIDDEN)

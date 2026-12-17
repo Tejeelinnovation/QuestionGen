@@ -405,14 +405,28 @@ export const UpdateUserModal: React.FC<UpdateUserModalProps> = ({
                         id="edit-class-section"
                         value={String(classSectionId)}
                         onChange={(val) => setClassSectionId(val ? Number(val) : '')}
-                        disabled={isSaving}
-                        options={[
-                          { value: '', label: 'Unassigned' },
-                          ...availableClasses.map((cls) => ({
-                            value: String(cls.id),
-                            label: `Class ${cls.name} (${cls.student_count ?? 0}/${cls.max_students} students)`,
-                          })),
-                        ]}
+                        disabled={
+                          isSaving ||
+                          (!isSuperAdmin &&
+                            !isSchoolAdmin &&
+                            availableClasses.filter((cls) => cls.class_teacher === authUser?.id).length <= 1)
+                        }
+                        options={
+                          isSuperAdmin || isSchoolAdmin
+                            ? [
+                                { value: '', label: 'Unassigned' },
+                                ...availableClasses.map((cls) => ({
+                                  value: String(cls.id),
+                                  label: `Class ${cls.name} (${cls.student_count ?? 0}/${cls.max_students} students)`,
+                                })),
+                              ]
+                            : availableClasses
+                                .filter((cls) => cls.class_teacher === authUser?.id)
+                                .map((cls) => ({
+                                  value: String(cls.id),
+                                  label: `${cls.name} (${cls.student_count ?? 0}/${cls.max_students} students)`,
+                                }))
+                        }
                         placeholder="Select class section..."
                         className="w-full"
                       />

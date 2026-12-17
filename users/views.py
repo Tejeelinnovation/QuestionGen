@@ -40,6 +40,7 @@ from core.pagination import StandardPageNumberPagination
 from core.throttles import AuthRateThrottle
 
 logger = logging.getLogger(__name__)
+from schools.models import ClassSection
 from .demo_service import consume_demo_ticket, generate_demo_ticket
 from .models import Capability, CapabilityName, TierProgressionLog, User, UserCapability
 from .permissions import (
@@ -560,7 +561,10 @@ class UserViewSet(ScopedUserQuerysetMixin, viewsets.GenericViewSet):
             # based on the requested profile, so we only require authentication here.
             return [IsAuthenticated()]
 
-        if self.action in ("retrieve", "partial_update"):
+        if self.action == "retrieve":
+            return [IsAuthenticated(), IsWithinSchoolScope()]
+
+        if self.action == "partial_update":
             return [IsAuthenticated(), IsWithinSchoolScope(), IsWithinCreatedByScope()]
 
         if self.action in ("grant_permission", "revoke_permission"):
@@ -746,15 +750,58 @@ class UserViewSet(ScopedUserQuerysetMixin, viewsets.GenericViewSet):
             )
 
         # School scope gate: non-Super-Admins can only create users in their own school.
+        payload = request.data.copy() if hasattr(request.data, "copy") else dict(request.data)
         if request.user.school_id is not None:
-            incoming_school = request.data.get("school")
+            incoming_school = payload.get("school")
             if str(incoming_school) != str(request.user.school_id):
                 return Response(
                     {"detail": "You can only create users within your own school."},
                     status=status.HTTP_403_FORBIDDEN,
                 )
 
-        serializer = CreateUserSerializer(data=request.data, context={"request": request})
+        # Class-Teacher enrollment gate: a Teacher (without VIEW_SCHOOL_WIDE_CONTROLS)
+        # can only enroll students into a ClassSection where they are the Class Teacher.
+        if (
+            profile == "student"
+            and not is_super
+            and request.user.school_id is not None
+            and not request.user.has_capability(CapabilityName.VIEW_SCHOOL_WIDE_CONTROLS)
+        ):
+            managed_ids = list(
+                ClassSection.objects.filter(
+                    school_id=request.user.school_id,
+                    class_teacher=request.user,
+                ).values_list("id", flat=True)
+            )
+            if not managed_ids:
+                return Response(
+                    {"detail": "Only a Class Teacher or School Admin can enroll students."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            raw_cls = payload.get("class_section")
+            if raw_cls in (None, ""):
+                if len(managed_ids) == 1:
+                    payload["class_section"] = managed_ids[0]
+                else:
+                    return Response(
+                        {"class_section": "Please select one of your assigned classes."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+            else:
+                try:
+                    cls_id = int(raw_cls)
+                except (TypeError, ValueError):
+                    return Response(
+                        {"class_section": "Invalid class section identifier."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if cls_id not in managed_ids:
+                    return Response(
+                        {"detail": "As a Class Teacher, you can only enroll students into your own assigned class."},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+
+        serializer = CreateUserSerializer(data=payload, context={"request": request})
         serializer.is_valid(raise_exception=True)
 
         with transaction.atomic():
@@ -780,13 +827,13 @@ class UserViewSet(ScopedUserQuerysetMixin, viewsets.GenericViewSet):
     # ------------------------------------------------------------------
 
     def retrieve(self, request, pk=None):
-        """Retrieve a scoped user profile."""
+        """Retrieve a scoped user profile (read-only within school scope)."""
         user = self._get_scoped_user(request, pk)
         if isinstance(user, Response):
             return user
-        for perm in [IsWithinSchoolScope(), IsWithinCreatedByScope()]:
-            if not perm.has_object_permission(request, self, user):
-                return Response({"detail": perm.message}, status=status.HTTP_403_FORBIDDEN)
+        perm = IsWithinSchoolScope()
+        if not perm.has_object_permission(request, self, user):
+            return Response({"detail": perm.message}, status=status.HTTP_403_FORBIDDEN)
         return Response(UserSerializer(user, context={"request": request}).data)
 
     # ------------------------------------------------------------------
@@ -803,6 +850,30 @@ class UserViewSet(ScopedUserQuerysetMixin, viewsets.GenericViewSet):
         for perm in [IsWithinSchoolScope(), IsWithinCreatedByScope()]:
             if not perm.has_object_permission(request, self, user):
                 return Response({"detail": perm.message}, status=status.HTTP_403_FORBIDDEN)
+
+        # Teachers cannot move a student out of their assigned class.
+        is_school_wide = (
+            request.user.is_superuser
+            or request.user.school_id is None
+            or request.user.has_capability(CapabilityName.VIEW_SCHOOL_WIDE_CONTROLS)
+        )
+        if not is_school_wide and "class_section" in request.data and user.role == "Student":
+            managed_ids = list(
+                ClassSection.objects.filter(
+                    school_id=request.user.school_id,
+                    class_teacher=request.user,
+                ).values_list("id", flat=True)
+            )
+            raw_cls = request.data.get("class_section")
+            try:
+                target_cls_id = int(raw_cls) if raw_cls not in (None, "") else None
+            except (TypeError, ValueError):
+                target_cls_id = -1
+            if target_cls_id is None or target_cls_id not in managed_ids:
+                return Response(
+                    {"detail": "As a Class Teacher, you cannot move a student outside your assigned class."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
 
         serializer = UpdateUserSerializer(user, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
@@ -993,9 +1064,9 @@ class UserViewSet(ScopedUserQuerysetMixin, viewsets.GenericViewSet):
             target = self._get_scoped_user(request, pk)
             if isinstance(target, Response):
                 return target
-            for perm in [IsWithinSchoolScope(), IsWithinCreatedByScope()]:
-                if not perm.has_object_permission(request, self, target):
-                    return Response({"detail": perm.message}, status=status.HTTP_403_FORBIDDEN)
+            perm = IsWithinSchoolScope()
+            if not perm.has_object_permission(request, self, target):
+                return Response({"detail": perm.message}, status=status.HTTP_403_FORBIDDEN)
 
         from attempts.models import Attempt, AttemptStatus
         from attempts.progression import compute_rolling_weighted_average

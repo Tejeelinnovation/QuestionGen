@@ -142,6 +142,7 @@ export interface User {
   school_pyq_analysis_enabled?: boolean;
   class_section?: number | null;
   class_section_name?: string | null;
+  managed_class_ids?: number[];
   gr_number?: string;
   roll_number?: string;
   primary_subject?: string;

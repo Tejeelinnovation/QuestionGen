@@ -13,7 +13,9 @@ import {
   X,
 } from 'lucide-react';
 import { usersApi } from '../../api/users';
+import { useAuth } from '../../auth/AuthContext';
 import { useToast } from '../../context/ToastContext';
+import { canEditUser } from '../../utils/userPermissions';
 import { ProficiencyBadge } from './ProficiencyBadge';
 import { PROFICIENCY_TIERS, getProficiencyLabel } from '../../constants/proficiencyTiers';
 import type { StudentProgressionHistoryResponse, User } from '../../types';
@@ -40,6 +42,7 @@ export const StudentProgressionModal: React.FC<StudentProgressionModalProps> = (
   onClose,
   onStudentUpdated,
 }) => {
+  const { user: currentUser } = useAuth();
   const toast = useToast();
   const [data, setData] = useState<StudentProgressionHistoryResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -74,6 +77,7 @@ export const StudentProgressionModal: React.FC<StudentProgressionModalProps> = (
   if (!isOpen || !studentId) return null;
 
   const student = data?.student;
+  const hasEditAccess = Boolean(canEdit && student && canEditUser(currentUser, student));
 
   const handleToggleLock = async () => {
     if (!student || isTogglingLock) return;
@@ -147,7 +151,7 @@ export const StudentProgressionModal: React.FC<StudentProgressionModalProps> = (
             </div>
             <p className="text-xs font-mono text-ink/55 truncate">
               @{student?.username || '...'}
-              {student?.class_section_name ? ` • Class ${student.class_section_name}` : ''}
+              {student?.class_section_name ? ` • ${student.class_section_name}` : ''}
             </p>
           </div>
 
@@ -215,8 +219,8 @@ export const StudentProgressionModal: React.FC<StudentProgressionModalProps> = (
               </div>
             )}
 
-            {/* Teacher Controls: Lock + Manual Override */}
-            {canEdit && (
+            {/* Teacher Controls: Lock + Manual Override (only for Class Teacher / School Admin) */}
+            {hasEditAccess ? (
               <div className="bg-bg border border-border rounded-card p-3.5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs">
@@ -278,6 +282,12 @@ export const StudentProgressionModal: React.FC<StudentProgressionModalProps> = (
                     <span>Apply Tier</span>
                   </button>
                 </div>
+              </div>
+            ) : (
+              <div className="px-3.5 py-2.5 rounded-card bg-surface-muted/70 border border-border text-[11px] text-ink/70 flex items-center justify-between gap-2">
+                <span>
+                  <strong>Read-Only View:</strong> This student belongs to another class. Only their Class Teacher or School Admin can modify tier settings.
+                </span>
               </div>
             )}
 

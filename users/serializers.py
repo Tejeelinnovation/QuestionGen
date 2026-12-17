@@ -138,6 +138,7 @@ class UserSerializer(serializers.ModelSerializer):
     class_section_name = serializers.CharField(
         source="class_section.name", read_only=True, default=None
     )
+    managed_class_ids = serializers.SerializerMethodField()
     school_validation_workflow_enabled = serializers.BooleanField(
         source="school.validation_workflow_enabled", read_only=True, default=False
     )
@@ -167,6 +168,7 @@ class UserSerializer(serializers.ModelSerializer):
             "school_pyq_analysis_enabled",
             "class_section",
             "class_section_name",
+            "managed_class_ids",
             "gr_number",
             "roll_number",
             "primary_subject",
@@ -189,6 +191,9 @@ class UserSerializer(serializers.ModelSerializer):
             "date_joined",
         ]
         read_only_fields = fields
+
+    def get_managed_class_ids(self, obj) -> list[int]:
+        return [c.id for c in obj.managed_class.all()]
 
     def get_next_proficiency_label(self, obj) -> str | None:
         tier = int(getattr(obj, "proficiency_tier", 1) or 1)

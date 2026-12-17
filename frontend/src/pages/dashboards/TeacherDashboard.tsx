@@ -146,7 +146,8 @@ const TeacherDashboardDesktop: React.FC = () => {
       const name = `${s.first_name || ''} ${s.last_name || ''}`.toLowerCase();
       const username = (s.username || '').toLowerCase();
       const email = (s.email || '').toLowerCase();
-      return name.includes(q) || username.includes(q) || email.includes(q);
+      const clsName = (s.class_section_name || '').toLowerCase();
+      return name.includes(q) || username.includes(q) || email.includes(q) || clsName.includes(q);
     });
   }, [students, studentsSearch]);
 
@@ -899,7 +900,9 @@ const TeacherDashboardDesktop: React.FC = () => {
                               {fullName || s.username}
                             </div>
                             <div className="font-mono text-[11px] text-ink/50 truncate">
-                              @{s.username} {s.email ? `• ${s.email}` : ''}
+                              @{s.username}
+                              {s.class_section_name ? ` • ${s.class_section_name}` : ''}
+                              {s.email ? ` • ${s.email}` : ''}
                             </div>
                           </div>
                         </div>

@@ -23,8 +23,13 @@ export const CreateUserDrawer: React.FC<CreateUserDrawerProps> = ({
   targetProfile,
   onUserCreated,
 }) => {
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, hasCapability } = useAuth();
   const toast = useToast();
+  const isSchoolWideAdmin =
+    !currentUser?.school ||
+    hasCapability('CREATE_SCHOOL') ||
+    hasCapability('VIEW_SCHOOL_WIDE_CONTROLS');
+  const isTeacherEnrolling = targetProfile === 'student' && !isSchoolWideAdmin;
   const [schools, setSchools] = useState<School[]>([]);
   const [selectedSchoolId, setSelectedSchoolId] = useState<number | ''>('');
   const [classes, setClasses] = useState<ClassSection[]>([]);
@@ -71,6 +76,14 @@ export const CreateUserDrawer: React.FC<CreateUserDrawerProps> = ({
         .getClasses(sId)
         .then((data) => {
           setClasses(data);
+          if (isTeacherEnrolling && currentUser) {
+            const ownClasses = data.filter((c) => c.class_teacher === currentUser.id);
+            if (ownClasses.length > 0) {
+              setSelectedClassSection(ownClasses[0].id);
+            } else {
+              setSelectedClassSection('');
+            }
+          }
         })
         .catch(() => {
           setClasses([]);
@@ -79,6 +92,10 @@ export const CreateUserDrawer: React.FC<CreateUserDrawerProps> = ({
       setClasses([]);
     }
   }, [isOpen, currentUser, selectedSchoolId]);
+
+  const visibleClasses = isTeacherEnrolling && currentUser
+    ? classes.filter((c) => c.class_teacher === currentUser.id)
+    : classes;
 
   if (!isOpen) return null;
 
@@ -148,6 +165,18 @@ export const CreateUserDrawer: React.FC<CreateUserDrawerProps> = ({
     if (targetProfile !== 'qbm' && !schoolIdToUse && !currentUser?.school) {
       setErrorMsg('Please select a school for this account.');
       toast.warning('Please select a school for this account.');
+      return;
+    }
+
+    if (isTeacherEnrolling && visibleClasses.length === 0) {
+      setErrorMsg('Only a Class Teacher or School Admin can enroll students.');
+      toast.warning('Only a Class Teacher or School Admin can enroll students.');
+      return;
+    }
+
+    if (isTeacherEnrolling && !selectedClassSection) {
+      setErrorMsg('Please select your assigned class section.');
+      toast.warning('Please select your assigned class section.');
       return;
     }
 
@@ -392,25 +421,40 @@ export const CreateUserDrawer: React.FC<CreateUserDrawerProps> = ({
           {targetProfile === 'student' && (
             <div className="space-y-1.5 pt-1">
               <label htmlFor="u-class-section" className="block font-heading text-xs font-semibold uppercase tracking-wider text-ink">
-                Class & Division Assignment
+                Class & Division Assignment {isTeacherEnrolling ? '*' : ''}
               </label>
-              <CustomSelect
-                id="u-class-section"
-                value={String(selectedClassSection)}
-                onChange={(val) => setSelectedClassSection(val ? Number(val) : '')}
-                disabled={isSubmitting}
-                options={[
-                  { value: '', label: 'No class assigned (Unassigned)' },
-                  ...classes.map((c) => ({
-                    value: String(c.id),
-                    label: `Class ${c.name} (${c.student_count} / ${c.max_students} students enrolled)`,
-                  })),
-                ]}
-                placeholder="Select class section..."
-                className="w-full"
-              />
+              {isTeacherEnrolling && visibleClasses.length === 0 ? (
+                <div className="p-3 rounded-card bg-ember/10 border border-ember/30 text-ember text-xs font-medium">
+                  You are not designated as a Class Teacher for any class. Only a Class Teacher or School Admin can enroll students.
+                </div>
+              ) : (
+                <CustomSelect
+                  id="u-class-section"
+                  value={String(selectedClassSection)}
+                  onChange={(val) => setSelectedClassSection(val ? Number(val) : '')}
+                  disabled={isSubmitting || (isTeacherEnrolling && visibleClasses.length === 1)}
+                  options={
+                    isTeacherEnrolling
+                      ? visibleClasses.map((c) => ({
+                          value: String(c.id),
+                          label: `${c.name} (${c.student_count} / ${c.max_students} students enrolled)`,
+                        }))
+                      : [
+                          { value: '', label: 'No class assigned (Unassigned)' },
+                          ...visibleClasses.map((c) => ({
+                            value: String(c.id),
+                            label: `Class ${c.name} (${c.student_count} / ${c.max_students} students enrolled)`,
+                          })),
+                        ]
+                  }
+                  placeholder="Select class section..."
+                  className="w-full"
+                />
+              )}
               <p className="text-[10px] text-ink/50">
-                Enroll student directly into a division (Standards 8, 9, 10 up to Section J).
+                {isTeacherEnrolling
+                  ? 'As a Class Teacher, you can enroll students exclusively into your own assigned class.'
+                  : 'Enroll student directly into a division (Standards 8, 9, 10 up to Section J).'}
               </p>
 
               <div className="space-y-1.5 pt-2">
@@ -482,7 +526,7 @@ export const CreateUserDrawer: React.FC<CreateUserDrawerProps> = ({
           <button
             type="submit"
             form="create-user-form"
-            disabled={isSubmitting}
+            disabled={isSubmitting || (isTeacherEnrolling && visibleClasses.length === 0)}
             className="px-5 py-2.5 text-xs font-heading font-semibold rounded-pill bg-forest text-white hover:bg-forest/90 active:scale-95 transition-all shadow-sm flex items-center gap-2 cursor-pointer disabled:opacity-50"
           >
             {isSubmitting ? (
