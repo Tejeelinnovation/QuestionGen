@@ -209,7 +209,13 @@ def build_baseline_master_for_tier(
     )
 
     if is_pdf_mode:
+        from content_ingestion.question_pool_service import (
+            resolve_canonical_pdf_for_paper,
+            resolve_questions_with_pool,
+        )
+
         llm = LLMQuestionGenerationService()
+        canon_doc = resolve_canonical_pdf_for_paper(paper)
         mark_dist = tier_constraints.get("mark_distribution") or []
         target_qty = (
             tier_constraints.get("total_question_count")
@@ -235,15 +241,25 @@ def build_baseline_master_for_tier(
             "mark_distribution": mark_dist,
             "difficulty_distribution": tier_constraints.get("difficulty_distribution") or {},
         }
-        drafts = llm.generate_questions(
-            chapter=paper.chapter,
+
+        def _run_llm_tier(req_constraints: Dict[str, Any]) -> List[Dict[str, Any]]:
+            drafts = llm.generate_questions(
+                chapter=paper.chapter,
+                constraints=req_constraints,
+                progress_callback=progress_callback,
+                paced=True,
+                paced_delay_sec=2.0,
+                should_cancel=should_cancel,
+            )
+            return format_drafts_for_review(drafts, paper)
+
+        raw_questions, _pool_stats = resolve_questions_with_pool(
+            canonical_pdf=canon_doc,
             constraints=llm_constraints,
-            progress_callback=progress_callback,
-            paced=True,
-            paced_delay_sec=2.0,
-            should_cancel=should_cancel,
+            llm_generator_fn=_run_llm_tier,
+            default_qty=int(target_qty),
+            paper=paper,
         )
-        raw_questions = format_drafts_for_review(drafts, paper)
     else:
         raw_questions = _select_bank_questions_for_tier(
             paper=paper,
@@ -288,6 +304,15 @@ def finalize_tier_versions_from_baseline(
     variant_count = max(1, min(200, int(variant_count)))
     tier_constraints = build_tier_constraints(base_constraints, tier)
 
+    from content_ingestion.question_pool_service import (
+        resolve_canonical_pdf_for_paper,
+        resolve_multi_set_variants_with_pool,
+        store_master_questions_to_pool,
+        store_variant_bundles_to_pool,
+    )
+
+    canon_doc = resolve_canonical_pdf_for_paper(paper)
+
     if anchor_questions is not None:
         if variant_count > 1:
             variants_per_q = ParaphraseAndInversionService.recommended_variants_per_question(
@@ -314,6 +339,8 @@ def finalize_tier_versions_from_baseline(
                 variants_map=variants_map,
                 proficiency_tier=tier,
             )
+            if canon_doc is not None:
+                store_variant_bundles_to_pool(canonical_pdf=canon_doc, bundles=bundles)
         else:
             cal_raw = ParaphraseAndInversionService.calibrate_master_for_tier(
                 anchor_questions,
@@ -329,6 +356,8 @@ def finalize_tier_versions_from_baseline(
                 provider_mode=provider_mode,
             )
             sanitized_master = _sanitize_master_questions(cal_raw, paper=paper, tier_constraints=tier_constraints)
+            if canon_doc is not None:
+                store_master_questions_to_pool(canonical_pdf=canon_doc, questions=sanitized_master)
             bundles = [{"variant_index": 1, "proficiency_tier": tier, "questions": sanitized_master}]
     else:
         if not baseline_questions:
@@ -339,30 +368,49 @@ def finalize_tier_versions_from_baseline(
             tier_constraints=tier_constraints,
         )
         if variant_count > 1:
-            variants_per_q = ParaphraseAndInversionService.recommended_variants_per_question(
-                variant_count, is_sibling=False
-            )
-            variants_map = ParaphraseAndInversionService.generate_question_variants_map(
-                sanitized_master,
-                variants_per_question=variants_per_q,
-                paced_delay_sec=0.8,
-                should_cancel=should_cancel,
-                progress_callback=(
-                    lambda b_i, b_tot: sub_progress_callback("paraphrase", b_i, b_tot)
-                    if sub_progress_callback
-                    else None
-                ),
-                provider_mode=provider_mode,
-            )
-            if should_cancel and should_cancel():
-                raise JobCancelledError("Cancelled by user.")
-            bundles = VariantPaperBuilder.build_paper_variants(
-                sanitized_master,
-                variant_count=variant_count,
-                variants_map=variants_map,
-                proficiency_tier=tier,
-            )
+            def _run_paraphrase_map(
+                qs_target: List[Dict[str, Any]], v_per_q: int
+            ) -> Dict[int, List[Dict[str, Any]]]:
+                return ParaphraseAndInversionService.generate_question_variants_map(
+                    qs_target,
+                    variants_per_question=v_per_q,
+                    paced_delay_sec=0.8,
+                    should_cancel=should_cancel,
+                    progress_callback=(
+                        lambda b_i, b_tot: sub_progress_callback("paraphrase", b_i, b_tot)
+                        if sub_progress_callback
+                        else None
+                    ),
+                    provider_mode=provider_mode,
+                )
+
+            if canon_doc is not None:
+                bundles, _set_stats = resolve_multi_set_variants_with_pool(
+                    canonical_pdf=canon_doc,
+                    master_questions=sanitized_master,
+                    variant_count=variant_count,
+                    proficiency_tier=tier,
+                    paraphrase_generator_fn=_run_paraphrase_map,
+                    should_cancel=should_cancel,
+                )
+                if should_cancel and should_cancel():
+                    raise JobCancelledError("Cancelled by user.")
+            else:
+                variants_per_q = ParaphraseAndInversionService.recommended_variants_per_question(
+                    variant_count, is_sibling=False
+                )
+                variants_map = _run_paraphrase_map(sanitized_master, variants_per_q)
+                if should_cancel and should_cancel():
+                    raise JobCancelledError("Cancelled by user.")
+                bundles = VariantPaperBuilder.build_paper_variants(
+                    sanitized_master,
+                    variant_count=variant_count,
+                    variants_map=variants_map,
+                    proficiency_tier=tier,
+                )
         else:
+            if canon_doc is not None:
+                store_master_questions_to_pool(canonical_pdf=canon_doc, questions=sanitized_master)
             bundles = [{"variant_index": 1, "proficiency_tier": tier, "questions": sanitized_master}]
 
     if should_cancel and should_cancel():

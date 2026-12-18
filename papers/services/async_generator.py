@@ -263,19 +263,36 @@ class AsyncPaperGenerationRunner:
                     updated_at=timezone.now(),
                 )
 
-            drafts = llm_service.generate_questions(
-                chapter=paper.chapter,
+            from content_ingestion.question_pool_service import (
+                resolve_canonical_pdf_for_paper,
+                resolve_questions_with_pool,
+            )
+
+            canon_doc = resolve_canonical_pdf_for_paper(paper)
+
+            def _run_llm_async(req_constraints: Dict[str, Any]) -> List[Dict[str, Any]]:
+                drafts = llm_service.generate_questions(
+                    chapter=paper.chapter,
+                    constraints=req_constraints,
+                    progress_callback=on_progress,
+                    paced=True,
+                    paced_delay_sec=4.5,
+                    should_cancel=should_cancel,
+                )
+                if should_cancel():
+                    raise JobCancelledError("Cancelled by user.")
+                return format_drafts_for_review(drafts, paper)
+
+            formatted_questions, _pool_stats = resolve_questions_with_pool(
+                canonical_pdf=canon_doc,
                 constraints=llm_constraints,
-                progress_callback=on_progress,
-                paced=True,
-                paced_delay_sec=4.5,
-                should_cancel=should_cancel,
+                llm_generator_fn=_run_llm_async,
+                default_qty=int(target_quantity),
+                paper=paper,
             )
 
             if should_cancel():
                 raise JobCancelledError("Cancelled by user.")
-
-            formatted_questions = format_drafts_for_review(drafts, paper)
             job.refresh_from_db()
             if job.status == GenerationJobStatus.CANCELLED:
                 return

@@ -1671,5 +1671,390 @@ class Phase2DeduplicationAndPartialDiffTests(APITestCase):
         self.assertIn("Dispersion and Rainbow", p3_text)
 
 
+class Phase3QuestionPoolAndMultiSetTests(APITestCase):
+    """Phase 3: Global format-aware question pool & multi-set incremental reuse."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from schools.models import School
+        from users.capability_defaults import grant_super_admin_defaults, grant_teacher_defaults
+        from users.models import User
+
+        cls.school_a = School.objects.create(name="Gamma Public School")
+        cls.school_b = School.objects.create(name="Delta Valley School")
+        cls.super_admin = User.objects.create_user(
+            username="p3_sa", password="password123", email="p3sa@test.org"
+        )
+        grant_super_admin_defaults(cls.super_admin)
+
+        cls.teacher_a = User.objects.create_user(
+            username="p3_ta", password="password123", email="p3ta@gamma.org", school=cls.school_a
+        )
+        grant_teacher_defaults(cls.teacher_a, granted_by=cls.super_admin)
+
+        cls.teacher_b = User.objects.create_user(
+            username="p3_tb", password="password123", email="p3tb@delta.org", school=cls.school_b
+        )
+        grant_teacher_defaults(cls.teacher_b, granted_by=cls.super_admin)
+
+    def _create_canonical_pdf_paper(self, *, user, school, sha_hex: str, title: str):
+        from content_ingestion.models import CanonicalPdfDocument
+        from papers.models import Paper
+
+        cdoc, _ = CanonicalPdfDocument.objects.get_or_create(
+            file_sha256=sha_hex,
+            defaults={
+                "title": "Electrostatics Notes",
+                "subject": "Physics",
+                "total_pages": 2,
+                "word_count": 200,
+                "full_text": "--- [Page 1] ---\nCoulomb Law force between point charges F = k q1 q2 / r^2.",
+                "is_fully_extracted": True,
+            },
+        )
+        paper = Paper.objects.create(
+            title=title,
+            created_by=user,
+            school=school,
+            subjects=["Physics"],
+            total_question_count=5,
+            specifications={
+                "source_mode": "pdf",
+                "pdf_filename": f"{title}.pdf",
+                "extracted_text": cdoc.full_text,
+                "canonical_pdf_id": str(cdoc.id),
+                "file_sha256": sha_hex,
+            },
+        )
+        return cdoc, paper
+
+    def _make_drafts(self, count: int, *, q_type: str = "MCQ", marks: float = 1.0, prefix: str = "Q", difficulty: str = "MEDIUM"):
+        from generation.services.llm_generation import QuestionDraft
+
+        drafts = []
+        for i in range(1, count + 1):
+            is_mcq = q_type == "MCQ"
+            drafts.append(
+                QuestionDraft(
+                    question_text=f"{prefix} #{i}: State principle of {prefix.lower()} item {i} in electrostatics.",
+                    question_type=q_type,
+                    difficulty=difficulty,
+                    learner_level="INTERMEDIATE",
+                    marks=marks,
+                    options={"A": f"Opt A {i}", "B": f"Opt B {i}", "C": f"Opt C {i}", "D": f"Opt D {i}"} if is_mcq else None,
+                    correct_answer="A" if is_mcq else f"Expected answer for {prefix} #{i}",
+                )
+            )
+        return drafts
+
+    def test_over_cached_subset_reuses_globally_with_zero_llm_calls(self):
+        from unittest.mock import patch
+        from content_ingestion.models import PdfQuestionPoolItem
+
+        cdoc, paper_a = self._create_canonical_pdf_paper(
+            user=self.teacher_a, school=self.school_a, sha_hex="1" * 64, title="PaperA_10MCQ"
+        )
+        _, paper_b = self._create_canonical_pdf_paper(
+            user=self.teacher_b, school=self.school_b, sha_hex="1" * 64, title="PaperB_5MCQ"
+        )
+
+        self.client.force_authenticate(user=self.teacher_a)
+        with patch(
+            "generation.services.llm_generation.LLMQuestionGenerationService.generate_questions",
+            return_value=self._make_drafts(10, q_type="MCQ", marks=1.0, prefix="AlphaMCQ"),
+        ):
+            res_a = self.client.post(
+                f"/api/papers/{paper_a.id}/select-questions/",
+                {"question_type": "MCQ", "quantity": 10, "marks_per_question": 1, "difficulty": "MEDIUM"},
+                format="json",
+            )
+        self.assertEqual(res_a.status_code, 200)
+        self.assertEqual(len(res_a.data["questions"]), 10)
+        self.assertEqual(PdfQuestionPoolItem.objects.filter(canonical_pdf=cdoc).count(), 10)
+
+        # School B teacher requests only 5 MCQs -> 0 LLM calls + no donor info leaked
+        self.client.force_authenticate(user=self.teacher_b)
+        with patch(
+            "generation.services.llm_generation.LLMQuestionGenerationService.generate_questions",
+            side_effect=AssertionError("Pool hit must not call LLM!"),
+        ):
+            res_b = self.client.post(
+                f"/api/papers/{paper_b.id}/select-questions/",
+                {"question_type": "MCQ", "quantity": 5, "marks_per_question": 1, "difficulty": "MEDIUM"},
+                format="json",
+            )
+        self.assertEqual(res_b.status_code, 200)
+        self.assertEqual(len(res_b.data["questions"]), 5)
+        for q in res_b.data["questions"]:
+            self.assertEqual(q["question_type"], "MCQ")
+        self.assertNotIn("Gamma Public School", str(res_b.data))
+        self.assertNotIn("p3_ta", str(res_b.data))
+
+    def test_incremental_deficit_fill_reuses_5_and_generates_only_5(self):
+        from unittest.mock import patch
+        from content_ingestion.models import PdfQuestionPoolItem
+
+        cdoc, paper_a = self._create_canonical_pdf_paper(
+            user=self.teacher_a, school=self.school_a, sha_hex="2" * 64, title="PaperA_5MCQ"
+        )
+        _, paper_b = self._create_canonical_pdf_paper(
+            user=self.teacher_b, school=self.school_b, sha_hex="2" * 64, title="PaperB_10MCQ"
+        )
+
+        # Teacher A creates 5 MCQs
+        self.client.force_authenticate(user=self.teacher_a)
+        with patch(
+            "generation.services.llm_generation.LLMQuestionGenerationService.generate_questions",
+            return_value=self._make_drafts(5, q_type="MCQ", marks=1.0, prefix="BatchOne"),
+        ):
+            res_a = self.client.post(
+                f"/api/papers/{paper_a.id}/select-questions/",
+                {"question_type": "MCQ", "quantity": 5, "marks_per_question": 1, "difficulty": "MEDIUM"},
+                format="json",
+            )
+        self.assertEqual(res_a.status_code, 200)
+
+        # Teacher B asks for 10 MCQs -> LLM must be asked ONLY for the 5 missing MCQs
+        captured_constraints = {}
+
+        def _fake_generate(self_svc, chapter=None, constraints=None, **kwargs):
+            captured_constraints.update(constraints or {})
+            return self._make_drafts(5, q_type="MCQ", marks=1.0, prefix="BatchTwo")
+
+        self.client.force_authenticate(user=self.teacher_b)
+        with patch(
+            "generation.services.llm_generation.LLMQuestionGenerationService.generate_questions",
+            autospec=True,
+            side_effect=_fake_generate,
+        ):
+            res_b = self.client.post(
+                f"/api/papers/{paper_b.id}/select-questions/",
+                {"question_type": "MCQ", "quantity": 10, "marks_per_question": 1, "difficulty": "MEDIUM"},
+                format="json",
+            )
+        self.assertEqual(res_b.status_code, 200)
+        self.assertEqual(len(res_b.data["questions"]), 10)
+        self.assertEqual(captured_constraints.get("quantity"), 5)
+        self.assertEqual(len(captured_constraints.get("previously_generated") or []), 5)
+        self.assertEqual(PdfQuestionPoolItem.objects.filter(canonical_pdf=cdoc).count(), 10)
+
+        # Next teacher asking for 10 MCQs -> 0 LLM calls
+        with patch(
+            "generation.services.llm_generation.LLMQuestionGenerationService.generate_questions",
+            side_effect=AssertionError("All 10 MCQs are now cached!"),
+        ):
+            res_c = self.client.post(
+                f"/api/papers/{paper_b.id}/select-questions/",
+                {"question_type": "MCQ", "quantity": 10, "marks_per_question": 1, "difficulty": "MEDIUM"},
+                format="json",
+            )
+        self.assertEqual(res_c.status_code, 200)
+        self.assertEqual(len(res_c.data["questions"]), 10)
+
+    def test_format_mismatch_and_mixed_rubric_bucket_reuse(self):
+        from unittest.mock import patch
+
+        cdoc, paper_a = self._create_canonical_pdf_paper(
+            user=self.teacher_a, school=self.school_a, sha_hex="3" * 64, title="PaperA_SA"
+        )
+        _, paper_b = self._create_canonical_pdf_paper(
+            user=self.teacher_b, school=self.school_b, sha_hex="3" * 64, title="PaperB_LA"
+        )
+
+        # Cache 6 SHORT_ANSWER (2M)
+        self.client.force_authenticate(user=self.teacher_a)
+        with patch(
+            "generation.services.llm_generation.LLMQuestionGenerationService.generate_questions",
+            return_value=self._make_drafts(6, q_type="SHORT_ANSWER", marks=2.0, prefix="ShortQ"),
+        ):
+            res_a = self.client.post(
+                f"/api/papers/{paper_a.id}/select-questions/",
+                {"question_type": "SHORT_ANSWER", "quantity": 6, "marks_per_question": 2, "difficulty": "MEDIUM"},
+                format="json",
+            )
+        self.assertEqual(res_a.status_code, 200)
+
+        # Teacher B requests 4 LONG_ANSWER (5M) -> 0 SHORT_ANSWER reused; all 4 generated
+        la_calls = []
+
+        def _fake_la(self_svc, chapter=None, constraints=None, **kwargs):
+            la_calls.append(dict(constraints or {}))
+            return self._make_drafts(4, q_type="LONG_ANSWER", marks=5.0, prefix="LongQ")
+
+        self.client.force_authenticate(user=self.teacher_b)
+        with patch(
+            "generation.services.llm_generation.LLMQuestionGenerationService.generate_questions",
+            autospec=True,
+            side_effect=_fake_la,
+        ):
+            res_b = self.client.post(
+                f"/api/papers/{paper_b.id}/select-questions/",
+                {"question_type": "LONG_ANSWER", "quantity": 4, "marks_per_question": 5, "difficulty": "MEDIUM"},
+                format="json",
+            )
+        self.assertEqual(res_b.status_code, 200)
+        self.assertEqual(len(res_b.data["questions"]), 4)
+        self.assertEqual(la_calls[0]["quantity"], 4)
+        self.assertTrue(all(q["question_type"] == "LONG_ANSWER" for q in res_b.data["questions"]))
+
+        # Mixed mark_distribution: 3 SHORT_ANSWER (2M - cached!) + 2 MCQ (1M - missing!)
+        mixed_calls = []
+
+        def _fake_mixed(self_svc, chapter=None, constraints=None, **kwargs):
+            mixed_calls.append(dict(constraints or {}))
+            return self._make_drafts(2, q_type="MCQ", marks=1.0, prefix="MixMCQ")
+
+        with patch(
+            "generation.services.llm_generation.LLMQuestionGenerationService.generate_questions",
+            autospec=True,
+            side_effect=_fake_mixed,
+        ):
+            res_mix = self.client.post(
+                f"/api/papers/{paper_b.id}/select-questions/",
+                {
+                    "difficulty": "MEDIUM",
+                    "mark_distribution": [
+                        {"marks": 2, "count": 3, "question_types": ["SHORT_ANSWER"]},
+                        {"marks": 1, "count": 2, "question_types": ["MCQ"]},
+                    ],
+                },
+                format="json",
+            )
+        self.assertEqual(res_mix.status_code, 200)
+        self.assertEqual(len(res_mix.data["questions"]), 5)
+        self.assertEqual(len(mixed_calls), 1)
+        self.assertEqual(mixed_calls[0]["quantity"], 2)
+        self.assertEqual(mixed_calls[0]["question_type"], "MCQ")
+
+    def test_multi_set_incremental_reuse_3_cached_to_6_requested(self):
+        from unittest.mock import patch
+        from content_ingestion.models import PdfQuestionPoolItem
+        from papers.services.tiered_generation import generate_tier_versions_for_paper
+
+        cdoc, paper_a = self._create_canonical_pdf_paper(
+            user=self.teacher_a, school=self.school_a, sha_hex="4" * 64, title="PaperA_Sets3"
+        )
+        _, paper_b = self._create_canonical_pdf_paper(
+            user=self.teacher_b, school=self.school_b, sha_hex="4" * 64, title="PaperB_Sets6"
+        )
+        _, paper_c = self._create_canonical_pdf_paper(
+            user=self.teacher_b, school=self.school_b, sha_hex="4" * 64, title="PaperC_Sets6"
+        )
+
+        # Mock paraphrasing so each requested variant generates unique stems cleanly
+        def _fake_paraphrase(master_qs, *, variants_per_question=3, **kwargs):
+            out = {}
+            for idx, q in enumerate(master_qs):
+                out[idx] = [
+                    {
+                        "question_text": f"[Var {v_num}] {q['question_text']}",
+                        "options": q.get("options"),
+                        "correct_answer": q.get("correct_answer", ""),
+                        "variant_mode": "PARAPHRASED",
+                        "inversion_applied": False,
+                    }
+                    for v_num in range(1, variants_per_question + 1)
+                ]
+            return out
+
+        base_cons = {
+            "question_type": "MCQ",
+            "quantity": 4,
+            "marks_per_question": 1.0,
+        }
+
+        # Teacher A generates Tier 5 with 3 sets (Set 1, Set 2, Set 3)
+        with patch(
+            "generation.services.llm_generation.LLMQuestionGenerationService.generate_questions",
+            return_value=self._make_drafts(4, q_type="MCQ", marks=1.0, prefix="SetMaster", difficulty="MEDIUM"),
+        ), patch(
+            "generation.services.tier_variant_engine.ParaphraseAndInversionService.generate_question_variants_map",
+            side_effect=_fake_paraphrase,
+        ):
+            res_1 = generate_tier_versions_for_paper(
+                paper=paper_a,
+                tier=5,
+                variant_count=3,
+                base_constraints=base_cons,
+                user=self.teacher_a,
+                extracted_text=cdoc.full_text,
+            )
+        self.assertEqual(res_1["variant_count"], 3)
+        self.assertEqual(PdfQuestionPoolItem.objects.filter(canonical_pdf=cdoc, set_group_index=1).count(), 4)
+        self.assertEqual(PdfQuestionPoolItem.objects.filter(canonical_pdf=cdoc, set_group_index=2).count(), 4)
+        self.assertEqual(PdfQuestionPoolItem.objects.filter(canonical_pdf=cdoc, set_group_index=3).count(), 4)
+
+        # Capture Teacher A's Set 2 snapshot questions
+        p1_set2_texts = sorted(
+            q["question_text"]
+            for q in paper_a.versions.get(proficiency_tier=5, variant_index=2).question_snapshot
+        )
+
+        # Teacher B generates Tier 5 with 6 sets -> 0 baseline LLM calls + paraphrases ONLY sets 4..6
+        paraphrase_calls = []
+
+        def _spy_paraphrase(master_qs, *, variants_per_question=3, **kwargs):
+            paraphrase_calls.append({"q_count": len(master_qs), "variants_per_question": variants_per_question})
+            return {
+                idx: [
+                    {
+                        "question_text": f"[ExtraSetVar {v_num}] {q['question_text']}",
+                        "options": q.get("options"),
+                        "correct_answer": q.get("correct_answer", ""),
+                        "variant_mode": "PARAPHRASED",
+                        "inversion_applied": False,
+                    }
+                    for v_num in range(1, variants_per_question + 1)
+                ]
+                for idx, q in enumerate(master_qs)
+            }
+
+        with patch(
+            "generation.services.llm_generation.LLMQuestionGenerationService.generate_questions",
+            side_effect=AssertionError("Master questions are already cached!"),
+        ), patch(
+            "generation.services.tier_variant_engine.ParaphraseAndInversionService.generate_question_variants_map",
+            side_effect=_spy_paraphrase,
+        ):
+            res_2 = generate_tier_versions_for_paper(
+                paper=paper_b,
+                tier=5,
+                variant_count=6,
+                base_constraints=base_cons,
+                user=self.teacher_b,
+                extracted_text=cdoc.full_text,
+            )
+
+        self.assertEqual(res_2["variant_count"], 6)
+        self.assertEqual(len(paraphrase_calls), 1)
+        # Only 3 new sets (4, 5, 6) were needed -> variants_per_question capped to <= 3
+        self.assertLessEqual(paraphrase_calls[0]["variants_per_question"], 3)
+        p2_set2_texts = sorted(
+            q["question_text"]
+            for q in paper_b.versions.get(proficiency_tier=5, variant_index=2).question_snapshot
+        )
+        self.assertEqual(p1_set2_texts, p2_set2_texts)
+        self.assertEqual(PdfQuestionPoolItem.objects.filter(canonical_pdf=cdoc, set_group_index=6).count(), 4)
+
+        # Teacher C requests 6 sets -> ALL 6 sets come directly from cache (0 LLM + 0 Paraphrase calls)
+        with patch(
+            "generation.services.llm_generation.LLMQuestionGenerationService.generate_questions",
+            side_effect=AssertionError("Should not generate!"),
+        ), patch(
+            "generation.services.tier_variant_engine.ParaphraseAndInversionService.generate_question_variants_map",
+            side_effect=AssertionError("All 6 sets are already cached!"),
+        ):
+            res_3 = generate_tier_versions_for_paper(
+                paper=paper_c,
+                tier=5,
+                variant_count=6,
+                base_constraints=base_cons,
+                user=self.teacher_b,
+                extracted_text=cdoc.full_text,
+            )
+        self.assertEqual(res_3["variant_count"], 6)
+
+
+
 
 

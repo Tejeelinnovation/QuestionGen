@@ -457,9 +457,28 @@ class PaperSelectQuestionsView(APIView):
                 "mark_distribution": mark_dist,
                 "difficulty_distribution": data.get("difficulty_distribution", {}),
             }
+            from content_ingestion.question_pool_service import (
+                resolve_canonical_pdf_for_paper,
+                resolve_questions_with_pool,
+            )
             from papers.services.async_generator import format_drafts_for_review
-            drafts = llm_service.generate_questions(chapter=paper.chapter, constraints=llm_constraints)
-            formatted_questions = format_drafts_for_review(drafts, paper)
+
+            canon_doc = resolve_canonical_pdf_for_paper(paper)
+
+            def _run_llm_sync(req_constraints):
+                drafts = llm_service.generate_questions(
+                    chapter=paper.chapter,
+                    constraints=req_constraints,
+                )
+                return format_drafts_for_review(drafts, paper)
+
+            formatted_questions, _pool_stats = resolve_questions_with_pool(
+                canonical_pdf=canon_doc,
+                constraints=llm_constraints,
+                llm_generator_fn=_run_llm_sync,
+                default_qty=int(target_quantity),
+                paper=paper,
+            )
 
             return Response(
                 {
@@ -619,6 +638,28 @@ class PaperVersionListCreateView(APIView):
                 status=validated.get("status", VersionStatus.DRAFT),
             )
             version.save()
+
+            # Enrich global PDF question pool silently when a PDF paper version is saved
+            try:
+                from content_ingestion.question_pool_service import (
+                    resolve_canonical_pdf_for_paper,
+                    store_master_questions_to_pool,
+                    store_variant_bundles_to_pool,
+                )
+
+                canon_doc = resolve_canonical_pdf_for_paper(paper)
+                if canon_doc and snapshot:
+                    if int(version.variant_index or 1) <= 1:
+                        store_master_questions_to_pool(canonical_pdf=canon_doc, questions=snapshot)
+                    else:
+                        store_variant_bundles_to_pool(
+                            canonical_pdf=canon_doc,
+                            bundles=[
+                                {"variant_index": int(version.variant_index), "questions": snapshot}
+                            ],
+                        )
+            except Exception as pool_err:
+                logger.debug(f"Could not sync PaperVersion #{version.pk} to question pool: {pool_err}")
 
             log_action(
                 user=request.user,

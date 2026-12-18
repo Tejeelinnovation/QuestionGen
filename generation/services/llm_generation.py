@@ -181,7 +181,9 @@ class LLMQuestionGenerationService(QuestionGenerationService):
         )
 
         all_parsed_drafts: List[QuestionDraft] = []
-        covered_question_summaries: List[str] = []
+        covered_question_summaries: List[str] = [
+            str(s) for s in (constraints.get("previously_generated") or []) if s
+        ]
         total_batches = len(batches)
         last_api_call_at = 0.0
         loop_started_at = time.monotonic()
