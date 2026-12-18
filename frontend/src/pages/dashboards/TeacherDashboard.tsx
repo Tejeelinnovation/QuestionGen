@@ -15,7 +15,9 @@ import { StudentProgressionStatusChips } from '../../components/users/StudentPro
 import { StudentProgressionModal } from '../../components/users/StudentProgressionModal';
 import { canEditUser } from '../../utils/userPermissions';
 import { getStaggerDelay, MOTION } from '../../lib/motion';
-import { Plus, Edit2, Trash2, Lock, AlertCircle, CheckCircle2, X, Search, SlidersHorizontal, RotateCcw, TrendingUp } from 'lucide-react';
+import { Plus, Edit2, Trash2, Lock, AlertCircle, CheckCircle2, X, Search, SlidersHorizontal, RotateCcw, TrendingUp, ArrowUpDown } from 'lucide-react';
+import { useTeacherMyClass } from '../../hooks/useTeacherMyClass';
+import { sortStudentsByMyClass } from '../../utils/studentSort';
 import type { Paper, User, Delivery } from '../../types';
 import {
   SkeletonPaperGrid,
@@ -66,6 +68,8 @@ const TeacherDashboardDesktop: React.FC = () => {
 
   const [isStudentsFilterOpen, setIsStudentsFilterOpen] = useState(false);
   const [studentsSearch, setStudentsSearch] = useState('');
+  const [sortByMyClass, setSortByMyClass] = useState(false);
+  const { myClassIds, myClassLabel, hasMyClass } = useTeacherMyClass(currentUser);
 
   // Extract distinct subjects from papers
   const distinctPaperSubjects = React.useMemo(() => {
@@ -140,16 +144,19 @@ const TeacherDashboardDesktop: React.FC = () => {
 
   // Filtered Students
   const filteredStudents = React.useMemo(() => {
-    if (!studentsSearch.trim()) return students;
-    const q = studentsSearch.toLowerCase();
-    return students.filter((s) => {
-      const name = `${s.first_name || ''} ${s.last_name || ''}`.toLowerCase();
-      const username = (s.username || '').toLowerCase();
-      const email = (s.email || '').toLowerCase();
-      const clsName = (s.class_section_name || '').toLowerCase();
-      return name.includes(q) || username.includes(q) || email.includes(q) || clsName.includes(q);
-    });
-  }, [students, studentsSearch]);
+    let result = students;
+    if (studentsSearch.trim()) {
+      const q = studentsSearch.toLowerCase();
+      result = students.filter((s) => {
+        const name = `${s.first_name || ''} ${s.last_name || ''}`.toLowerCase();
+        const username = (s.username || '').toLowerCase();
+        const email = (s.email || '').toLowerCase();
+        const clsName = (s.class_section_name || '').toLowerCase();
+        return name.includes(q) || username.includes(q) || email.includes(q) || clsName.includes(q);
+      });
+    }
+    return sortByMyClass ? sortStudentsByMyClass(result, myClassIds) : result;
+  }, [students, studentsSearch, sortByMyClass, myClassIds]);
 
   const paginatedPapers = React.useMemo(() => {
     const start = (papersPage - 1) * PAPERS_PER_PAGE;
@@ -794,6 +801,32 @@ const TeacherDashboardDesktop: React.FC = () => {
                 {hasActiveStudentsFilter && (
                   <span className="w-1.5 h-1.5 rounded-full bg-grape" />
                 )}
+              </button>
+              <button
+                type="button"
+                id="teacher-sort-my-class-btn"
+                disabled={!hasMyClass}
+                onClick={() => {
+                  setSortByMyClass((prev) => !prev);
+                  setStudentsPage(1);
+                }}
+                className={`px-2.5 py-1 rounded-pill border transition-all flex items-center gap-1 text-xs font-heading font-semibold ${
+                  !hasMyClass
+                    ? 'border-border bg-surface-muted/50 text-ink/40 cursor-not-allowed'
+                    : sortByMyClass
+                      ? 'border-grape bg-grape/15 text-grape shadow-xs cursor-pointer'
+                      : 'border-border bg-surface text-ink/75 hover:text-ink hover:border-grape/50 cursor-pointer'
+                }`}
+                title={
+                  !hasMyClass
+                    ? 'No class assigned to your account'
+                    : sortByMyClass
+                      ? `Sorting ${myClassLabel || 'My Class'} students first (click to reset)`
+                      : `Sort ${myClassLabel || 'My Class'} students first`
+                }
+              >
+                <ArrowUpDown className="w-3 h-3" />
+                <span>My Class</span>
               </button>
               <button
                 type="button"

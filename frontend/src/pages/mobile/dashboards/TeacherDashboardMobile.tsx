@@ -28,7 +28,10 @@ import {
   SlidersHorizontal,
   RotateCcw,
   TrendingUp,
+  ArrowUpDown,
 } from 'lucide-react';
+import { useTeacherMyClass } from '../../../hooks/useTeacherMyClass';
+import { sortStudentsByMyClass } from '../../../utils/studentSort';
 import {
   SkeletonPaperGrid,
   SkeletonDeliveriesList,
@@ -77,6 +80,8 @@ export const TeacherDashboardMobile: React.FC = () => {
 
   const [isStudentsFilterOpen, setIsStudentsFilterOpen] = useState(false);
   const [studentsSearch, setStudentsSearch] = useState('');
+  const [sortByMyClass, setSortByMyClass] = useState(false);
+  const { myClassIds, myClassLabel, hasMyClass } = useTeacherMyClass(currentUser);
 
   // Extract distinct subjects from papers
   const distinctPaperSubjects = React.useMemo(() => {
@@ -151,16 +156,19 @@ export const TeacherDashboardMobile: React.FC = () => {
 
   // Filtered Students
   const filteredStudents = React.useMemo(() => {
-    if (!studentsSearch.trim()) return students;
-    const q = studentsSearch.toLowerCase();
-    return students.filter((s) => {
-      const name = `${s.first_name || ''} ${s.last_name || ''}`.toLowerCase();
-      const username = (s.username || '').toLowerCase();
-      const email = (s.email || '').toLowerCase();
-      const clsName = (s.class_section_name || '').toLowerCase();
-      return name.includes(q) || username.includes(q) || email.includes(q) || clsName.includes(q);
-    });
-  }, [students, studentsSearch]);
+    let result = students;
+    if (studentsSearch.trim()) {
+      const q = studentsSearch.toLowerCase();
+      result = students.filter((s) => {
+        const name = `${s.first_name || ''} ${s.last_name || ''}`.toLowerCase();
+        const username = (s.username || '').toLowerCase();
+        const email = (s.email || '').toLowerCase();
+        const clsName = (s.class_section_name || '').toLowerCase();
+        return name.includes(q) || username.includes(q) || email.includes(q) || clsName.includes(q);
+      });
+    }
+    return sortByMyClass ? sortStudentsByMyClass(result, myClassIds) : result;
+  }, [students, studentsSearch, sortByMyClass, myClassIds]);
 
   const paginatedPapers = React.useMemo(() => {
     const start = (papersPage - 1) * PAPERS_PER_PAGE;
@@ -681,7 +689,7 @@ export const TeacherDashboardMobile: React.FC = () => {
 
       {/* ── Enrolled Students Section ── */}
       <div className="space-y-3 pt-2">
-        <div className="flex items-center justify-between text-xs text-ink/60 px-1 font-mono">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink/60 px-1 font-mono">
           <div className="flex items-center gap-1.5">
             <Users className="w-3.5 h-3.5 text-grape" />
             <span>ENROLLED STUDENTS ({filteredStudents.length !== students.length ? `${filteredStudents.length}/${students.length}` : `${students.length}`})</span>
@@ -698,6 +706,32 @@ export const TeacherDashboardMobile: React.FC = () => {
               title="Search students"
             >
               <Search className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              id="mobile-teacher-sort-my-class-btn"
+              disabled={!hasMyClass}
+              onClick={() => {
+                setSortByMyClass((prev) => !prev);
+                setStudentsPage(1);
+              }}
+              className={`px-2.5 py-1 rounded-pill border transition-all flex items-center gap-1 text-[11px] font-heading font-semibold min-h-[36px] ${
+                !hasMyClass
+                  ? 'border-border bg-surface-muted/50 text-ink/40 cursor-not-allowed'
+                  : sortByMyClass
+                    ? 'border-grape bg-grape/15 text-grape shadow-xs cursor-pointer'
+                    : 'border-border bg-surface text-ink/75 hover:border-grape/50 cursor-pointer'
+              }`}
+              title={
+                !hasMyClass
+                  ? 'No class assigned to your account'
+                  : sortByMyClass
+                    ? `Sorting ${myClassLabel || 'My Class'} students first (click to reset)`
+                    : `Sort ${myClassLabel || 'My Class'} students first`
+              }
+            >
+              <ArrowUpDown className="w-3 h-3" />
+              <span>My Class</span>
             </button>
             <button
               type="button"
