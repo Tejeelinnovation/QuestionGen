@@ -189,18 +189,23 @@ class PaperListCreateView(APIView):
                         os.makedirs(disk_dir, exist_ok=True)
 
                         initial_diagrams = []
+                        figs_needing_drive_upload = []
                         for fig_id in selected_fig_ids:
                             fig_meta = detected_map.get(fig_id, {})
-                            target_file = os.path.join(disk_dir, f"{fig_id}.png")
-                            if not os.path.exists(target_file):
-                                raw_b = PdfInspectionService.get_figure_bytes(fig_id, insp_id)
-                                if raw_b:
-                                    try:
-                                        with open(target_file, "wb") as df:
-                                            df.write(raw_b)
-                                    except Exception as d_err:
-                                        logger.warning(f"Failed to cache diagram {fig_id} on disk: {d_err}")
-                                    del raw_b
+                            existing_drive_id = str(fig_meta.get("drive_file_id") or "")
+                            existing_web_link = str(fig_meta.get("web_view_link") or "")
+                            if not existing_drive_id and not existing_web_link:
+                                figs_needing_drive_upload.append(fig_id)
+                                target_file = os.path.join(disk_dir, f"{fig_id}.png")
+                                if not os.path.exists(target_file):
+                                    raw_b = PdfInspectionService.get_figure_bytes(fig_id, insp_id)
+                                    if raw_b:
+                                        try:
+                                            with open(target_file, "wb") as df:
+                                                df.write(raw_b)
+                                        except Exception as d_err:
+                                            logger.warning(f"Failed to cache diagram {fig_id} on disk: {d_err}")
+                                        del raw_b
 
                             clean_fig_title = (
                                 PdfInspectionService.clean_academic_caption(fig_meta.get("caption", ""))
@@ -211,9 +216,9 @@ class PaperListCreateView(APIView):
                                 "title": clean_fig_title,
                                 "page_number": fig_meta.get("page_number", 1),
                                 "thumbnail_b64": fig_meta.get("thumbnail_b64", ""),
-                                "image_url": f"/api/papers/diagram-asset/{fig_id}/",
-                                "drive_file_id": "",
-                                "web_view_link": "",
+                                "image_url": fig_meta.get("image_url") or f"/api/papers/diagram-asset/{fig_id}/",
+                                "drive_file_id": existing_drive_id,
+                                "web_view_link": existing_web_link,
                             })
 
                         paper.specifications["attached_diagrams"] = initial_diagrams
@@ -226,8 +231,8 @@ class PaperListCreateView(APIView):
                             paper.specifications["file_sha256"] = cached_insp.get("file_sha256")
                         paper.save(update_fields=["specifications"])
 
-                        # Asynchronous non-blocking Google Drive archival
-                        if selected_fig_ids and paper.specifications.get("contribute_to_bank", True):
+                        # Asynchronous non-blocking Google Drive archival (only for diagrams not already on Drive)
+                        if figs_needing_drive_upload and paper.specifications.get("contribute_to_bank", True):
                             canonical_id_for_bg = cached_insp.get("canonical_pdf_id")
 
                             def _bg_drive_upload(p_id, i_id, f_ids, p_title, c_id=None):
@@ -237,12 +242,18 @@ class PaperListCreateView(APIView):
                                         selected_figure_ids=f_ids,
                                         paper_title=p_title,
                                     )
+                                    uploaded_by_id = {u["figure_id"]: u for u in uploaded if u.get("figure_id")}
                                     from papers.models import Paper
                                     p = Paper.objects.filter(id=p_id).first()
-                                    if p and p.specifications:
-                                        p.specifications["attached_diagrams"] = uploaded
+                                    if p and p.specifications and uploaded_by_id:
+                                        existing_diags = list(p.specifications.get("attached_diagrams") or [])
+                                        merged_diags = [
+                                            uploaded_by_id.get(d.get("figure_id"), d)
+                                            for d in existing_diags
+                                        ]
+                                        p.specifications["attached_diagrams"] = merged_diags or uploaded
                                         p.save(update_fields=["specifications"])
-                                    if c_id:
+                                    if c_id and uploaded:
                                         try:
                                             from content_ingestion.canonical_service import update_canonical_diagrams_from_paper
                                             update_canonical_diagrams_from_paper(c_id, uploaded)
@@ -252,7 +263,7 @@ class PaperListCreateView(APIView):
                                     logger.warning(f"Background Google Drive upload error: {bg_err}")
 
                             transaction.on_commit(
-                                lambda p_id=paper.id, i_id=insp_id, f_ids=selected_fig_ids, p_title=paper.title, c_id=canonical_id_for_bg: (
+                                lambda p_id=paper.id, i_id=insp_id, f_ids=figs_needing_drive_upload, p_title=paper.title, c_id=canonical_id_for_bg: (
                                     threading.Thread(
                                         target=_bg_drive_upload,
                                         args=(p_id, i_id, f_ids, p_title, c_id),
@@ -1333,43 +1344,16 @@ class PaperPdfInspectView(APIView):
         try:
             import os
             from papers.services.async_inspector import stream_upload_to_tempfile
-            from papers.services.pdf_harvester import PdfInspectionService
+            from content_ingestion.canonical_service import inspect_paper_pdf_with_dedup
 
             temp_path = stream_upload_to_tempfile(file_obj)
             try:
-                summary = PdfInspectionService.inspect_pdf(file_path=temp_path, filename=file_obj.name)
-                try:
-                    from content_ingestion.canonical_service import (
-                        compute_file_sha256,
-                        extract_page_signatures_from_pdf,
-                        sync_paper_inspection_to_canonical_and_ingestion,
-                    )
-
-                    file_sha = compute_file_sha256(file_path=temp_path)
-                    page_sigs = extract_page_signatures_from_pdf(temp_path)
-                    canonical_doc, _ing_job = sync_paper_inspection_to_canonical_and_ingestion(
-                        inspection_job=None,
-                        summary=summary,
-                        file_sha256=file_sha,
-                        page_signatures=page_sigs,
-                        user=request.user,
-                    )
-                    if canonical_doc:
-                        summary["canonical_pdf_id"] = str(canonical_doc.id)
-                        summary["file_sha256"] = file_sha
-                        insp_id = summary.get("inspection_id")
-                        if insp_id:
-                            from django.core.cache import cache as dj_cache
-                            if insp_id in PdfInspectionService._inspection_cache:
-                                PdfInspectionService._inspection_cache[insp_id]["canonical_pdf_id"] = str(canonical_doc.id)
-                                PdfInspectionService._inspection_cache[insp_id]["file_sha256"] = file_sha
-                            cached_bundle = dj_cache.get(f"pdf_inspection_{insp_id}")
-                            if isinstance(cached_bundle, dict):
-                                cached_bundle["canonical_pdf_id"] = str(canonical_doc.id)
-                                cached_bundle["file_sha256"] = file_sha
-                                dj_cache.set(f"pdf_inspection_{insp_id}", cached_bundle, timeout=3600)
-                except Exception as sync_err:
-                    logger.warning(f"Failed to sync sync-inspected paper PDF: {sync_err}")
+                summary, _canonical_doc, _match_type = inspect_paper_pdf_with_dedup(
+                    file_path=temp_path,
+                    filename=file_obj.name,
+                    user=request.user,
+                    full_scan=False,
+                )
             finally:
                 if os.path.exists(temp_path):
                     try:
@@ -1558,6 +1542,24 @@ class PaperDiagramAssetView(APIView):
                     d = q.get("diagram")
                     if d and d.get("figure_id") == figure_id:
                         drive_file_id = d.get("drive_file_id") or d.get("file_id") or ""
+                        thumb_b64 = d.get("thumbnail_b64") or ""
+                        break
+
+        # If not in PaperVersion, search CanonicalPdfDocument (e.g. reused diagrams from Data Ingestion or earlier papers)
+        if not drive_file_id and not thumb_b64:
+            from content_ingestion.models import CanonicalPdfDocument
+            from content_ingestion.canonical_service import _extract_drive_file_id
+
+            canon_doc = CanonicalPdfDocument.objects.filter(diagrams_json__icontains=figure_id).first()
+            if canon_doc and canon_doc.diagrams_json:
+                for d in canon_doc.diagrams_json:
+                    if isinstance(d, dict) and str(d.get("figure_id") or "") == str(figure_id):
+                        drive_file_id = (
+                            d.get("drive_file_id")
+                            or _extract_drive_file_id(d.get("web_view_link") or "")
+                            or _extract_drive_file_id(d.get("image_url") or "")
+                            or ""
+                        )
                         thumb_b64 = d.get("thumbnail_b64") or ""
                         break
 

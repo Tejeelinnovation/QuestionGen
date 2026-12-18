@@ -1315,4 +1315,361 @@ class CanonicalPdfSyncAndVisibilityTests(TestCase):
         self.assertEqual(job.canonical_pdf_id, cdoc.id)
 
 
+class Phase2DeduplicationAndPartialDiffTests(APITestCase):
+    """Phase 2: Cross-pipeline exact & page-level partial-diff PDF reuse."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from schools.models import School
+        from users.capability_defaults import (
+            grant_super_admin_defaults,
+            grant_teacher_defaults,
+        )
+        from users.models import User
+
+        cls.school_a = School.objects.create(name="Alpha Academy")
+        cls.school_b = School.objects.create(name="Beta Convent")
+        cls.super_admin = User.objects.create_user(
+            username="p2_sa", password="password123", email="p2sa@test.org"
+        )
+        grant_super_admin_defaults(cls.super_admin)
+
+        cls.teacher_a = User.objects.create_user(
+            username="p2_ta", password="password123", email="p2ta@alpha.org", school=cls.school_a
+        )
+        grant_teacher_defaults(cls.teacher_a, granted_by=cls.super_admin)
+
+        cls.teacher_b = User.objects.create_user(
+            username="p2_tb", password="password123", email="p2tb@beta.org", school=cls.school_b
+        )
+        grant_teacher_defaults(cls.teacher_b, granted_by=cls.super_admin)
+
+    def _build_pdf_bytes(self, page_texts: list[str]) -> bytes:
+        import pymupdf
+
+        doc = pymupdf.open()
+        for txt in page_texts:
+            pg = doc.new_page()
+            pg.insert_text((72, 72), txt)
+        data = doc.tobytes()
+        doc.close()
+        return data
+
+    def test_paper_creation_reuses_explicit_ingestion_and_drive_diagrams_silently(self):
+        from unittest.mock import patch
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from content_ingestion.canonical_service import (
+            compute_file_sha256,
+            extract_page_signatures_from_pdf,
+            sync_explicit_ingestion_job_to_canonical,
+        )
+        from content_ingestion.models import ExtractedChapter
+        import tempfile, os
+
+        pdf_bytes = self._build_pdf_bytes([
+            "Newton First Law of Motion: Every object remains at rest or uniform motion unless acted on by external force.",
+            "Newton Second Law of Motion: Force equals mass times acceleration F = ma with clear vector diagrams.",
+        ])
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tf:
+            tf.write(pdf_bytes)
+            tmp_path = tf.name
+        try:
+            sha = compute_file_sha256(file_path=tmp_path)
+            sigs = extract_page_signatures_from_pdf(tmp_path)
+        finally:
+            os.remove(tmp_path)
+
+        exp_job = IngestionJob.objects.create(
+            uploaded_by=self.super_admin,
+            source_origin="EXPLICIT_INGESTION",
+            file_sha256=sha,
+            title="Classical Mechanics",
+            subject="Physics",
+            status=JobStatus.COMPLETED,
+            total_pages=2,
+            processed_pages=2,
+            metadata={
+                "page_signatures": [
+                    {k: v for k, v in s.items() if k != "raw_text"} for s in sigs
+                ]
+            },
+        )
+        ch = ExtractedChapter.objects.create(
+            job=exp_job, chapter_number=1, title="Laws of Motion", start_page=1, end_page=2
+        )
+        ExtractedPage.objects.create(
+            job=exp_job,
+            chapter=ch,
+            page_number=1,
+            raw_text="Newton First Law of Motion: inertia and balanced forces.",
+            structured_content=[{"type": "PARAGRAPH", "heading": "Law 1", "text": "Inertia definition"}],
+        )
+        ExtractedPage.objects.create(
+            job=exp_job,
+            chapter=ch,
+            page_number=2,
+            raw_text="Newton Second Law of Motion: F = ma.",
+            structured_content=[
+                {
+                    "type": "DIAGRAM",
+                    "heading": "Free Body Diagram",
+                    "image_path": "https://drive.google.com/file/d/AbCdEfGhIjKlMnOpQrStUv/view",
+                    "image_caption": "Block on inclined plane",
+                }
+            ],
+        )
+        cdoc = sync_explicit_ingestion_job_to_canonical(exp_job)
+        self.assertIsNotNone(cdoc)
+
+        # Teacher B from another school uploads the exact same PDF under a new filename
+        self.client.force_authenticate(user=self.teacher_b)
+        uploaded = SimpleUploadedFile(
+            "teacher_b_secret_upload.pdf", pdf_bytes, content_type="application/pdf"
+        )
+        with patch(
+            "papers.services.pdf_harvester.PdfInspectionService.inspect_pdf",
+            side_effect=AssertionError("Exact canonical match must skip PDF inspection!"),
+        ):
+            res = self.client.post(
+                "/api/papers/inspect-pdf/",
+                {"file": uploaded},
+                format="multipart",
+            )
+
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("Newton First Law of Motion", res.data["full_text"])
+        self.assertEqual(len(res.data["figures"]), 1)
+        fig = res.data["figures"][0]
+        self.assertEqual(fig["drive_file_id"], "AbCdEfGhIjKlMnOpQrStUv")
+        self.assertNotIn("Alpha Academy", str(res.data))
+        self.assertNotIn("p2_sa", str(res.data))
+
+        # Diagram asset proxy should serve the reused Drive figure by canonical lookup
+        fig_id = fig["figure_id"]
+        with patch("content_ingestion.storage.drive_client.GoogleDriveClient.is_configured", True), \
+             patch("content_ingestion.storage.drive_client.GoogleDriveClient.download_bytes", return_value=b"\x89PNG\r\n\x1a\nfakepng"):
+            asset_res = self.client.get(f"/api/papers/diagram-asset/{fig_id}/")
+        self.assertEqual(asset_res.status_code, 200)
+        self.assertEqual(asset_res.content, b"\x89PNG\r\n\x1a\nfakepng")
+
+    def test_data_ingestion_exact_reuse_from_paper_creation_skips_worker(self):
+        from unittest.mock import patch
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        pdf_bytes = self._build_pdf_bytes([
+            "Thermodynamics Zeroth Law establishes thermal equilibrium between systems.",
+            "First Law of Thermodynamics relates internal energy heat and work done.",
+        ])
+
+        # Teacher A inspects during paper creation
+        self.client.force_authenticate(user=self.teacher_a)
+        res_p = self.client.post(
+            "/api/papers/inspect-pdf/",
+            {"file": SimpleUploadedFile("thermo_paper.pdf", pdf_bytes, content_type="application/pdf")},
+            format="multipart",
+        )
+        self.assertEqual(res_p.status_code, 200)
+
+        # Super Admin uploads same PDF into Data Ingestion under another title/filename
+        self.client.force_authenticate(user=self.super_admin)
+        with patch("content_ingestion.views.IngestionQueueWorker.trigger_worker") as mock_trigger:
+            res_ing = self.client.post(
+                "/api/ingest/jobs/",
+                {
+                    "title": "Renamed Thermodynamics Book",
+                    "document_kind": "TEXTBOOK",
+                    "source_file": SimpleUploadedFile("renamed_thermo.pdf", pdf_bytes, content_type="application/pdf"),
+                },
+                format="multipart",
+            )
+        self.assertEqual(res_ing.status_code, 201)
+        mock_trigger.assert_not_called()
+        created_job = IngestionJob.objects.get(pk=res_ing.data["id"])
+        self.assertEqual(created_job.status, JobStatus.COMPLETED)
+        self.assertEqual(created_job.processed_pages, 2)
+        self.assertEqual(created_job.pages.count(), 2)
+
+    def test_partial_diff_paper_creation_extracts_only_changed_page(self):
+        from unittest.mock import patch
+        import tempfile, os
+        from content_ingestion.canonical_service import inspect_paper_pdf_with_dedup
+        from papers.services.pdf_harvester import PdfInspectionService
+
+        v1_bytes = self._build_pdf_bytes([
+            "Chapter 1: Cell Biology basics and prokaryotic structure across organisms.",
+            "Page 2: Mitochondria powerhouse ATP synthesis inner membrane cristae.",
+            "Page 3: Original Chloroplast thylakoid light reaction equations and stroma.",
+            "Page 4: Golgi apparatus packaging transport vesicles summary notes.",
+        ])
+        v2_bytes = self._build_pdf_bytes([
+            "Chapter 1: Cell Biology basics and prokaryotic structure across organisms.",
+            "Page 2: Mitochondria powerhouse ATP synthesis inner membrane cristae.",
+            "Page 3 UPDATED: School Quiz Custom Section added on Chloroplast Enzymes.",
+            "Page 4: Golgi apparatus packaging transport vesicles summary notes.",
+        ])
+
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as f1, \
+             tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as f2:
+            f1.write(v1_bytes)
+            f2.write(v2_bytes)
+            p1, p2 = f1.name, f2.name
+
+        try:
+            summary1, cdoc1, mtype1 = inspect_paper_pdf_with_dedup(
+                file_path=p1, filename="bio_v1.pdf", user=self.teacher_a
+            )
+            self.assertEqual(mtype1, "NONE")
+            self.assertIsNotNone(cdoc1)
+
+            seen_precomputed = {}
+            orig_inspect = PdfInspectionService.inspect_pdf
+
+            def spy_inspect(*args, **kwargs):
+                seen_precomputed.update(kwargs.get("precomputed_pages") or {})
+                return orig_inspect(*args, **kwargs)
+
+            with patch(
+                "papers.services.pdf_harvester.PdfInspectionService.inspect_pdf",
+                side_effect=spy_inspect,
+            ):
+                summary2, cdoc2, mtype2 = inspect_paper_pdf_with_dedup(
+                    file_path=p2, filename="bio_v2_edited.pdf", user=self.teacher_b
+                )
+
+            self.assertEqual(mtype2, "PARTIAL")
+            self.assertEqual(sorted(seen_precomputed.keys()), [1, 2, 4])
+            self.assertEqual(summary2["page_count"], 4)
+            self.assertIn("School Quiz Custom Section", summary2["full_text"])
+            self.assertIn("Mitochondria powerhouse", summary2["full_text"])
+            self.assertNotEqual(cdoc1.id, cdoc2.id)
+        finally:
+            os.remove(p1)
+            os.remove(p2)
+
+    def test_partial_diff_data_ingestion_and_webhook_merge(self):
+        from unittest.mock import patch
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from content_ingestion.canonical_service import (
+            compute_file_sha256,
+            extract_page_signatures_from_pdf,
+            sync_paper_inspection_to_canonical_and_ingestion,
+        )
+        import tempfile, os
+
+        base_bytes = self._build_pdf_bytes([
+            "Unit 1 Optics reflection laws plane mirror image formation details.",
+            "Unit 2 Refraction Snell law refractive index medium transitions.",
+            "Unit 3 Original Total Internal Reflection prism optical fiber examples.",
+            "Unit 4 Lens formula magnification power of lens numerical problems.",
+        ])
+        mod_bytes = self._build_pdf_bytes([
+            "Unit 1 Optics reflection laws plane mirror image formation details.",
+            "Unit 2 Refraction Snell law refractive index medium transitions.",
+            "Unit 3 MODIFIED School Practice Set on Dispersion and Rainbow.",
+            "Unit 4 Lens formula magnification power of lens numerical problems.",
+        ])
+
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tf:
+            tf.write(base_bytes)
+            tmp_p = tf.name
+        try:
+            sha1 = compute_file_sha256(file_path=tmp_p)
+            sigs1 = extract_page_signatures_from_pdf(tmp_p)
+        finally:
+            os.remove(tmp_p)
+
+        sync_paper_inspection_to_canonical_and_ingestion(
+            inspection_job=None,
+            summary={
+                "filename": "optics_base.pdf",
+                "page_count": 4,
+                "word_count": 40,
+                "full_text": "\n\n".join(
+                    f"--- [Page {s['page_number']}] ---\n{s['raw_text']}" for s in sigs1
+                ),
+                "detected_figures": [],
+            },
+            file_sha256=sha1,
+            page_signatures=sigs1,
+            user=self.teacher_a,
+        )
+
+        # Upload modified PDF to Data Ingestion
+        self.client.force_authenticate(user=self.super_admin)
+        with patch("content_ingestion.views.IngestionQueueWorker.trigger_worker") as mock_trigger:
+            res_up = self.client.post(
+                "/api/ingest/jobs/",
+                {
+                    "title": "Optics Edited",
+                    "document_kind": "TEXTBOOK",
+                    "source_file": SimpleUploadedFile("optics_edited.pdf", mod_bytes, content_type="application/pdf"),
+                },
+                format="multipart",
+            )
+        self.assertEqual(res_up.status_code, 201)
+        mock_trigger.assert_called_once()
+        job2 = IngestionJob.objects.get(pk=res_up.data["id"])
+        self.assertEqual(job2.status, JobStatus.PENDING)
+        self.assertEqual(job2.processed_pages, 3)
+        self.assertEqual(job2.metadata.get("reused_page_numbers"), [1, 2, 4])
+        self.assertEqual(job2.metadata.get("extract_page_numbers"), [3])
+
+        # Progress webhook tells worker pages [1, 2, 4] are already stored
+        secret = "test_p2_webhook_secret_key"
+
+        def _post_signed(payload_dict: dict):
+            raw = json.dumps(payload_dict).encode("utf-8")
+            now_ts = int(time.time())
+            sig = hmac.new(
+                secret.encode("utf-8"), f"{now_ts}.".encode("utf-8") + raw, hashlib.sha256
+            ).hexdigest()
+            return self.client.post(
+                f"/api/ingest/jobs/{job2.id}/webhook/",
+                data=raw,
+                content_type="application/json",
+                HTTP_X_INGESTION_SIGNATURE=f"sha256={sig}",
+                HTTP_X_INGESTION_TIMESTAMP=str(now_ts),
+            )
+
+        with override_settings(INGESTION_WEBHOOK_SECRET=secret, DEBUG=False):
+            prog_res = _post_signed(
+                {"status": "PROGRESS", "processed_pages": 0, "total_pages": 4, "current_stage": "Starting"}
+            )
+            self.assertEqual(prog_res.status_code, 200)
+            self.assertEqual(prog_res.data["stored_pages"], [1, 2, 4])
+
+            # Worker sends back ONLY page 3 with partial_pages=True
+            done_res = _post_signed(
+                {
+                    "status": "COMPLETED",
+                    "partial_pages": True,
+                    "total_pages": 4,
+                    "pages": [
+                        {
+                            "page_number": 3,
+                            "raw_text": "Unit 3 MODIFIED School Practice Set on Dispersion and Rainbow.",
+                            "sections": [
+                                {
+                                    "type": "PARAGRAPH",
+                                    "heading": "Dispersion",
+                                    "text": "Unit 3 MODIFIED School Practice Set on Dispersion and Rainbow.",
+                                }
+                            ],
+                        }
+                    ],
+                    "chapters": [],
+                }
+            )
+            self.assertEqual(done_res.status_code, 200)
+        job2.refresh_from_db()
+        self.assertEqual(job2.status, JobStatus.COMPLETED)
+        self.assertEqual(job2.processed_pages, 4)
+        self.assertEqual(job2.pages.count(), 4)
+        p2_text = job2.pages.get(page_number=2).raw_text
+        p3_text = job2.pages.get(page_number=3).raw_text
+        self.assertIn("Snell law", p2_text)
+        self.assertIn("Dispersion and Rainbow", p3_text)
+
+
+
 

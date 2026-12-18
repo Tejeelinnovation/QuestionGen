@@ -325,6 +325,9 @@ export interface PdfDetectedFigure {
   height: number;
   caption: string;
   thumbnail_b64: string;
+  image_url?: string;
+  web_view_link?: string;
+  drive_file_id?: string;
 }
 
 export interface PdfInspectionResult {

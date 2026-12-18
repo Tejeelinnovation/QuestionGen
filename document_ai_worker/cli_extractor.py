@@ -389,9 +389,30 @@ def main():
             f"PDF downloaded ({detected_total_pages} pages). Initializing AI extractor...",
             secret=args.webhook_secret,
         )
-        stored_pages = set((init_res or {}).get("stored_pages", []))
-        if stored_pages:
-            logger.info(f"[Resumption] Found {len(stored_pages)} previously stored pages in database.")
+        stored_pages = {int(p) for p in ((init_res or {}).get("stored_pages", []) or [])}
+        partial_pages_mode = False
+        pdf_to_extract = local_pdf
+        missing_pages: List[int] = []
+        if stored_pages and detected_total_pages > 0:
+            missing_pages = [p for p in range(1, detected_total_pages + 1) if p not in stored_pages]
+            logger.info(
+                f"[Resumption/Diff] {len(stored_pages)} pages already stored; "
+                f"{len(missing_pages)} pages left to extract."
+            )
+            if len(missing_pages) < detected_total_pages:
+                partial_pages_mode = True
+                if missing_pages:
+                    subset_pdf = os.path.join(temp_dir, f"job_{args.job_id}_diff.pdf")
+                    src_doc = fitz.open(local_pdf)
+                    diff_doc = fitz.open()
+                    try:
+                        for orig_p in missing_pages:
+                            diff_doc.insert_pdf(src_doc, from_page=orig_p - 1, to_page=orig_p - 1)
+                        diff_doc.save(subset_pdf)
+                        pdf_to_extract = subset_pdf
+                    finally:
+                        diff_doc.close()
+                        src_doc.close()
 
         # 2. Select appropriate extraction pipeline with throttled progress reporting
         last_progress_time = [0.0]
@@ -424,13 +445,16 @@ def main():
         )
 
         engine_name = "Rule-Based Pipeline"
-        if effective_kind == "HANDWRITTEN_NOTES":
+        if partial_pages_mode and not missing_pages:
+            chapters, pages, granularity = [], [], ("CHAPTER" if detected_total_pages > 1 else "TOPIC")
+            engine_name = "Incremental Diff Reuse"
+        elif effective_kind == "HANDWRITTEN_NOTES":
             from engine.handwriting_pipeline import HandwritingPipeline
             gemini_key = args.gemini_api_key or os.environ.get("GEMINI_API_KEY", "")
             pipeline_label = "Gemini 2.0 Flash Vision AI" if gemini_key else "Tesseract/EasyOCR AI"
             logger.info(f"Initializing Handwriting Pipeline ({pipeline_label})...")
             pipeline = HandwritingPipeline(media_dir=os.path.join(temp_dir, "assets"), gemini_api_key=gemini_key)
-            chapters, pages, granularity = pipeline.process_pdf(local_pdf, progress_callback=on_pipeline_progress)
+            chapters, pages, granularity = pipeline.process_pdf(pdf_to_extract, progress_callback=on_pipeline_progress)
             engine_name = "Gemini Flash AI (Handwriting)" if gemini_key else "Tesseract/EasyOCR (Handwriting)"
         else:
             use_docling = os.environ.get("USE_DOCLING", "1") == "1"
@@ -440,7 +464,7 @@ def main():
                     from engine.docling_pipeline import DoclingPipeline
                     logger.info("Initializing IBM Docling AI Pipeline (DocLayNet Layout + Tables)...")
                     docling_pipeline = DoclingPipeline(media_dir=os.path.join(temp_dir, "assets"))
-                    chapters, pages, granularity = docling_pipeline.process_pdf(local_pdf, progress_callback=on_pipeline_progress)
+                    chapters, pages, granularity = docling_pipeline.process_pdf(pdf_to_extract, progress_callback=on_pipeline_progress)
                     extracted_successfully = True
                     engine_name = "Docling AI (DocLayNet)"
                     logger.info("[SUCCESS] IBM Docling AI successfully extracted structured document!")
@@ -452,11 +476,19 @@ def main():
                 logger.info("Initializing Textbook & Pedagogical Pipeline (Enhanced Fallback)...")
                 pipeline = TextbookPipeline(media_dir=os.path.join(temp_dir, "assets"))
                 chapters, pages, granularity = pipeline.process_pdf(
-                    local_pdf,
+                    pdf_to_extract,
                     progress_callback=on_pipeline_progress,
                     document_kind=args.document_kind,
                 )
                 engine_name = "Rule-Based Engine"
+
+        # Remap subset PDF 1-based page numbers back to original PDF page numbers
+        if partial_pages_mode and missing_pages:
+            for p_obj in pages:
+                sub_idx = int(getattr(p_obj, "page_number", 1)) - 1
+                if 0 <= sub_idx < len(missing_pages):
+                    p_obj.page_number = missing_pages[sub_idx]
+            chapters = []  # Preserve merged document chapter structure on backend
 
         logger.info(
             f"Extraction complete! Found {len(chapters)} chapters and {len(pages)} pages. "
@@ -687,11 +719,13 @@ def main():
                     idempotency_key=f"{idempotency_key}_batch_{i // batch_size}",
                 )
         duration_seconds = round(time.time() - job_start_time, 1)
+        reported_total_pages = detected_total_pages if partial_pages_mode and detected_total_pages else len(pages)
         payload = {
             "schema_version": "1.1.0",
             "job_id": args.job_id,
             "idempotency_key": idempotency_key,
             "status": "COMPLETED",
+            "partial_pages": partial_pages_mode,
             "duration_seconds": duration_seconds,
             "document_kind": effective_kind,
             "classification_confidence": classification_res.confidence,
@@ -699,7 +733,7 @@ def main():
             "granularity": granularity,
             "chapters": [ch.model_dump() for ch in chapters],
             "pages": [p.model_dump() for p in pages],
-            "total_pages": len(pages),
+            "total_pages": reported_total_pages,
             "engine": engine_name,
         }
 

@@ -21,6 +21,15 @@ export const FigurePickerGallery: React.FC<FigurePickerGalleryProps> = ({
 }) => {
   const [activeModalFigure, setActiveModalFigure] = useState<PdfDetectedFigure | null>(null);
 
+  const getFigureSrc = (fig: PdfDetectedFigure): string => {
+    if (fig.thumbnail_b64) {
+      return fig.thumbnail_b64.startsWith('data:')
+        ? fig.thumbnail_b64
+        : `data:image/png;base64,${fig.thumbnail_b64}`;
+    }
+    return fig.image_url || fig.web_view_link || `/api/papers/diagram-asset/${fig.figure_id}/`;
+  };
+
   if (!figures || figures.length === 0) {
     return (
       <div className="bg-surface border border-border rounded-card p-6 text-center space-y-2">
@@ -84,7 +93,7 @@ export const FigurePickerGallery: React.FC<FigurePickerGalleryProps> = ({
               {/* Image Preview & Zoom overlay */}
               <div className="relative aspect-video bg-bg rounded-md overflow-hidden flex items-center justify-center border border-border/60">
                 <img
-                  src={`data:image/png;base64,${fig.thumbnail_b64}`}
+                  src={getFigureSrc(fig)}
                   alt={fig.caption}
                   className="w-full h-full object-contain p-1.5 transition-transform duration-200 group-hover:scale-105"
                   loading="lazy"
@@ -163,7 +172,7 @@ export const FigurePickerGallery: React.FC<FigurePickerGalleryProps> = ({
 
             <div className="bg-bg rounded-md p-4 flex items-center justify-center max-h-[60vh] overflow-auto">
               <img
-                src={`data:image/png;base64,${activeModalFigure.thumbnail_b64}`}
+                src={getFigureSrc(activeModalFigure)}
                 alt={activeModalFigure.caption}
                 className="max-h-[50vh] object-contain rounded"
               />

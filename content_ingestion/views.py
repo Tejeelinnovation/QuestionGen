@@ -208,18 +208,34 @@ class IngestionJobListCreateView(generics.ListCreateAPIView):
         service.initialize_job(job)
         job.refresh_from_db()
 
-        # Compute streaming SHA-256 on upload so deduplication & canonical linking are ready
+        # Compute streaming SHA-256 + page signatures on upload for Phase 2 deduplication & reuse
         try:
             if job.source_file and hasattr(job.source_file, "path") and os.path.exists(job.source_file.path):
-                from .canonical_service import compute_file_sha256
+                from .canonical_service import (
+                    apply_reuse_match_to_ingestion_job,
+                    compute_file_sha256,
+                    extract_page_signatures_from_pdf,
+                    find_reusable_pdf_extraction,
+                )
+
                 sha = compute_file_sha256(file_path=job.source_file.path)
                 if sha and job.file_sha256 != sha:
                     job.file_sha256 = sha
                     job.save(update_fields=["file_sha256", "updated_at"])
-        except Exception as sha_err:
-            logger.warning(f"Could not compute file_sha256 for IngestionJob #{job.pk}: {sha_err}")
 
-        # Automatically start background queue worker for newly uploaded job
+                if job.status != JobStatus.FAILED:
+                    page_sigs = extract_page_signatures_from_pdf(job.source_file.path)
+                    match_res = find_reusable_pdf_extraction(sha, page_sigs)
+                    apply_reuse_match_to_ingestion_job(
+                        job=job,
+                        match_result=match_res,
+                        page_signatures=page_sigs,
+                    )
+                    job.refresh_from_db()
+        except Exception as sha_err:
+            logger.warning(f"Could not run Phase 2 dedup/hashing for IngestionJob #{job.pk}: {sha_err}")
+
+        # Automatically start background queue worker for newly uploaded job (only if not already COMPLETED via reuse)
         if job.status == JobStatus.PENDING:
             IngestionQueueWorker.trigger_worker()
 
@@ -939,11 +955,17 @@ class IngestionJobWebhookView(APIView):
                             status=status.HTTP_200_OK,
                         )
 
-                job.total_pages = total_pages
-                job.processed_pages = total_pages
+                reused_pages_meta = set(current_meta.get("reused_page_numbers") or [])
+                is_partial_payload = bool(data.get("partial_pages") or reused_pages_meta)
+
+                job.total_pages = max(int(total_pages or 0), int(job.total_pages or 0))
+                job.processed_pages = job.total_pages
                 if granularity:
                     job.granularity = granularity
-                job.table_of_contents = toc_entries if toc_entries else None
+                if toc_entries and not is_partial_payload:
+                    job.table_of_contents = toc_entries
+                elif toc_entries and not job.table_of_contents:
+                    job.table_of_contents = toc_entries
 
                 # Inferred document classification & teacher override logic
                 inferred_kind = data.get("document_kind")
@@ -968,7 +990,12 @@ class IngestionJobWebhookView(APIView):
                         f"Dataset extraction completed normally; downstream question generation is not blocked."
                     )
 
-                if pages_data or toc_entries:
+                if is_partial_payload and pages_data:
+                    # Preserve pre-populated reused pages; replace only newly extracted diff pages
+                    incoming_page_nums = {int(p_data.get("page_number", 1)) for p_data in pages_data}
+                    job.items.filter(page__page_number__in=incoming_page_nums).delete()
+                    job.pages.filter(page_number__in=incoming_page_nums).delete()
+                elif pages_data or toc_entries:
                     # Safe clean delete-and-recreate in explicit reverse-dependency order:
                     # 1. ExtractedItem (child of page and job)
                     job.items.all().delete()
@@ -981,25 +1008,58 @@ class IngestionJobWebhookView(APIView):
                     job.processed_pages = job.pages.count()
 
 
-                # Re-create chapters
+                # Re-create chapters (avoid duplicating/wiping chapters during partial merge if chapters already exist)
                 chapter_map = {}
-                for ch_data in toc_entries:
-                    ch_num = ch_data.get("chapter_number", 1)
-                    ch_obj = ExtractedChapter.objects.create(
-                        job=job,
-                        chapter_number=ch_num,
-                        title=str(ch_data.get("title", f"Chapter {ch_num}") or f"Chapter {ch_num}"),
-                        start_page=ch_data.get("start_page", 1),
-                        end_page=ch_data.get("end_page", 1),
-                        summary=ch_data.get("summary", ""),
-                    )
-                    chapter_map[ch_num] = ch_obj
+                if is_partial_payload and job.chapters.exists():
+                    for existing_ch in job.chapters.all():
+                        chapter_map[existing_ch.chapter_number] = existing_ch
+                    if not chapter_map:
+                        default_ch = ExtractedChapter.objects.create(
+                            job=job,
+                            chapter_number=1,
+                            title=str(job.title or "Extracted Document")[:255],
+                            start_page=1,
+                            end_page=max(1, job.total_pages),
+                            summary="",
+                        )
+                        chapter_map[1] = default_ch
+                else:
+                    for ch_data in toc_entries:
+                        ch_num = ch_data.get("chapter_number", 1)
+                        ch_obj = ExtractedChapter.objects.create(
+                            job=job,
+                            chapter_number=ch_num,
+                            title=str(ch_data.get("title", f"Chapter {ch_num}") or f"Chapter {ch_num}"),
+                            start_page=ch_data.get("start_page", 1),
+                            end_page=ch_data.get("end_page", 1),
+                            summary=ch_data.get("summary", ""),
+                        )
+                        chapter_map[ch_num] = ch_obj
+                    if is_partial_payload and not chapter_map:
+                        default_ch = ExtractedChapter.objects.create(
+                            job=job,
+                            chapter_number=1,
+                            title=str(job.title or "Extracted Document")[:255],
+                            start_page=1,
+                            end_page=max(1, job.total_pages),
+                            summary="",
+                        )
+                        chapter_map[1] = default_ch
+                        for pg_existing in job.pages.filter(chapter__isnull=True):
+                            pg_existing.chapter = default_ch
+                            pg_existing.save(update_fields=["chapter"])
+                            job.items.filter(page=pg_existing).update(chapter=default_ch)
 
                 # Re-create pages
                 pages_to_create = []
                 for p_data in pages_data:
                     p_num = p_data.get("page_number", 1)
                     matched_ch = chapter_map.get(p_data.get("chapter_number"))
+                    if matched_ch is None and chapter_map:
+                        matched_ch = next(
+                            (ch for ch in chapter_map.values() if ch.start_page <= p_num <= ch.end_page),
+                            next(iter(chapter_map.values())),
+                        )
                     raw_sections = [s if isinstance(s, dict) else s.model_dump() for s in p_data.get("sections", [])]
 
                     processed_sections = []
@@ -1106,8 +1166,23 @@ class IngestionJobWebhookView(APIView):
                     if len(history) > 10:
                         job.metadata["idempotency_history"] = history[-10:]
 
+                if is_partial_payload:
+                    actual_pages_count = job.pages.count()
+                    job.total_pages = max(int(job.total_pages or 0), actual_pages_count)
+                    job.processed_pages = actual_pages_count
+                    if not job.table_of_contents and job.chapters.exists():
+                        job.table_of_contents = [
+                            {
+                                "chapter_number": ch.chapter_number,
+                                "title": ch.title,
+                                "start_page": ch.start_page,
+                                "end_page": max(ch.end_page, job.total_pages),
+                            }
+                            for ch in job.chapters.all().order_by("chapter_number")
+                        ]
+
                 job.status = JobStatus.COMPLETED
-                job.current_stage = f"Completed via {engine}! Structured all {total_pages} pages."[:145]
+                job.current_stage = f"Completed via {engine}! Structured all {job.total_pages} pages."[:145]
                 job.updated_at = timezone.now()
                 job.save(update_fields=[
                     "status",

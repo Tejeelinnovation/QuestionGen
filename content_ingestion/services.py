@@ -246,8 +246,33 @@ class IngestionService:
         doc = fitz.open(file_path)
 
         total_pages = len(doc)
-        start_page = job.processed_pages + 1
-        end_page = min(total_pages, start_page + chunk_size - 1)
+        already_stored = set(
+            ExtractedPage.objects.filter(job=job).values_list("page_number", flat=True)
+        )
+        target_pages = [p for p in range(1, total_pages + 1) if p not in already_stored][:chunk_size]
+        if not target_pages:
+            doc.close()
+            job.processed_pages = len(already_stored) or total_pages
+            job.status = JobStatus.COMPLETED
+            job.current_stage = f"Completed! Successfully structured all {total_pages} pages."
+            job.save(update_fields=["processed_pages", "status", "current_stage"])
+            try:
+                from .canonical_service import sync_explicit_ingestion_job_to_canonical
+                sync_explicit_ingestion_job_to_canonical(job)
+            except Exception as sync_err:
+                logger.warning(f"Canonical sync after local completion failed for Job #{job.pk}: {sync_err}")
+            return {
+                "job_id": job.pk,
+                "status": job.status,
+                "processed_pages": job.processed_pages,
+                "total_pages": total_pages,
+                "progress_percentage": 100,
+                "current_stage": job.current_stage,
+                "is_finished": True,
+            }
+
+        start_page = target_pages[0]
+        end_page = target_pages[-1]
 
         job.status = JobStatus.EXTRACTING
         job.save(update_fields=["status"])
@@ -260,11 +285,11 @@ class IngestionService:
 
         try:
             with transaction.atomic():
-                # 1. Bulk find existing pages in this chunk to prevent N+1 queries
+                # 1. Bulk find existing pages in this batch to prevent N+1 queries
                 existing_pages = {
                     p.page_number: p
                     for p in ExtractedPage.objects.filter(
-                        job=job, page_number__gte=start_page, page_number__lte=end_page
+                        job=job, page_number__in=target_pages
                     )
                 }
 
@@ -276,7 +301,7 @@ class IngestionService:
                 pages_to_update = []
                 page_data_map = {}
 
-                for p_num in range(start_page, end_page + 1):
+                for p_num in target_pages:
                     page_idx = p_num - 1
                     raw_text = doc[page_idx].get_text("text").strip()
                     has_text = len(raw_text) > 40
@@ -326,7 +351,7 @@ class IngestionService:
 
                 # 3. Prepare all ExtractedItem instances across all pages in the chunk
                 items_to_create = []
-                for p_num in range(start_page, end_page + 1):
+                for p_num in target_pages:
                     page_obj, matched_chapter, sections = page_data_map[p_num]
                     for sec in sections:
                         raw_sec_type = sec.get("type", "PARAGRAPH")
@@ -357,7 +382,7 @@ class IngestionService:
                     ExtractedItem.objects.bulk_create(items_to_create, batch_size=500)
 
             # Update job progress
-            job.processed_pages = end_page
+            job.processed_pages = ExtractedPage.objects.filter(job=job).count()
             if job.processed_pages >= total_pages:
                 job.status = JobStatus.COMPLETED
                 job.current_stage = f"Completed! Successfully structured all {total_pages} pages."
@@ -367,6 +392,13 @@ class IngestionService:
 
             job.save(update_fields=["processed_pages", "status", "current_stage"])
             doc.close()
+
+            if job.status == JobStatus.COMPLETED:
+                try:
+                    from .canonical_service import sync_explicit_ingestion_job_to_canonical
+                    sync_explicit_ingestion_job_to_canonical(job)
+                except Exception as sync_err:
+                    logger.warning(f"Canonical sync after local chunk completion failed for Job #{job.pk}: {sync_err}")
 
             # Disk Space Optimization:
             # Once extraction is 100% complete and verified backed up in Google Drive,

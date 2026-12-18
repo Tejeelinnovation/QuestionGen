@@ -813,6 +813,7 @@ class PdfInspectionService:
         paced_vision: bool = False,
         pace_delay_sec: float = 4.2,
         should_cancel: Optional[Callable[[], bool]] = None,
+        precomputed_pages: Optional[Dict[int, Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """
         RAM-safe streaming PDF inspector supporting both fast digital textbooks and
@@ -967,6 +968,23 @@ class PdfInspectionService:
                     page = doc[page_idx]
                     page_num = page_idx + 1
                     try:
+                        # Fast partial-diff reuse: skip OCR/Vision/cropping on unchanged pages
+                        if precomputed_pages and page_num in precomputed_pages:
+                            _flush_pending_ocr()
+                            pre = precomputed_pages[page_num] or {}
+                            pre_text = str(pre.get("raw_text") or "").strip()
+                            if pre_text:
+                                if re.match(r"^---\s*\[Page\s+\d+", pre_text, re.IGNORECASE):
+                                    page_text_by_num[page_num] = pre_text
+                                else:
+                                    page_text_by_num[page_num] = f"--- [Page {page_num}] ---\n{pre_text}"
+                                total_words += len(pre_text.split())
+                            for pre_fig in pre.get("diagrams") or []:
+                                if isinstance(pre_fig, dict):
+                                    detected_figures.append(dict(pre_fig))
+                            _emit_progress(page_num)
+                            continue
+
                         # 1. Extract digital text (with legacy Indic font & NCERT Caesar unshift)
                         fonts = [f[3] for f in page.get_fonts()]
                         if any(is_legacy_font(f) for f in fonts):
@@ -1115,7 +1133,10 @@ class PdfInspectionService:
                             "width": fig["width"],
                             "height": fig["height"],
                             "caption": fig["caption"],
-                            "thumbnail_b64": fig["thumbnail_b64"],
+                            "thumbnail_b64": fig.get("thumbnail_b64", ""),
+                            **({"image_url": fig["image_url"]} if fig.get("image_url") else {}),
+                            **({"web_view_link": fig["web_view_link"]} if fig.get("web_view_link") else {}),
+                            **({"drive_file_id": fig["drive_file_id"]} if fig.get("drive_file_id") else {}),
                         }
                         for fig in detected_figures
                     ],
@@ -1143,6 +1164,22 @@ class PdfInspectionService:
                 except Exception:
                     pass
                 cls._shrink_mupdf_store()
+
+    @classmethod
+    def register_cached_summary(cls, summary_payload: Dict[str, Any]) -> str:
+        """Store a reused/precomputed summary payload in both RAM and Django cache."""
+        insp_id = str(summary_payload.get("inspection_id") or "").strip()
+        if not insp_id:
+            insp_id = uuid.uuid4().hex
+            summary_payload["inspection_id"] = insp_id
+        cache_bundle = {
+            **summary_payload,
+            "high_res_images": {},
+            "scratch_dir": "",
+        }
+        cls._inspection_cache[insp_id] = cache_bundle
+        cache.set(f"pdf_inspection_{insp_id}", cache_bundle, timeout=CACHE_TTL_SECONDS)
+        return insp_id
 
     @classmethod
     def get_figure_bytes(cls, figure_id: str, inspection_id: Optional[str] = None) -> Optional[bytes]:
