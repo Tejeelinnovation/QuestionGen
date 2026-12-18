@@ -62,6 +62,15 @@ class PdfInspectionService:
     # on low-memory servers (e.g. 512MB RAM free tier), queueing simultaneous teacher uploads
     # without crashing or running out of memory.
     _inspection_semaphore = threading.Semaphore(1)
+    _upload_locks: Dict[str, threading.Lock] = {}
+    _upload_locks_guard = threading.Lock()
+
+    @classmethod
+    def _get_upload_lock(cls, inspection_id: str) -> threading.Lock:
+        with cls._upload_locks_guard:
+            if inspection_id not in cls._upload_locks:
+                cls._upload_locks[inspection_id] = threading.Lock()
+            return cls._upload_locks[inspection_id]
 
     @classmethod
     def _is_valid_diagram_image(cls, image_bytes: bytes, width: int, height: int) -> bool:
@@ -1290,16 +1299,32 @@ class PdfInspectionService:
 
         from django.conf import settings
         store_local = getattr(settings, "STORE_DIAGRAMS_LOCAL", settings.DEBUG)
+        insp_lock = cls._get_upload_lock(inspection_id)
 
-        for fig_id in selected_figure_ids:
+        def _process_single_fig(fig_id: str) -> Optional[Dict[str, Any]]:
+            fig_meta = detected_figures.get(fig_id, {})
+            existing_file_id = str(fig_meta.get("drive_file_id") or "")
+            existing_web_link = str(fig_meta.get("web_view_link") or "")
+            local_proxy_url = f"/api/papers/diagram-asset/{fig_id}/"
+            clean_cap = cls.clean_academic_caption(fig_meta.get("caption", ""))
+
+            # Already archived on Google Drive: reuse existing ID/link without re-uploading
+            if existing_file_id or existing_web_link:
+                return {
+                    "figure_id": fig_id,
+                    "title": clean_cap or f"Figure (Page {fig_meta.get('page_number', 1)})",
+                    "page_number": fig_meta.get("page_number", 1),
+                    "thumbnail_b64": fig_meta.get("thumbnail_b64", ""),
+                    "drive_file_id": existing_file_id,
+                    "image_url": fig_meta.get("image_url") or local_proxy_url,
+                    "web_view_link": existing_web_link,
+                }
+
             img_bytes = cls.get_figure_bytes(fig_id, inspection_id)
             if not img_bytes:
-                continue
+                return None
 
-            fig_meta = detected_figures.get(fig_id, {})
             dest_name = f"{folder_name}_{fig_id}.png"
-
-            # Archive to Google Drive in paper-specific isolated folder
             file_id = ""
             web_view_link = ""
             if drive_client.is_configured:
@@ -1315,10 +1340,6 @@ class PdfInspectionService:
                 except Exception as drive_err:
                     logger.warning(f"Google Drive upload error for {fig_id}: {drive_err}")
 
-            # Local proxy endpoint ensures 100% reliable image loading without cross-origin cookie blocks
-            local_proxy_url = f"/api/papers/diagram-asset/{fig_id}/"
-
-            # Cache high-res image to disk media/diagrams/
             if store_local:
                 try:
                     disk_dir = os.path.join(settings.MEDIA_ROOT, "diagrams")
@@ -1331,22 +1352,74 @@ class PdfInspectionService:
                     logger.debug(f"Failed to cache diagram {fig_id} on disk: {disk_err}")
 
             del img_bytes
-            gc.collect()
+            return {
+                "figure_id": fig_id,
+                "title": clean_cap or f"Figure (Page {fig_meta.get('page_number', 1)})",
+                "page_number": fig_meta.get("page_number", 1),
+                "thumbnail_b64": fig_meta.get("thumbnail_b64", ""),
+                "drive_file_id": file_id,
+                "image_url": local_proxy_url,
+                "web_view_link": web_view_link,
+            }
 
-            clean_cap = cls.clean_academic_caption(fig_meta.get("caption", ""))
-            uploaded_diagrams.append(
-                {
-                    "figure_id": fig_id,
-                    "title": clean_cap or f"Figure (Page {fig_meta.get('page_number', 1)})",
-                    "page_number": fig_meta.get("page_number", 1),
-                    "thumbnail_b64": fig_meta.get("thumbnail_b64", ""),
-                    "drive_file_id": file_id,
-                    "image_url": local_proxy_url,
-                    "web_view_link": web_view_link,
-                }
-            )
+        with insp_lock:
+            # Re-read latest cache under lock in case an earlier background upload just populated Drive IDs
+            fresh_cached = cls.get_inspection_data(inspection_id) or cached_data
+            detected_figures = {f["figure_id"]: f for f in fresh_cached.get("detected_figures", [])}
 
+            results_by_id: Dict[str, Dict[str, Any]] = {}
+            if len(selected_figure_ids) > 1 and drive_client.is_configured:
+                from concurrent.futures import ThreadPoolExecutor
+
+                with ThreadPoolExecutor(max_workers=min(4, len(selected_figure_ids))) as pool:
+                    for fid, res in zip(selected_figure_ids, pool.map(_process_single_fig, selected_figure_ids)):
+                        if res:
+                            results_by_id[fid] = res
+            else:
+                for fid in selected_figure_ids:
+                    res = _process_single_fig(fid)
+                    if res:
+                        results_by_id[fid] = res
+
+            uploaded_diagrams = [results_by_id[fid] for fid in selected_figure_ids if fid in results_by_id]
+
+            # Update cached inspection metadata so subsequent calls see permanent Drive IDs
+            if results_by_id:
+                for list_key in ("detected_figures", "figures"):
+                    for fig_item in fresh_cached.get(list_key, []):
+                        u = results_by_id.get(fig_item.get("figure_id"))
+                        if u and (u.get("drive_file_id") or u.get("web_view_link")):
+                            fig_item["drive_file_id"] = u.get("drive_file_id", "")
+                            fig_item["web_view_link"] = u.get("web_view_link", "")
+                            fig_item["image_url"] = u.get("image_url") or fig_item.get("image_url", "")
+                cls._inspection_cache[inspection_id] = fresh_cached
+                cache.set(f"pdf_inspection_{inspection_id}", fresh_cached, timeout=CACHE_TTL_SECONDS)
+
+        gc.collect()
         return uploaded_diagrams
+
+    @classmethod
+    def upload_all_figures_to_drive(
+        cls,
+        inspection_id: str,
+        paper_title: str = "",
+    ) -> List[Dict[str, Any]]:
+        """Upload ALL detected figures from an inspection to Google Drive so later teachers have all of them."""
+        cached_data = cls.get_inspection_data(inspection_id)
+        if not cached_data:
+            return []
+        all_fig_ids = [
+            f["figure_id"]
+            for f in (cached_data.get("detected_figures") or [])
+            if isinstance(f, dict) and f.get("figure_id")
+        ]
+        if not all_fig_ids:
+            return []
+        return cls.upload_selected_figures_to_drive(
+            inspection_id=inspection_id,
+            selected_figure_ids=all_fig_ids,
+            paper_title=paper_title or cached_data.get("detected_title") or cached_data.get("filename") or "",
+        )
 
     @classmethod
     def _generate_thumbnail_base64(cls, image_bytes: bytes) -> str:

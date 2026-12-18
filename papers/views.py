@@ -231,11 +231,25 @@ class PaperListCreateView(APIView):
                             paper.specifications["file_sha256"] = cached_insp.get("file_sha256")
                         paper.save(update_fields=["specifications"])
 
-                        # Asynchronous non-blocking Google Drive archival (only for diagrams not already on Drive)
-                        if figs_needing_drive_upload and paper.specifications.get("contribute_to_bank", True):
+                        all_fig_ids_needing_drive_upload = [
+                            f["figure_id"]
+                            for f in cached_insp.get("detected_figures", [])
+                            if isinstance(f, dict)
+                            and f.get("figure_id")
+                            and not (f.get("drive_file_id") or f.get("web_view_link"))
+                        ]
+                        figs_to_upload_total = list(dict.fromkeys([*figs_needing_drive_upload, *all_fig_ids_needing_drive_upload]))
+                        selected_set = set(selected_fig_ids)
+
+                        from content_ingestion.storage.drive_client import GoogleDriveClient
+
+                        # Asynchronous non-blocking Google Drive archival:
+                        # Archive ALL detected diagrams to Google Drive + CanonicalPdfDocument so future
+                        # teachers see every diagram, while attaching ONLY `selected_fig_ids` to this paper.
+                        if figs_to_upload_total and GoogleDriveClient().is_configured:
                             canonical_id_for_bg = cached_insp.get("canonical_pdf_id")
 
-                            def _bg_drive_upload(p_id, i_id, f_ids, p_title, c_id=None):
+                            def _bg_drive_upload(p_id, i_id, f_ids, s_set, p_title, c_id=None):
                                 try:
                                     uploaded = PdfInspectionService.upload_selected_figures_to_drive(
                                         inspection_id=i_id,
@@ -250,8 +264,9 @@ class PaperListCreateView(APIView):
                                         merged_diags = [
                                             uploaded_by_id.get(d.get("figure_id"), d)
                                             for d in existing_diags
+                                            if d.get("figure_id") in s_set
                                         ]
-                                        p.specifications["attached_diagrams"] = merged_diags or uploaded
+                                        p.specifications["attached_diagrams"] = merged_diags
                                         p.save(update_fields=["specifications"])
                                     if c_id and uploaded:
                                         try:
@@ -263,10 +278,10 @@ class PaperListCreateView(APIView):
                                     logger.warning(f"Background Google Drive upload error: {bg_err}")
 
                             transaction.on_commit(
-                                lambda p_id=paper.id, i_id=insp_id, f_ids=figs_needing_drive_upload, p_title=paper.title, c_id=canonical_id_for_bg: (
+                                lambda p_id=paper.id, i_id=insp_id, f_ids=figs_to_upload_total, s_set=selected_set, p_title=paper.title, c_id=canonical_id_for_bg: (
                                     threading.Thread(
                                         target=_bg_drive_upload,
-                                        args=(p_id, i_id, f_ids, p_title, c_id),
+                                        args=(p_id, i_id, f_ids, s_set, p_title, c_id),
                                         daemon=True,
                                     ).start()
                                 )

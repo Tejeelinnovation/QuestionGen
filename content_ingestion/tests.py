@@ -2054,6 +2054,182 @@ class Phase3QuestionPoolAndMultiSetTests(APITestCase):
             )
         self.assertEqual(res_3["variant_count"], 6)
 
+    def test_all_detected_diagrams_archived_while_paper_uses_only_selected(self):
+        import tempfile, os, base64
+        from unittest.mock import patch
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from content_ingestion.canonical_service import inspect_paper_pdf_with_dedup
+        from content_ingestion.models import CanonicalPdfDocument, PageFingerprint
+        from papers.models import Paper
+        from papers.services.pdf_harvester import PdfInspectionService
+
+        import pymupdf
+        doc_tmp = pymupdf.open()
+        pg_tmp = doc_tmp.new_page()
+        pg_tmp.insert_text((72, 72), "Page 1: Ray optics concave mirror focal length diagram and convex lens formula.")
+        pdf_bytes = doc_tmp.tobytes()
+        doc_tmp.close()
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tf:
+            tf.write(pdf_bytes)
+            tmp_path = tf.name
+
+        try:
+            dummy_png = b"\x89PNG\r\n\x1a\nfake_png_bytes_for_test"
+            thumb_b64 = base64.b64encode(dummy_png).decode("utf-8")
+            fake_figs = [
+                {
+                    "figure_id": "fig_all_1",
+                    "page_number": 1,
+                    "width": 200,
+                    "height": 150,
+                    "caption": "Fig 1: Concave Mirror",
+                    "thumbnail_b64": thumb_b64,
+                    "mime_type": "image/png",
+                },
+                {
+                    "figure_id": "fig_all_2",
+                    "page_number": 1,
+                    "width": 220,
+                    "height": 160,
+                    "caption": "Fig 2: Convex Lens",
+                    "thumbnail_b64": thumb_b64,
+                    "mime_type": "image/png",
+                },
+                {
+                    "figure_id": "fig_all_3",
+                    "page_number": 1,
+                    "width": 240,
+                    "height": 170,
+                    "caption": "Fig 3: Prism Dispersion",
+                    "thumbnail_b64": thumb_b64,
+                    "mime_type": "image/png",
+                },
+            ]
+            # Write figure bytes into scratch dir as inspect_pdf does
+            insp_summary = {
+                "filename": "optics_figs.pdf",
+                "detected_title": "Optics Figs",
+                "detected_subject": "Physics",
+                "page_count": 1,
+                "word_count": 12,
+                "full_text": "--- [Page 1] ---\nRay optics concave mirror focal length diagram.",
+                "extracted_text": "--- [Page 1] ---\nRay optics concave mirror focal length diagram.",
+                "figure_count": 3,
+                "figures": list(fake_figs),
+                "detected_figures": list(fake_figs),
+            }
+
+            def _fake_inspect_with_scratch(*args, **kwargs):
+                iid = "testallfigs01"
+                s_dir = PdfInspectionService._get_inspection_scratch_dir(iid)
+                for f in fake_figs:
+                    with open(os.path.join(s_dir, f"{f['figure_id']}.png"), "wb") as fp:
+                        fp.write(dummy_png)
+                payload = {**insp_summary, "inspection_id": iid}
+                PdfInspectionService._inspection_cache[iid] = {**payload, "high_res_images": {}, "scratch_dir": s_dir}
+                return payload
+
+            def _fake_drive_upload(self_drv, data, destination_name="", mime_type="image/png", folder_path=None):
+                fid_tag = destination_name.split("fig_all_")[-1].split(".")[0]
+                return {
+                    "file_id": f"drv_id_{fid_tag}",
+                    "web_view_link": f"https://drive.google.com/file/d/drv_id_{fid_tag}/view",
+                }
+
+            # Step 1: Inspection syncs all 3 diagrams + uploads all 3 synchronously in test via upload_all_figures_to_drive
+            with patch(
+                "papers.services.pdf_harvester.PdfInspectionService.inspect_pdf",
+                side_effect=_fake_inspect_with_scratch,
+            ), patch(
+                "content_ingestion.storage.drive_client.GoogleDriveClient.is_configured",
+                False,
+            ):
+                summary1, cdoc, _ = inspect_paper_pdf_with_dedup(
+                    file_path=tmp_path, filename="optics_figs.pdf", user=self.teacher_a
+                )
+
+            with patch(
+                "content_ingestion.storage.drive_client.GoogleDriveClient.is_configured",
+                True,
+            ), patch(
+                "content_ingestion.storage.drive_client.GoogleDriveClient.upload_bytes",
+                autospec=True,
+                side_effect=_fake_drive_upload,
+            ):
+                from content_ingestion.canonical_service import update_canonical_diagrams_from_paper
+                all_uploaded = PdfInspectionService.upload_all_figures_to_drive(
+                    summary1["inspection_id"], "Optics Figs"
+                )
+                update_canonical_diagrams_from_paper(cdoc.id, all_uploaded)
+
+            self.assertEqual(len(all_uploaded), 3)
+            cdoc.refresh_from_db()
+            self.assertEqual(len(cdoc.diagrams_json), 3)
+            for d in cdoc.diagrams_json:
+                self.assertTrue(d["drive_file_id"].startswith("drv_id_"))
+                self.assertEqual(d["thumbnail_b64"], thumb_b64)
+
+            # Teacher 1 creates Paper selecting ONLY fig_all_2 -> Paper gets ONLY fig_all_2
+            self.client.force_authenticate(user=self.teacher_a)
+            res_p1 = self.client.post(
+                "/api/papers/",
+                {
+                    "title": "Teacher 1 Paper",
+                    "subjects": ["Physics"],
+                    "total_question_count": 3,
+                    "specifications": {
+                        "source_mode": "pdf",
+                        "inspection_id": summary1["inspection_id"],
+                        "selected_figure_ids": ["fig_all_2"],
+                    },
+                },
+                format="json",
+            )
+            self.assertEqual(res_p1.status_code, 201)
+            paper1 = Paper.objects.get(pk=res_p1.data["id"])
+            p1_attached_ids = [d["figure_id"] for d in paper1.specifications["attached_diagrams"]]
+            self.assertEqual(p1_attached_ids, ["fig_all_2"])
+
+            # Clear ephemeral cache/scratch completely and let Teacher 2 upload the same PDF
+            PdfInspectionService._inspection_cache.pop(summary1["inspection_id"], None)
+            self.client.force_authenticate(user=self.teacher_b)
+            res_insp2 = self.client.post(
+                "/api/papers/inspect-pdf/",
+                {"file": SimpleUploadedFile("teacher2_optics.pdf", pdf_bytes, content_type="application/pdf")},
+                format="multipart",
+            )
+            self.assertEqual(res_insp2.status_code, 200)
+            # Teacher 2 sees ALL 3 diagrams (fig_all_1, fig_all_2, fig_all_3), not just fig_all_2!
+            t2_fig_ids = sorted(f["figure_id"] for f in res_insp2.data["figures"])
+            self.assertEqual(t2_fig_ids, ["fig_all_1", "fig_all_2", "fig_all_3"])
+            for f in res_insp2.data["figures"]:
+                self.assertEqual(f["thumbnail_b64"], thumb_b64)
+                self.assertTrue(f["drive_file_id"].startswith("drv_id_"))
+
+            # Teacher 2 creates Paper selecting ONLY fig_all_3 -> Paper 2 uses ONLY fig_all_3
+            res_p2 = self.client.post(
+                "/api/papers/",
+                {
+                    "title": "Teacher 2 Paper",
+                    "subjects": ["Physics"],
+                    "total_question_count": 3,
+                    "specifications": {
+                        "source_mode": "pdf",
+                        "inspection_id": res_insp2.data["inspection_id"],
+                        "selected_figure_ids": ["fig_all_3"],
+                    },
+                },
+                format="json",
+            )
+            self.assertEqual(res_p2.status_code, 201)
+            paper2 = Paper.objects.get(pk=res_p2.data["id"])
+            p2_attached_ids = [d["figure_id"] for d in paper2.specifications["attached_diagrams"]]
+            self.assertEqual(p2_attached_ids, ["fig_all_3"])
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+
+
 
 
 

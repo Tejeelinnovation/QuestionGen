@@ -1,6 +1,16 @@
 import React, { useState } from 'react';
 import type { PdfDetectedFigure } from '../../../types';
+import { API_BASE_URL } from '../../../api/client';
 import { Check, ZoomIn, X, Image as ImageIcon, Sparkles } from 'lucide-react';
+
+const resolveBackendAssetUrl = (url?: string): string => {
+  if (!url) return '';
+  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:')) {
+    return url;
+  }
+  const base = API_BASE_URL.replace(/\/$/, '');
+  return `${base}${url.startsWith('/') ? '' : '/'}${url}`;
+};
 
 interface FigurePickerGalleryProps {
   figures: PdfDetectedFigure[];
@@ -27,7 +37,10 @@ export const FigurePickerGallery: React.FC<FigurePickerGalleryProps> = ({
         ? fig.thumbnail_b64
         : `data:image/png;base64,${fig.thumbnail_b64}`;
     }
-    return fig.image_url || fig.web_view_link || `/api/papers/diagram-asset/${fig.figure_id}/`;
+    if (fig.image_url) {
+      return resolveBackendAssetUrl(fig.image_url);
+    }
+    return resolveBackendAssetUrl(`/api/papers/diagram-asset/${fig.figure_id}/`);
   };
 
   if (!figures || figures.length === 0) {

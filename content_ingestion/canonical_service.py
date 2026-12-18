@@ -185,6 +185,7 @@ def sync_paper_inspection_to_canonical_and_ingestion(
             "width": fig.get("width", 0),
             "height": fig.get("height", 0),
             "caption": fig.get("caption", ""),
+            "thumbnail_b64": fig.get("thumbnail_b64", ""),
             "image_url": fig.get("image_url") or (f"/api/papers/diagram-asset/{fig.get('figure_id')}/" if fig.get("figure_id") else ""),
             "drive_file_id": fig.get("drive_file_id", ""),
             "web_view_link": fig.get("web_view_link", ""),
@@ -1176,5 +1177,39 @@ def inspect_paper_pdf_with_dedup(
                 cached_bundle["canonical_pdf_id"] = str(canonical_doc.id)
                 cached_bundle["file_sha256"] = file_sha
                 dj_cache.set(f"pdf_inspection_{insp_id}", cached_bundle, timeout=3600)
+
+    # Trigger asynchronous Google Drive archival for ALL newly extracted diagrams
+    # (not just ones selected by the first teacher) so future teachers can access every diagram.
+    if (
+        match_type in ("NONE", "PARTIAL")
+        and canonical_doc is not None
+        and insp_id
+        and summary.get("detected_figures")
+    ):
+        try:
+            from content_ingestion.storage.drive_client import GoogleDriveClient
+
+            if GoogleDriveClient().is_configured:
+                import threading
+
+                def _bg_upload_all_detected(c_id: str, i_id: str, doc_title: str) -> None:
+                    try:
+                        all_uploaded = PdfInspectionService.upload_all_figures_to_drive(
+                            inspection_id=i_id,
+                            paper_title=doc_title,
+                        )
+                        if all_uploaded:
+                            update_canonical_diagrams_from_paper(c_id, all_uploaded)
+                    except Exception as bg_err:
+                        logger.warning(f"Background all-diagram archival failed for {c_id}: {bg_err}")
+
+                threading.Thread(
+                    target=_bg_upload_all_detected,
+                    args=(str(canonical_doc.id), str(insp_id), summary.get("detected_title") or filename),
+                    daemon=True,
+                    name=f"AllDiagramDrive-{str(insp_id)[:8]}",
+                ).start()
+        except Exception:
+            pass
 
     return summary, canonical_doc, match_type

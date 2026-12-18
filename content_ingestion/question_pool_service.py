@@ -236,7 +236,12 @@ def parse_requested_buckets(
     return expanded
 
 
-def _item_matches_bucket(item: PdfQuestionPoolItem, bucket: Dict[str, Any]) -> bool:
+def _item_matches_bucket(
+    item: PdfQuestionPoolItem,
+    bucket: Dict[str, Any],
+    *,
+    allowed_figure_ids: Optional[set] = None,
+) -> bool:
     q_types = [t.upper() for t in (bucket.get("question_types") or ["ANY"])]
     if "ANY" not in q_types and item.question_type.upper() not in q_types:
         return False
@@ -248,6 +253,13 @@ def _item_matches_bucket(item: PdfQuestionPoolItem, bucket: Dict[str, Any]) -> b
     req_diff = str(bucket.get("difficulty") or "").strip().upper()
     if req_diff and req_diff != "ANY" and item.difficulty.upper() != req_diff:
         return False
+
+    # Do not reuse a diagram-bound cached question unless that exact diagram is selected by the current teacher
+    if allowed_figure_ids is not None:
+        q_diag = (item.question_data or {}).get("diagram")
+        if isinstance(q_diag, dict) and q_diag.get("figure_id"):
+            if str(q_diag.get("figure_id")) not in allowed_figure_ids:
+                return False
 
     return True
 
@@ -421,6 +433,11 @@ def resolve_questions_with_pool(
 
     paper_title = getattr(paper, "title", "") or ""
     pdf_filename = ((getattr(paper, "specifications", None) or {}).get("pdf_filename") or "") if paper else ""
+    allowed_fig_ids = {
+        str(d.get("figure_id"))
+        for d in (constraints.get("attached_figures") or [])
+        if isinstance(d, dict) and d.get("figure_id")
+    }
 
     for b_idx, bucket in enumerate(buckets):
         need = int(bucket["count"])
@@ -428,7 +445,8 @@ def resolve_questions_with_pool(
         matching = [
             item
             for item in pool_candidates
-            if item.id not in used_pool_ids and _item_matches_bucket(item, bucket)
+            if item.id not in used_pool_ids
+            and _item_matches_bucket(item, bucket, allowed_figure_ids=allowed_fig_ids)
         ]
         # Prefer exact learner_level match first, then compatible levels
         matching.sort(key=lambda it: (0 if it.learner_level.upper() == req_level else 1, it.id))
