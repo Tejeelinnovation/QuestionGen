@@ -13,6 +13,7 @@ Design Principles:
 """
 
 from typing import Optional
+import uuid
 
 from django.conf import settings
 from django.db import models
@@ -51,6 +52,142 @@ class JobStatus(models.TextChoices):
     FAILED = "FAILED", _("Failed")
 
 
+class IngestionSourceOrigin(models.TextChoices):
+    EXPLICIT_INGESTION = "EXPLICIT_INGESTION", _("Explicit Data Ingestion")
+    PAPER_CREATION = "PAPER_CREATION", _("Paper Creation Sync")
+
+
+class CanonicalPdfDocument(TimestampedModel):
+    """
+    Shared deduplicated PDF knowledge record bridging Data Ingestion and Paper Creation.
+    Indexed by streaming SHA-256 (`file_sha256`) for O(1) exact matching and paired with
+    `PageFingerprint` rows for O(1) partial-diff matching across 100k+ PDFs.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    file_sha256 = models.CharField(
+        max_length=64,
+        unique=True,
+        db_index=True,
+        help_text="SHA-256 hex digest of the raw PDF bytes.",
+    )
+    title = models.CharField(max_length=255, blank=True, default="")
+    subject = models.CharField(max_length=120, blank=True, default="")
+    academic_level = models.CharField(max_length=120, blank=True, default="")
+    board = models.CharField(max_length=100, blank=True, default="")
+    total_pages = models.PositiveIntegerField(default=0)
+    word_count = models.PositiveIntegerField(default=0)
+    full_text = models.TextField(blank=True, default="")
+    diagrams_json = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Extracted diagrams with metadata & Google Drive URLs when uploaded.",
+    )
+    source_origin = models.CharField(
+        max_length=24,
+        choices=IngestionSourceOrigin.choices,
+        default=IngestionSourceOrigin.EXPLICIT_INGESTION,
+        db_index=True,
+    )
+    primary_ingestion_job = models.ForeignKey(
+        "IngestionJob",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="canonical_records",
+    )
+    google_drive_file_id = models.CharField(max_length=255, blank=True, default="")
+    google_drive_url = models.URLField(max_length=500, blank=True, default="")
+    is_fully_extracted = models.BooleanField(default=False, db_index=True)
+    metadata = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ["-updated_at"]
+        verbose_name = "Canonical PDF Document"
+        verbose_name_plural = "Canonical PDF Documents"
+
+    def __str__(self) -> str:
+        return f"{self.title or self.file_sha256[:12]} ({self.total_pages}p)"
+
+
+class PageFingerprint(TimestampedModel):
+    """
+    Per-page normalized content fingerprint enabling O(1) indexed partial-diff
+    matching when 1-3 pages of an existing PDF are edited (e.g. school logo added).
+    """
+
+    canonical_pdf = models.ForeignKey(
+        CanonicalPdfDocument,
+        on_delete=models.CASCADE,
+        related_name="page_fingerprints",
+    )
+    page_number = models.PositiveIntegerField()
+    page_hash = models.CharField(
+        max_length=64,
+        db_index=True,
+        help_text="SHA-256 of normalized page text + embedded image signatures.",
+    )
+    text_hash = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    raw_text = models.TextField(blank=True, default="")
+    structured_content = models.JSONField(default=list, blank=True)
+    diagrams_json = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        ordering = ["canonical_pdf", "page_number"]
+        verbose_name = "Page Fingerprint"
+        verbose_name_plural = "Page Fingerprints"
+        unique_together = [("canonical_pdf", "page_number")]
+        indexes = [
+            models.Index(fields=["page_hash", "canonical_pdf"], name="pagefp_hash_doc_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.canonical_pdf_id} p{self.page_number} ({self.page_hash[:10]})"
+
+
+class PdfQuestionPoolItem(TimestampedModel):
+    """
+    Global reusable question pool per CanonicalPdfDocument (supports format-aware
+    and multi-set incremental generation: e.g. 3 sets cached -> 6 requested -> generate 3).
+    """
+
+    canonical_pdf = models.ForeignKey(
+        CanonicalPdfDocument,
+        on_delete=models.CASCADE,
+        related_name="question_pool",
+    )
+    page_hash = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    question_hash = models.CharField(max_length=64, db_index=True)
+    question_type = models.CharField(max_length=40, db_index=True)
+    difficulty = models.CharField(max_length=20, default="MEDIUM", db_index=True)
+    learner_level = models.CharField(max_length=20, default="INTERMEDIATE", db_index=True)
+    marks = models.FloatField(default=1.0, db_index=True)
+    set_group_index = models.PositiveSmallIntegerField(default=1, db_index=True)
+    parent_pool_item = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="variant_items",
+    )
+    question_data = models.JSONField(default=dict)
+
+    class Meta:
+        ordering = ["set_group_index", "id"]
+        verbose_name = "PDF Question Pool Item"
+        verbose_name_plural = "PDF Question Pool Items"
+        unique_together = [("canonical_pdf", "question_hash")]
+        indexes = [
+            models.Index(
+                fields=["canonical_pdf", "question_type", "marks", "difficulty", "set_group_index"],
+                name="pdfpool_lookup_idx",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"[{self.question_type} {self.marks}M S{self.set_group_index}] {self.canonical_pdf_id}"
+
+
 class IngestionJob(TimestampedModel):
     """
     Represents an uploaded document ingestion task.
@@ -71,6 +208,28 @@ class IngestionJob(TimestampedModel):
         blank=True,
         related_name="ingestion_jobs",
         help_text="School tenant owning this ingestion task.",
+    )
+    source_origin = models.CharField(
+        max_length=24,
+        choices=IngestionSourceOrigin.choices,
+        default=IngestionSourceOrigin.EXPLICIT_INGESTION,
+        db_index=True,
+        help_text="Whether created via explicit Data Ingestion upload or synced from Paper Creation.",
+    )
+    file_sha256 = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+        db_index=True,
+        help_text="SHA-256 hash of source PDF bytes for global deduplication.",
+    )
+    canonical_pdf = models.ForeignKey(
+        CanonicalPdfDocument,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="ingestion_jobs",
+        help_text="Canonical deduplicated PDF record shared across Data Ingestion and Paper Creation.",
     )
     title = models.CharField(
         max_length=255,

@@ -427,6 +427,14 @@ class PdfInspectionJob(TimestampedModel):
         related_name="pdf_inspection_jobs",
     )
     filename = models.CharField(max_length=255)
+    file_sha256 = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    canonical_pdf = models.ForeignKey(
+        "content_ingestion.CanonicalPdfDocument",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="inspection_jobs",
+    )
     status = models.CharField(
         max_length=20,
         choices=GenerationJobStatus.choices,

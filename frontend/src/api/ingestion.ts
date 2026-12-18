@@ -7,6 +7,8 @@ export interface IngestionJobSummary {
   standard: number | null;
   academic_level?: string | null;
   board: string | null;
+  source_origin?: 'EXPLICIT_INGESTION' | 'PAPER_CREATION';
+  file_sha256?: string;
   document_kind: string | null;
   classification_confidence?: number | null;
   classification_evidence?: string;

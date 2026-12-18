@@ -134,7 +134,7 @@ export const ProfilePageMobile: React.FC = () => {
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <GraduationCap className="w-3.5 h-3.5 text-ink/40 shrink-0" />
-                <span className="text-[11px]">Class: <strong className="font-heading font-semibold text-ink">{user.class_section_name}</strong></span>
+                <span className="text-[11px]">Class / Cohort: <strong className="font-heading font-semibold text-ink">{user.class_section_name}</strong></span>
               </div>
               <span className="inline-flex items-center gap-0.5 text-[8px] font-mono text-ink/40 bg-surface-muted px-1 rounded shrink-0">
                 <Lock className="w-2 h-2" />

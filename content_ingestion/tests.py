@@ -1128,4 +1128,191 @@ class GeminiCacheAndBatchReliabilityTests(APITestCase):
             self.assertEqual(delays, [5, 10, 15])
 
 
+class CanonicalPdfSyncAndVisibilityTests(TestCase):
+    """
+    Phase 1 tests:
+    - Paper Creation PDF inspections sync into CanonicalPdfDocument + PageFingerprint
+      and create a COMPLETED IngestionJob (source_origin=PAPER_CREATION) without worker re-extraction.
+    - Non-Super-Admin uploaders (even with UPLOAD_STUDY_MATERIAL) NEVER see PAPER_CREATION jobs;
+      only Super Admin sees both EXPLICIT_INGESTION and PAPER_CREATION jobs.
+    - IngestionQueueWorker never picks up PAPER_CREATION jobs.
+    """
+
+    def setUp(self):
+        from users.models import Capability, UserCapability
+        from schools.models import School
+
+        self.client = APIClient()
+        self.school = School.objects.create(name="Test Academy", max_students=100, max_teachers=20)
+        self.super_admin = User.objects.create_user(
+            username="super_ingest",
+            email="super@test.com",
+            password="pass",
+            role="Super Admin",
+            is_superuser=True,
+        )
+        self.teacher = User.objects.create_user(
+            username="teacher_ingest",
+            email="teacher@test.com",
+            password="pass",
+            role="Teacher",
+            school=self.school,
+        )
+        cap_upload, _ = Capability.objects.get_or_create(name="UPLOAD_STUDY_MATERIAL")
+        UserCapability.objects.create(user=self.teacher, capability=cap_upload, granted_by=self.super_admin)
+
+    def test_paper_creation_sync_and_strict_visibility(self):
+        from content_ingestion.canonical_service import (
+            sync_paper_inspection_to_canonical_and_ingestion,
+            update_canonical_diagrams_from_paper,
+        )
+        from content_ingestion.models import (
+            CanonicalPdfDocument,
+            IngestionSourceOrigin,
+            PageFingerprint,
+        )
+        from content_ingestion.queue import IngestionQueueWorker
+
+        # 1. Teacher has one explicit Data Ingestion job
+        explicit_job = IngestionJob.objects.create(
+            uploaded_by=self.teacher,
+            school=self.school,
+            source_origin=IngestionSourceOrigin.EXPLICIT_INGESTION,
+            title="Teacher Explicit Notes",
+            status=JobStatus.COMPLETED,
+            total_pages=2,
+            processed_pages=2,
+        )
+
+        # 2. Teacher inspects a PDF during Paper Creation -> synced to Canonical + Ingestion
+        summary = {
+            "inspection_id": "insp_abc123",
+            "filename": "physics_ch1.pdf",
+            "detected_title": "Laws of Motion",
+            "detected_subject": "Physics",
+            "page_count": 2,
+            "word_count": 120,
+            "full_text": "--- [Page 1] ---\nNewton's First Law of Motion.\n\n--- [Page 2] ---\nForce equals mass times acceleration.",
+            "detected_figures": [
+                {
+                    "figure_id": "fig_p2_1",
+                    "page_number": 2,
+                    "width": 300,
+                    "height": 200,
+                    "caption": "Free body diagram",
+                }
+            ],
+        }
+        page_sigs = [
+            {"page_number": 1, "text_hash": "th_1", "page_hash": "ph_1", "raw_text": "Newton's First Law of Motion."},
+            {"page_number": 2, "text_hash": "th_2", "page_hash": "ph_2", "raw_text": "Force equals mass times acceleration."},
+        ]
+        canonical_doc, paper_ing_job = sync_paper_inspection_to_canonical_and_ingestion(
+            inspection_job=None,
+            summary=summary,
+            file_sha256="a" * 64,
+            page_signatures=page_sigs,
+            user=self.teacher,
+        )
+
+        self.assertIsNotNone(canonical_doc)
+        self.assertIsNotNone(paper_ing_job)
+        self.assertEqual(paper_ing_job.source_origin, IngestionSourceOrigin.PAPER_CREATION)
+        self.assertEqual(paper_ing_job.status, JobStatus.COMPLETED)
+        self.assertEqual(paper_ing_job.pages.count(), 2)
+        self.assertEqual(PageFingerprint.objects.filter(canonical_pdf=canonical_doc).count(), 2)
+
+        # Background Google Drive diagram update enriches CanonicalPdfDocument + ExtractedPage
+        update_canonical_diagrams_from_paper(
+            canonical_doc.id,
+            [
+                {
+                    "figure_id": "fig_p2_1",
+                    "page_number": 2,
+                    "caption": "Free body diagram",
+                    "drive_file_id": "drv_999",
+                    "web_view_link": "https://drive.google.com/uc?id=drv_999",
+                }
+            ],
+        )
+        canonical_doc.refresh_from_db()
+        self.assertEqual(canonical_doc.diagrams_json[0]["drive_file_id"], "drv_999")
+
+        # 3. Teacher calls Data Ingestion list -> sees ONLY explicit_job, NEVER paper_ing_job
+        self.client.force_authenticate(user=self.teacher)
+        res_t = self.client.get("/api/ingest/jobs/")
+        self.assertEqual(res_t.status_code, 200)
+        t_ids = [item["id"] for item in res_t.data]
+        self.assertIn(explicit_job.id, t_ids)
+        self.assertNotIn(paper_ing_job.id, t_ids)
+
+        # Teacher also cannot access paper_ing_job detail or enqueue it
+        res_det = self.client.get(f"/api/ingest/jobs/{paper_ing_job.id}/")
+        self.assertEqual(res_det.status_code, 404)
+
+        # 4. Super Admin sees BOTH explicit_job and paper_ing_job, and can filter by source_origin
+        self.client.force_authenticate(user=self.super_admin)
+        res_sa = self.client.get("/api/ingest/jobs/")
+        self.assertEqual(res_sa.status_code, 200)
+        sa_ids = [item["id"] for item in res_sa.data]
+        self.assertIn(explicit_job.id, sa_ids)
+        self.assertIn(paper_ing_job.id, sa_ids)
+
+        res_sa_pc = self.client.get("/api/ingest/jobs/?source_origin=PAPER_CREATION")
+        self.assertEqual(res_sa_pc.status_code, 200)
+        self.assertEqual([item["id"] for item in res_sa_pc.data], [paper_ing_job.id])
+
+        # 5. Queue worker never picks up PAPER_CREATION jobs
+        IngestionJob.objects.create(
+            uploaded_by=self.teacher,
+            school=self.school,
+            source_origin=IngestionSourceOrigin.PAPER_CREATION,
+            title="Should Not Queue",
+            status=JobStatus.PENDING,
+        )
+        self.assertIsNone(IngestionQueueWorker._acquire_next_job())
+
+    def test_explicit_ingestion_syncs_to_canonical_document(self):
+        from content_ingestion.canonical_service import sync_explicit_ingestion_job_to_canonical
+        from content_ingestion.models import CanonicalPdfDocument, ExtractedChapter, PageFingerprint
+
+        job = IngestionJob.objects.create(
+            uploaded_by=self.super_admin,
+            source_origin="EXPLICIT_INGESTION",
+            file_sha256="b" * 64,
+            title="Chemistry Textbook",
+            subject="Chemistry",
+            academic_level="Class 12",
+            board="CBSE",
+            status=JobStatus.COMPLETED,
+            total_pages=1,
+            processed_pages=1,
+        )
+        ch = ExtractedChapter.objects.create(job=job, chapter_number=1, title="Solutions", start_page=1, end_page=1)
+        ExtractedPage.objects.create(
+            job=job,
+            chapter=ch,
+            page_number=1,
+            raw_text="Raoult's Law states that partial vapour pressure is proportional to mole fraction.",
+            structured_content=[
+                {
+                    "type": "DIAGRAM",
+                    "heading": "Vapour Pressure Curve",
+                    "image_path": "https://drive.google.com/uc?id=drv_chem1",
+                    "image_caption": "Raoult's Law Graph",
+                }
+            ],
+        )
+
+        cdoc = sync_explicit_ingestion_job_to_canonical(job)
+        self.assertIsNotNone(cdoc)
+        self.assertEqual(cdoc.file_sha256, "b" * 64)
+        self.assertIn("Raoult's Law", cdoc.full_text)
+        self.assertEqual(len(cdoc.diagrams_json), 1)
+        self.assertEqual(cdoc.diagrams_json[0]["web_view_link"], "https://drive.google.com/uc?id=drv_chem1")
+        self.assertEqual(PageFingerprint.objects.filter(canonical_pdf=cdoc).count(), 1)
+        job.refresh_from_db()
+        self.assertEqual(job.canonical_pdf_id, cdoc.id)
+
+
 

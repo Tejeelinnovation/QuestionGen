@@ -362,6 +362,12 @@ export const DatasetIngestionPageDesktop: React.FC = () => {
                             {job.subject}
                           </span>
                         )}
+
+                        {isSuperAdmin && job.source_origin === 'PAPER_CREATION' && (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-grape/10 text-grape border border-grape/25">
+                            Paper Creation Sync
+                          </span>
+                        )}
                       </div>
 
                       {/* Document Title */}

@@ -220,11 +220,17 @@ class PaperListCreateView(APIView):
                         paper.specifications["extracted_text"] = cached_insp.get("full_text", "")
                         paper.specifications["pdf_filename"] = cached_insp.get("filename", "")
                         paper.specifications["word_count"] = cached_insp.get("word_count", 0)
+                        if cached_insp.get("canonical_pdf_id"):
+                            paper.specifications["canonical_pdf_id"] = cached_insp.get("canonical_pdf_id")
+                        if cached_insp.get("file_sha256"):
+                            paper.specifications["file_sha256"] = cached_insp.get("file_sha256")
                         paper.save(update_fields=["specifications"])
 
                         # Asynchronous non-blocking Google Drive archival
                         if selected_fig_ids and paper.specifications.get("contribute_to_bank", True):
-                            def _bg_drive_upload(p_id, i_id, f_ids, p_title):
+                            canonical_id_for_bg = cached_insp.get("canonical_pdf_id")
+
+                            def _bg_drive_upload(p_id, i_id, f_ids, p_title, c_id=None):
                                 try:
                                     uploaded = PdfInspectionService.upload_selected_figures_to_drive(
                                         inspection_id=i_id,
@@ -236,14 +242,20 @@ class PaperListCreateView(APIView):
                                     if p and p.specifications:
                                         p.specifications["attached_diagrams"] = uploaded
                                         p.save(update_fields=["specifications"])
+                                    if c_id:
+                                        try:
+                                            from content_ingestion.canonical_service import update_canonical_diagrams_from_paper
+                                            update_canonical_diagrams_from_paper(c_id, uploaded)
+                                        except Exception as c_err:
+                                            logger.warning(f"Canonical diagram update error: {c_err}")
                                 except Exception as bg_err:
                                     logger.warning(f"Background Google Drive upload error: {bg_err}")
 
                             transaction.on_commit(
-                                lambda p_id=paper.id, i_id=insp_id, f_ids=selected_fig_ids, p_title=paper.title: (
+                                lambda p_id=paper.id, i_id=insp_id, f_ids=selected_fig_ids, p_title=paper.title, c_id=canonical_id_for_bg: (
                                     threading.Thread(
                                         target=_bg_drive_upload,
-                                        args=(p_id, i_id, f_ids, p_title),
+                                        args=(p_id, i_id, f_ids, p_title, c_id),
                                         daemon=True,
                                     ).start()
                                 )
@@ -1326,6 +1338,38 @@ class PaperPdfInspectView(APIView):
             temp_path = stream_upload_to_tempfile(file_obj)
             try:
                 summary = PdfInspectionService.inspect_pdf(file_path=temp_path, filename=file_obj.name)
+                try:
+                    from content_ingestion.canonical_service import (
+                        compute_file_sha256,
+                        extract_page_signatures_from_pdf,
+                        sync_paper_inspection_to_canonical_and_ingestion,
+                    )
+
+                    file_sha = compute_file_sha256(file_path=temp_path)
+                    page_sigs = extract_page_signatures_from_pdf(temp_path)
+                    canonical_doc, _ing_job = sync_paper_inspection_to_canonical_and_ingestion(
+                        inspection_job=None,
+                        summary=summary,
+                        file_sha256=file_sha,
+                        page_signatures=page_sigs,
+                        user=request.user,
+                    )
+                    if canonical_doc:
+                        summary["canonical_pdf_id"] = str(canonical_doc.id)
+                        summary["file_sha256"] = file_sha
+                        insp_id = summary.get("inspection_id")
+                        if insp_id:
+                            from django.core.cache import cache as dj_cache
+                            if insp_id in PdfInspectionService._inspection_cache:
+                                PdfInspectionService._inspection_cache[insp_id]["canonical_pdf_id"] = str(canonical_doc.id)
+                                PdfInspectionService._inspection_cache[insp_id]["file_sha256"] = file_sha
+                            cached_bundle = dj_cache.get(f"pdf_inspection_{insp_id}")
+                            if isinstance(cached_bundle, dict):
+                                cached_bundle["canonical_pdf_id"] = str(canonical_doc.id)
+                                cached_bundle["file_sha256"] = file_sha
+                                dj_cache.set(f"pdf_inspection_{insp_id}", cached_bundle, timeout=3600)
+                except Exception as sync_err:
+                    logger.warning(f"Failed to sync sync-inspected paper PDF: {sync_err}")
             finally:
                 if os.path.exists(temp_path):
                     try:

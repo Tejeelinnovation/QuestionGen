@@ -25,7 +25,7 @@ from rest_framework.views import APIView
 
 logger = logging.getLogger(__name__)
 
-from .models import ExtractedItem, ExtractedPage, IngestionJob, JobStatus
+from .models import ExtractedItem, ExtractedPage, IngestionJob, IngestionSourceOrigin, JobStatus
 from .queue import IngestionQueueWorker, get_job_queue_position
 from .serializers import (
     ExtractedItemSerializer,
@@ -122,12 +122,18 @@ class IngestionJobListCreateView(generics.ListCreateAPIView):
             from .queue import IngestionQueueWorker
             IngestionQueueWorker.cleanup_stalled_jobs(timeout_minutes=45)
 
-        # Super Admin sees all materials across all schools
+        # Super Admin sees all materials across all schools (including Paper-Creation syncs)
         if is_super_admin(user):
             qs = IngestionJob.objects.all().select_related("uploaded_by").prefetch_related("chapters")
+            source_origin = self.request.query_params.get("source_origin")
+            if source_origin and source_origin.upper() != "ALL":
+                qs = qs.filter(source_origin=source_origin.upper())
         else:
-            # Regular contributors see ONLY their own submitted materials
-            qs = IngestionJob.objects.filter(uploaded_by=user).select_related("uploaded_by").prefetch_related("chapters")
+            # Non-Super-Admins ONLY see PDFs they explicitly uploaded for Data Ingestion
+            qs = IngestionJob.objects.filter(
+                uploaded_by=user,
+                source_origin=IngestionSourceOrigin.EXPLICIT_INGESTION,
+            ).select_related("uploaded_by").prefetch_related("chapters")
 
         params = self.request.query_params
         board = params.get("board")
@@ -202,6 +208,17 @@ class IngestionJobListCreateView(generics.ListCreateAPIView):
         service.initialize_job(job)
         job.refresh_from_db()
 
+        # Compute streaming SHA-256 on upload so deduplication & canonical linking are ready
+        try:
+            if job.source_file and hasattr(job.source_file, "path") and os.path.exists(job.source_file.path):
+                from .canonical_service import compute_file_sha256
+                sha = compute_file_sha256(file_path=job.source_file.path)
+                if sha and job.file_sha256 != sha:
+                    job.file_sha256 = sha
+                    job.save(update_fields=["file_sha256", "updated_at"])
+        except Exception as sha_err:
+            logger.warning(f"Could not compute file_sha256 for IngestionJob #{job.pk}: {sha_err}")
+
         # Automatically start background queue worker for newly uploaded job
         if job.status == JobStatus.PENDING:
             IngestionQueueWorker.trigger_worker()
@@ -234,7 +251,10 @@ class IngestionJobDetailView(generics.RetrieveDestroyAPIView):
 
         if is_super_admin(user):
             return IngestionJob.objects.all().select_related("uploaded_by").prefetch_related("chapters")
-        return IngestionJob.objects.filter(uploaded_by=user).select_related("uploaded_by").prefetch_related("chapters")
+        return IngestionJob.objects.filter(
+            uploaded_by=user,
+            source_origin=IngestionSourceOrigin.EXPLICIT_INGESTION,
+        ).select_related("uploaded_by").prefetch_related("chapters")
 
     def perform_destroy(self, instance):
         user = self.request.user
@@ -300,8 +320,14 @@ class IngestionJobEnqueueView(APIView):
         except IngestionJob.DoesNotExist:
             return Response({"detail": "Job not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        if not (is_super_admin(user) or job.uploaded_by_id == user.id):
+        if not (is_super_admin(user) or (job.uploaded_by_id == user.id and job.source_origin == IngestionSourceOrigin.EXPLICIT_INGESTION)):
             raise PermissionDenied("You do not have permission to process this document.")
+
+        if job.source_origin == IngestionSourceOrigin.PAPER_CREATION:
+            return Response(
+                {"detail": "Paper Creation synced PDFs do not require worker re-extraction.", "status": job.status},
+                status=status.HTTP_200_OK,
+            )
 
         if job.status == JobStatus.COMPLETED:
             return Response(
@@ -344,7 +370,8 @@ class IngestionJobEnqueueAllView(APIView):
             raise PermissionDenied("Only Super Admin can bulk enqueue jobs.")
 
         jobs_to_queue = IngestionJob.objects.filter(
-            status__in=[JobStatus.PENDING, JobStatus.FAILED]
+            status__in=[JobStatus.PENDING, JobStatus.FAILED],
+            source_origin=IngestionSourceOrigin.EXPLICIT_INGESTION,
         )
         count = jobs_to_queue.count()
 
@@ -627,12 +654,19 @@ def _async_upload_diagrams_to_drive(job_id: int, pending_diagrams: list):
             except Exception as single_err:
                 logger.warning(f"Failed to async upload diagram {diag.get('filename')}: {single_err}")
 
-        # Update stage message
+        # Update stage message & sync CanonicalPdfDocument with Drive diagram URLs
         from django.utils import timezone
         IngestionJob.objects.filter(pk=job_id).update(
             current_stage=f"Completed! Structured all pages and saved {uploaded_count} diagram(s) to Google Drive.",
             updated_at=timezone.now(),
         )
+        try:
+            from .canonical_service import sync_explicit_ingestion_job_to_canonical
+            job_obj = IngestionJob.objects.filter(pk=job_id).first()
+            if job_obj:
+                sync_explicit_ingestion_job_to_canonical(job_obj)
+        except Exception as sync_err:
+            logger.warning(f"Could not refresh canonical diagrams for Job #{job_id}: {sync_err}")
         logger.info(f"Successfully uploaded {uploaded_count}/{len(pending_diagrams)} diagrams to Google Drive for Job #{job_id}.")
     except Exception as err:
         logger.error(f"Async diagram upload worker encountered error for Job #{job_id}: {err}", exc_info=True)
@@ -1092,6 +1126,13 @@ class IngestionJobWebhookView(APIView):
             # Release from queue worker tracking
             from .queue import IngestionQueueWorker
             IngestionQueueWorker.mark_job_completed_or_failed(job.pk)
+
+            # Sync completed job into shared CanonicalPdfDocument for Paper Creation reuse
+            try:
+                from .canonical_service import sync_explicit_ingestion_job_to_canonical
+                sync_explicit_ingestion_job_to_canonical(job)
+            except Exception as sync_err:
+                logger.warning(f"Canonical sync after webhook failed for Job #{job.pk}: {sync_err}")
 
             # Render ephemeral disk cleanup
             if job.google_drive_file_id and job.source_file:

@@ -206,6 +206,40 @@ class AsyncPdfInspectionRunner:
             if should_cancel():
                 raise JobCancelledError("Cancelled by user.")
 
+            # Sync extracted paper PDF into CanonicalPdfDocument + Data Ingestion (Super-Admin-only visibility)
+            try:
+                from content_ingestion.canonical_service import (
+                    compute_file_sha256,
+                    extract_page_signatures_from_pdf,
+                    sync_paper_inspection_to_canonical_and_ingestion,
+                )
+
+                file_sha = compute_file_sha256(file_path=temp_path)
+                page_sigs = extract_page_signatures_from_pdf(temp_path)
+                canonical_doc, _ing_job = sync_paper_inspection_to_canonical_and_ingestion(
+                    inspection_job=job,
+                    summary=summary,
+                    file_sha256=file_sha,
+                    page_signatures=page_sigs,
+                    user=job.created_by,
+                )
+                if canonical_doc:
+                    summary["canonical_pdf_id"] = str(canonical_doc.id)
+                    summary["file_sha256"] = file_sha
+                    insp_id = summary.get("inspection_id")
+                    if insp_id:
+                        from django.core.cache import cache as dj_cache
+                        if insp_id in PdfInspectionService._inspection_cache:
+                            PdfInspectionService._inspection_cache[insp_id]["canonical_pdf_id"] = str(canonical_doc.id)
+                            PdfInspectionService._inspection_cache[insp_id]["file_sha256"] = file_sha
+                        cached_bundle = dj_cache.get(f"pdf_inspection_{insp_id}")
+                        if isinstance(cached_bundle, dict):
+                            cached_bundle["canonical_pdf_id"] = str(canonical_doc.id)
+                            cached_bundle["file_sha256"] = file_sha
+                            dj_cache.set(f"pdf_inspection_{insp_id}", cached_bundle, timeout=3600)
+            except Exception as sync_err:
+                logger.warning("Failed to sync inspected paper PDF to canonical store: %s", sync_err)
+
             job.refresh_from_db()
             if job.status == GenerationJobStatus.CANCELLED:
                 return

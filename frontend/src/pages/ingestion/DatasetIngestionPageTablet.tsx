@@ -324,6 +324,12 @@ export const DatasetIngestionPageTablet: React.FC = () => {
                           {job.subject}
                         </span>
                       )}
+
+                      {isSuperAdmin && job.source_origin === 'PAPER_CREATION' && (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-grape/10 text-grape border border-grape/25">
+                          Paper Creation
+                        </span>
+                      )}
                     </div>
 
                     <h3 className="text-sm font-heading font-bold text-ink leading-snug break-words">

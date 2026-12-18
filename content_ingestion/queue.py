@@ -16,7 +16,7 @@ from typing import Optional
 from django.db import transaction
 from django.db.models import Q
 
-from .models import IngestionJob, JobStatus
+from .models import IngestionJob, IngestionSourceOrigin, JobStatus
 
 logger = logging.getLogger(__name__)
 
@@ -175,7 +175,10 @@ class IngestionQueueWorker:
 
         # 1. Check for interrupted local extracting jobs (not remote dispatched)
         active_job = (
-            IngestionJob.objects.filter(status=JobStatus.EXTRACTING)
+            IngestionJob.objects.filter(
+                status=JobStatus.EXTRACTING,
+                source_origin=IngestionSourceOrigin.EXPLICIT_INGESTION,
+            )
             .exclude(pk__in=dispatched_ids)
             .order_by("created_at")
             .first()
@@ -185,7 +188,10 @@ class IngestionQueueWorker:
 
         # 2. Pick next pending job
         pending_job = (
-            IngestionJob.objects.filter(status=JobStatus.PENDING)
+            IngestionJob.objects.filter(
+                status=JobStatus.PENDING,
+                source_origin=IngestionSourceOrigin.EXPLICIT_INGESTION,
+            )
             .exclude(pk__in=dispatched_ids)
             .order_by("created_at")
             .first()
