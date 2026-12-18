@@ -4,6 +4,8 @@ import { ValidatorQueueView } from '../../../components/qbm/ValidatorQueueView';
 import { ValidationStatusBadge } from '../../../components/qbm/ValidationStatusBadge';
 import { ValidationHistoryDrawer } from '../../../components/qbm/ValidationHistoryDrawer';
 import { SearchableSubjectSelect } from '../../../components/ui/searchable-subject-select';
+import { SearchableSelect } from '../../../components/ui/searchable-select';
+import { ACADEMIC_LEVEL_OPTIONS } from '../../../constants/educationData';
 import { CustomSelect } from '../../../components/ui/custom-select';
 import { Pagination } from '../../../components/ui/pagination';
 import { SkeletonQuestionGrid, SkeletonMetricCards } from '../../../components/ui/skeleton';
@@ -309,9 +311,15 @@ export const QBMDashboardTablet: React.FC<QBMDashboardProps> = ({ initialTab }) 
                   <div className="space-y-2.5">
                     <SearchableSubjectSelect value={newBookSubject} onChange={setNewBookSubject} placeholder="Subject (e.g. Mathematics)..." required={isNewBook} />
                     <div className="grid grid-cols-2 gap-2">
-                      <CustomSelect value={newBookGrade} onChange={setNewBookGrade}
-                        options={['Class 1','Class 2','Class 3','Class 4','Class 5','Class 6','Class 7','Class 8','Class 9','Class 10','Class 11','Class 12']}
-                        placeholder="Grade..." className="w-full" />
+                      <SearchableSelect
+                        value={newBookGrade}
+                        onChange={setNewBookGrade}
+                        options={ACADEMIC_LEVEL_OPTIONS}
+                        placeholder="Class, Sem, JEE..."
+                        searchPlaceholder="Search or type custom..."
+                        required={true}
+                        allowCustom={true}
+                      />
                       <input type="text" value={newBookTitle} onChange={(e) => setNewBookTitle(e.target.value)} placeholder="Title (opt.)" className="w-full rounded-card border border-border bg-bg px-3 py-2 text-sm text-ink focus:border-forest focus:outline-none" />
                     </div>
                   </div>

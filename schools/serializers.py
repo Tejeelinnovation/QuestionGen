@@ -8,7 +8,7 @@ from typing import Any
 from django.contrib.auth import get_user_model
 from rest_framework import serializers
 
-from .models import ClassSection, ClassSubjectTeacher, School
+from .models import ClassLevelType, ClassSection, ClassSubjectTeacher, School
 
 User = get_user_model()
 
@@ -24,6 +24,7 @@ class SchoolSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "name",
+            "institution_type",
             "max_students",
             "max_teachers",
             "question_bank_enabled",
@@ -113,6 +114,7 @@ class ClassSectionSerializer(serializers.ModelSerializer):
     """Read serializer for ClassSection with embedded teacher details and capacity metrics."""
 
     name = serializers.CharField(read_only=True)
+    academic_level = serializers.CharField(read_only=True)
     student_count = serializers.SerializerMethodField()
     enrolled_students_count = serializers.SerializerMethodField()
     class_teacher_username = serializers.CharField(
@@ -126,8 +128,13 @@ class ClassSectionSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "school",
+            "level_type",
             "standard",
+            "program",
+            "academic_term",
             "section",
+            "custom_label",
+            "academic_level",
             "name",
             "max_students",
             "student_count",
@@ -142,6 +149,7 @@ class ClassSectionSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             "id",
+            "academic_level",
             "name",
             "student_count",
             "enrolled_students_count",
@@ -172,31 +180,45 @@ class ClassSectionSerializer(serializers.ModelSerializer):
 class ClassSectionCreateUpdateSerializer(serializers.ModelSerializer):
     """Write serializer for creating and updating ClassSection divisions."""
 
+    name = serializers.CharField(read_only=True)
+    academic_level = serializers.CharField(read_only=True)
+    school = serializers.PrimaryKeyRelatedField(
+        queryset=School.objects.all(), required=False, allow_null=True
+    )
+
     class Meta:
         model = ClassSection
         fields = [
             "id",
             "school",
+            "level_type",
             "standard",
+            "program",
+            "academic_term",
             "section",
+            "custom_label",
+            "academic_level",
+            "name",
             "max_students",
             "class_teacher",
             "class_teacher_subject",
         ]
-        read_only_fields = ["id"]
+        read_only_fields = ["id", "academic_level", "name"]
 
-    def validate_standard(self, value: int) -> int:
+    def validate_standard(self, value: int | None) -> int | None:
+        if value is None:
+            return None
         if value < 1 or value > 12:
             raise serializers.ValidationError("Standard must be between 1 and 12 (e.g. 8, 9, 10).")
         return value
 
     def validate_section(self, value: str) -> str:
-        trimmed = value.strip().upper()
+        trimmed = value.strip()
         if not trimmed:
-            raise serializers.ValidationError("Division / section cannot be empty.")
-        if len(trimmed) > 3:
-            raise serializers.ValidationError("Section code is too long (e.g. 'A', 'B', up to 'J').")
-        return trimmed
+            raise serializers.ValidationError("Division / section / batch cannot be empty.")
+        if len(trimmed) > 20:
+            raise serializers.ValidationError("Division / batch code must be 20 characters or fewer.")
+        return trimmed.upper() if len(trimmed) <= 3 else trimmed
 
     def validate_max_students(self, value: int) -> int:
         if value < 1:
@@ -204,8 +226,62 @@ class ClassSectionCreateUpdateSerializer(serializers.ModelSerializer):
         return value
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        school = attrs.get("school") or (self.instance.school if self.instance else None)
+        request = self.context.get("request")
+        req_school = (
+            request.user.school
+            if request and getattr(request, "user", None) and getattr(request.user, "school_id", None)
+            else None
+        )
+        school = req_school or attrs.get("school") or (self.instance.school if self.instance else None)
+        if not school and not self.instance:
+            raise serializers.ValidationError({"school": "School is required."})
         class_teacher = attrs.get("class_teacher")
+        level_type = attrs.get("level_type") or (
+            self.instance.level_type if self.instance else ClassLevelType.SCHOOL
+        )
+        standard = attrs.get("standard") if "standard" in attrs else (self.instance.standard if self.instance else None)
+        program = (attrs.get("program") if "program" in attrs else (self.instance.program if self.instance else "")).strip()
+        academic_term = (
+            attrs.get("academic_term") if "academic_term" in attrs else (self.instance.academic_term if self.instance else "")
+        ).strip()
+        custom_label = (
+            attrs.get("custom_label") if "custom_label" in attrs else (self.instance.custom_label if self.instance else "")
+        ).strip()
+        section = attrs.get("section") or (self.instance.section if self.instance else "A")
+
+        if "program" in attrs:
+            attrs["program"] = program
+        if "academic_term" in attrs:
+            attrs["academic_term"] = academic_term
+        if "custom_label" in attrs:
+            attrs["custom_label"] = custom_label
+
+        if level_type == ClassLevelType.SCHOOL:
+            if not standard:
+                raise serializers.ValidationError(
+                    {"standard": "Standard (1-12) is required for school classes."}
+                )
+        elif level_type == ClassLevelType.COLLEGE:
+            attrs["standard"] = None
+            standard = None
+            if not program:
+                raise serializers.ValidationError(
+                    {"program": "Degree / Program is required (e.g. 'B.Tech CSE', 'B.Com')."}
+                )
+        elif level_type == ClassLevelType.COACHING:
+            attrs["standard"] = None
+            standard = None
+            if not program:
+                raise serializers.ValidationError(
+                    {"program": "Exam / Coaching Track is required (e.g. 'JEE', 'NEET', 'GATE', 'UPSC')."}
+                )
+        elif level_type == ClassLevelType.CUSTOM:
+            attrs["standard"] = None
+            standard = None
+            if not custom_label and not program:
+                raise serializers.ValidationError(
+                    {"custom_label": "Please enter a custom class or cohort name."}
+                )
 
         if class_teacher and school:
             if class_teacher.school_id != school.id:
@@ -217,17 +293,30 @@ class ClassSectionCreateUpdateSerializer(serializers.ModelSerializer):
                     {"class_teacher": "Only users with the Teacher role can be designated as Class Teacher."}
                 )
 
-        # Check unique_together within school
-        standard = attrs.get("standard") or (self.instance.standard if self.instance else None)
-        section = attrs.get("section") or (self.instance.section if self.instance else None)
-        if school and standard and section:
-            qs = ClassSection.objects.filter(school=school, standard=standard, section=section)
+        # Check uniqueness within school
+        if school and section:
+            if level_type == ClassLevelType.SCHOOL and standard:
+                qs = ClassSection.objects.filter(
+                    school=school,
+                    level_type=ClassLevelType.SCHOOL,
+                    standard=standard,
+                    section=section,
+                )
+                err_msg = f"Class {standard}-{section} already exists in this institution."
+            else:
+                qs = ClassSection.objects.filter(
+                    school=school,
+                    level_type=level_type,
+                    program__iexact=program,
+                    academic_term__iexact=academic_term,
+                    custom_label__iexact=custom_label,
+                    section__iexact=section,
+                )
+                err_msg = "A cohort with this exact program, semester/batch, and division already exists."
             if self.instance:
                 qs = qs.exclude(pk=self.instance.pk)
             if qs.exists():
-                raise serializers.ValidationError(
-                    {"section": f"Standard {standard} Section {section} already exists in this school."}
-                )
+                raise serializers.ValidationError({"section": err_msg})
 
         return attrs
 

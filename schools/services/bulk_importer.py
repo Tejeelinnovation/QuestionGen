@@ -111,13 +111,20 @@ class BulkImporter:
                 header_map["name"] = idx
             elif "name" in h_lower and "name" not in header_map:
                 header_map["name"] = idx
-            elif "gr" in h_lower:
+            elif re.search(r"\bgr\b", h_lower) or "gr_" in h_lower or "general register" in h_lower:
                 header_map["gr_number"] = idx
             elif "roll" in h_lower:
                 header_map["roll_number"] = idx
-            elif "standard" in h_lower or "class" in h_lower:
+            elif (
+                "standard" in h_lower
+                or "class" in h_lower
+                or "program" in h_lower
+                or "course" in h_lower
+                or "degree" in h_lower
+                or "level" in h_lower
+            ):
                 header_map["standard"] = idx
-            elif "div" in h_lower or "sec" in h_lower:
+            elif "div" in h_lower or "sec" in h_lower or "batch" in h_lower:
                 header_map["division"] = idx
             elif "phone" in h_lower or "mobile" in h_lower:
                 header_map["phone"] = idx
@@ -238,25 +245,26 @@ class BulkImporter:
                     })
                     continue
 
-                norm_standard = AcademicClassNormalizer.normalize_standard(raw_standard)
-                if not norm_standard:
-                    report["invalid"].append({
-                        "row_number": row_idx,
-                        "name": raw_name,
-                        "gr_number": raw_gr,
-                        "error": f"Invalid Standard/Class '{raw_standard}'. Expected standard 1-12 (e.g. Standard 10, 10th, X).",
-                    })
-                    continue
-
-                norm_division = AcademicClassNormalizer.normalize_division(raw_division)
+                norm_division = AcademicClassNormalizer.normalize_batch_or_division(raw_division)
                 if not norm_division:
                     report["invalid"].append({
                         "row_number": row_idx,
                         "name": raw_name,
                         "gr_number": raw_gr,
-                        "error": f"Invalid Division/Section '{raw_division}'. Expected single letter division (e.g. A-J).",
+                        "error": f"Invalid Division/Batch '{raw_division}'. Expected a section letter or batch code (e.g. A, Batch-1).",
                     })
                     continue
+
+                parsed_cohort = AcademicClassNormalizer.normalize_cohort(raw_standard, norm_division)
+                if not parsed_cohort:
+                    report["invalid"].append({
+                        "row_number": row_idx,
+                        "name": raw_name,
+                        "gr_number": raw_gr,
+                        "error": f"Invalid Standard/Program '{raw_standard}'. Expected Class 1-12, College (e.g. B.Tech CSE - Sem 3), Coaching (e.g. JEE), or custom name.",
+                    })
+                    continue
+                norm_standard = parsed_cohort.standard
 
                 norm_phone = clean_indian_phone(raw_phone)
                 if not norm_phone:
@@ -323,11 +331,15 @@ class BulkImporter:
                 if User.objects.filter(email=email).exists():
                     email = f"{clean_gr}_{counter}@student.school{school.id}.edu"
 
-                # Resolve or create ClassSection
+                # Resolve or create ClassSection (supports School, College, Coaching, and Custom)
                 class_sec, _ = ClassSection.objects.get_or_create(
                     school=school,
-                    standard=norm_standard,
-                    section=norm_division,
+                    level_type=parsed_cohort.level_type,
+                    standard=parsed_cohort.standard,
+                    program=parsed_cohort.program,
+                    academic_term=parsed_cohort.academic_term,
+                    section=parsed_cohort.section,
+                    custom_label=parsed_cohort.custom_label,
                     defaults={"max_students": 40},
                 )
 
@@ -362,7 +374,7 @@ class BulkImporter:
                     "roll_number": raw_roll,
                     "standard": norm_standard,
                     "division": norm_division,
-                    "class_name": f"Class {norm_standard}-{norm_division}",
+                    "class_name": class_sec.name,
                     "mobile_number": norm_phone,
                     "proficiency_tier": resolved_tier,
                     "proficiency_label": get_proficiency_label(resolved_tier),

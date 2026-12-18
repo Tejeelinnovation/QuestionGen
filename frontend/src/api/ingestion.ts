@@ -5,6 +5,7 @@ export interface IngestionJobSummary {
   title: string;
   subject: string | null;
   standard: number | null;
+  academic_level?: string | null;
   board: string | null;
   document_kind: string | null;
   classification_confidence?: number | null;

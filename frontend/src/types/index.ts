@@ -136,6 +136,7 @@ export interface User {
   role_label: RoleLabel;
   school: number | null;
   school_name?: string;
+  school_institution_type?: 'SCHOOL' | 'COLLEGE' | 'COACHING' | 'HYBRID' | string;
   school_board?: string;
   school_curriculum?: string;
   school_validation_workflow_enabled?: boolean;
@@ -816,6 +817,7 @@ export interface GradeAnswerResponse {
 export interface School {
   id: number;
   name: string;
+  institution_type?: 'SCHOOL' | 'COLLEGE' | 'COACHING' | 'HYBRID' | string;
   config?: Record<string, any>;
   max_students?: number;
   max_teachers?: number;
@@ -839,6 +841,7 @@ export interface SchoolAdminCreateInput {
 
 export interface SchoolCreateInput {
   name: string;
+  institution_type?: 'SCHOOL' | 'COLLEGE' | 'COACHING' | 'HYBRID' | string;
   max_students?: number;
   max_teachers?: number;
   question_bank_enabled?: boolean;
@@ -850,6 +853,7 @@ export interface SchoolCreateInput {
 
 export interface SchoolUpdateInput {
   name?: string;
+  institution_type?: 'SCHOOL' | 'COLLEGE' | 'COACHING' | 'HYBRID' | string;
   max_students?: number;
   max_teachers?: number;
   question_bank_enabled?: boolean;
@@ -871,7 +875,12 @@ export interface ClassSubjectTeacher {
 export interface ClassSection {
   id: number;
   school: number;
-  standard: number;
+  level_type?: 'SCHOOL' | 'COLLEGE' | 'COACHING' | 'CUSTOM' | string;
+  standard: number | null;
+  program?: string;
+  academic_term?: string;
+  custom_label?: string;
+  academic_level?: string;
   section: string;
   name: string;
   max_students: number;
@@ -890,7 +899,12 @@ export interface SubjectAssignment {
   id: number;
   class_section_id: number;
   class_name: string;
-  standard: number;
+  level_type?: string;
+  standard: number | null;
+  program?: string;
+  academic_term?: string;
+  custom_label?: string;
+  academic_level?: string;
   section: string;
   subject: string;
   student_count: number;
@@ -906,7 +920,11 @@ export interface TeacherAssignmentsResponse {
 }
 
 export interface ClassSectionCreateInput {
-  standard: number;
+  level_type?: 'SCHOOL' | 'COLLEGE' | 'COACHING' | 'CUSTOM' | string;
+  standard?: number | null;
+  program?: string;
+  academic_term?: string;
+  custom_label?: string;
   section: string;
   max_students?: number;
   class_teacher?: number | null;

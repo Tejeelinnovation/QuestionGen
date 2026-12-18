@@ -132,6 +132,9 @@ class UserSerializer(serializers.ModelSerializer):
     capabilities = serializers.SerializerMethodField()
     role_label = serializers.CharField(read_only=True)
     school_name = serializers.CharField(source="school.name", read_only=True, default=None)
+    school_institution_type = serializers.CharField(
+        source="school.institution_type", read_only=True, default="SCHOOL"
+    )
     created_by_username = serializers.CharField(
         source="created_by.username", read_only=True, default=None
     )
@@ -162,6 +165,7 @@ class UserSerializer(serializers.ModelSerializer):
             "last_name",
             "school",
             "school_name",
+            "school_institution_type",
             "school_board",
             "school_curriculum",
             "school_validation_workflow_enabled",

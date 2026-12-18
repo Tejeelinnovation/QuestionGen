@@ -443,7 +443,7 @@ export const CreateUserDrawer: React.FC<CreateUserDrawerProps> = ({
                           { value: '', label: 'No class assigned (Unassigned)' },
                           ...visibleClasses.map((c) => ({
                             value: String(c.id),
-                            label: `Class ${c.name} (${c.student_count} / ${c.max_students} students enrolled)`,
+                            label: `${c.name} (${c.student_count} / ${c.max_students} students enrolled)`,
                           })),
                         ]
                   }
@@ -454,7 +454,7 @@ export const CreateUserDrawer: React.FC<CreateUserDrawerProps> = ({
               <p className="text-[10px] text-ink/50">
                 {isTeacherEnrolling
                   ? 'As a Class Teacher, you can enroll students exclusively into your own assigned class.'
-                  : 'Enroll student directly into a division (Standards 8, 9, 10 up to Section J).'}
+                  : 'Enroll student directly into a class, college semester, coaching batch, or custom cohort.'}
               </p>
 
               <div className="space-y-1.5 pt-2">

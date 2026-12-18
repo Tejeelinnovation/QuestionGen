@@ -417,7 +417,7 @@ export const UpdateUserModal: React.FC<UpdateUserModalProps> = ({
                                 { value: '', label: 'Unassigned' },
                                 ...availableClasses.map((cls) => ({
                                   value: String(cls.id),
-                                  label: `Class ${cls.name} (${cls.student_count ?? 0}/${cls.max_students} students)`,
+                                  label: `${cls.name} (${cls.student_count ?? 0}/${cls.max_students} students)`,
                                 })),
                               ]
                             : availableClasses

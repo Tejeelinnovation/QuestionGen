@@ -144,6 +144,10 @@ class IngestionJobListCreateView(generics.ListCreateAPIView):
             elif standard.isdigit():
                 qs = qs.filter(standard=int(standard))
 
+        academic_level = params.get("academic_level")
+        if academic_level and academic_level.upper() != "ALL":
+            qs = qs.filter(academic_level__icontains=academic_level.strip())
+
         subject = params.get("subject")
         if subject:
             if subject.lower() in ("null", "none"):

@@ -228,13 +228,13 @@ export const TeacherClassesSection: React.FC<TeacherClassesSectionProps> = ({ co
                         Subject: {sec.class_teacher_subject || 'General'}
                       </span>
                       <span className="font-mono text-[11px] text-ink/50">
-                        Standard {sec.standard} • Section {sec.section}
+                        {sec.academic_level || (sec.standard ? `Standard ${sec.standard}` : 'Cohort')} • {sec.section}
                       </span>
                     </div>
 
                     <div>
                       <h3 className="font-heading font-bold text-2xl text-ink">
-                        Class {sec.name}
+                        {sec.name}
                       </h3>
                       <p className="text-xs text-ink/70">
                         You are the primary Class Teacher for this division. You direct student attendance, classroom exams, and oversee subject instructors.
@@ -355,13 +355,13 @@ export const TeacherClassesSection: React.FC<TeacherClassesSectionProps> = ({ co
                           {sa.subject}
                         </span>
                         <span className="font-mono text-[10px] text-ink/50">
-                          Std {sa.standard}-{sa.section}
+                          {sa.academic_level || (sa.standard ? `Std ${sa.standard}-${sa.section}` : sa.section)}
                         </span>
                       </div>
 
                       <div>
                         <h4 className="font-heading font-bold text-lg text-ink">
-                          Class {sa.class_name}
+                          {sa.class_name}
                         </h4>
                         <div className="text-xs text-ink/70 flex items-center gap-1.5 mt-1">
                           <Users className="w-3.5 h-3.5 text-grape" />
@@ -454,7 +454,7 @@ export const TeacherClassesSection: React.FC<TeacherClassesSectionProps> = ({ co
                   )}
                 </div>
                 <h3 className="font-heading font-bold text-xl text-ink">
-                  Class {selectedClassForRoster.name}
+                  {selectedClassForRoster.name}
                 </h3>
               </div>
               <button

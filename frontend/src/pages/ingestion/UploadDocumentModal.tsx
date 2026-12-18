@@ -1,6 +1,12 @@
 import React, { useState, useRef } from 'react';
 import { UploadCloud, FileText, CheckCircle2, AlertCircle, X, Sparkles } from 'lucide-react';
 import { createIngestionJob, type IngestionJobDetail } from '../../api/ingestion';
+import { SearchableSelect } from '../../components/ui/searchable-select';
+import {
+  ACADEMIC_LEVEL_OPTIONS,
+  ALL_EDUCATION_BOARDS,
+  parseSchoolStandard,
+} from '../../constants/educationData';
 
 interface UploadDocumentModalProps {
   isOpen: boolean;
@@ -16,7 +22,7 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
   const [file, setFile] = useState<File | null>(null);
   const [title, setTitle] = useState('');
   const [subject, setSubject] = useState('');
-  const [standard, setStandard] = useState<number | null>(null);
+  const [academicLevel, setAcademicLevel] = useState<string>('');
   const [board, setBoard] = useState('');
   const [documentKind, setDocumentKind] = useState<string>('AUTO');
   const [isUploading, setIsUploading] = useState(false);
@@ -30,7 +36,7 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
       setFile(null);
       setTitle('');
       setSubject('');
-      setStandard(null);
+      setAcademicLevel('');
       setBoard('');
       setDocumentKind('AUTO');
       setError(null);
@@ -74,8 +80,12 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
     if (subject.trim()) {
       formData.append('subject', subject.trim());
     }
-    if (standard !== null && standard !== undefined) {
-      formData.append('standard', String(standard));
+    if (academicLevel.trim()) {
+      formData.append('academic_level', academicLevel.trim());
+      const parsedStd = parseSchoolStandard(academicLevel);
+      if (parsedStd !== null) {
+        formData.append('standard', String(parsedStd));
+      }
     }
     if (board) {
       formData.append('board', board);
@@ -223,22 +233,17 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-heading font-semibold text-ink/80 mb-1">
-                Curriculum Board
-              </label>
-              <select
+              <SearchableSelect
+                id="upload-board"
+                label="Board / University / Exam Body"
                 value={board}
-                onChange={(e) => setBoard(e.target.value)}
-                className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-surface text-ink focus:outline-none focus:border-forest"
-              >
-                <option value="">Not Specified (Optional)</option>
-                <option value="NCERT">NCERT</option>
-                <option value="CBSE">CBSE</option>
-                <option value="GSEB">GSEB (Gujarat Board)</option>
-                <option value="ICSE">ICSE</option>
-                <option value="STATE_BOARD">State Board</option>
-                <option value="OTHER">Other Board</option>
-              </select>
+                onChange={setBoard}
+                options={ALL_EDUCATION_BOARDS}
+                placeholder="Not Specified (Optional)"
+                searchPlaceholder="Search board, university, or type custom..."
+                required={false}
+                allowCustom={true}
+              />
             </div>
           </div>
 
@@ -268,21 +273,17 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-heading font-semibold text-ink/80 mb-1">
-                Standard / Class
-              </label>
-              <select
-                value={standard ?? ''}
-                onChange={(e) => setStandard(e.target.value ? Number(e.target.value) : null)}
-                className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-surface text-ink focus:outline-none focus:border-forest"
-              >
-                <option value="">Not Specified (Optional)</option>
-                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((cls) => (
-                  <option key={cls} value={cls}>
-                    Class {cls}
-                  </option>
-                ))}
-              </select>
+              <SearchableSelect
+                id="upload-academic-level"
+                label="Class / Semester / Batch Level"
+                value={academicLevel}
+                onChange={setAcademicLevel}
+                options={ACADEMIC_LEVEL_OPTIONS}
+                placeholder="Not Specified (Optional)"
+                searchPlaceholder="Class 1-12, Sem 1-8, JEE, or custom..."
+                required={false}
+                allowCustom={true}
+              />
             </div>
           </div>
 

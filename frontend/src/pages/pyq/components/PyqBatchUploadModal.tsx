@@ -3,16 +3,16 @@ import { UploadCloud, X, FileText, Trash2, AlertCircle, CheckCircle2, Loader2, D
 import { formatFriendlyApiError, pyqApi, type BatchUploadResult, type PastPaperDocument, type PyqAnalysisReport } from '../../../api/pyq';
 import { useToast } from '../../../context/ToastContext';
 import { PyqMetadataFields } from './PyqMetadataFields';
-import { parseStandardValue } from '../../../constants/educationData';
+import { parseSchoolStandard } from '../../../constants/educationData';
 
 interface PyqBatchUploadModalProps {
   isOpen: boolean;
   isSuperAdmin: boolean;
   existingBoards?: string[];
-  existingStandards?: number[];
+  existingStandards?: string[];
   existingSubjects?: string[];
   existingMediums?: string[];
-  instituteStandards?: number[];
+  instituteStandards?: string[];
   onClose: () => void;
   onUploaded: () => void;
   onReportGenerated?: (report: PyqAnalysisReport) => void;
@@ -43,7 +43,7 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
   const toast = useToast();
   const isAutoNotesFlow = !isSuperAdmin;
   const [board, setBoard] = useState('CBSE');
-  const [standard, setStandard] = useState<string>('10');
+  const [standard, setStandard] = useState<string>('Class 10');
   const [subject, setSubject] = useState('');
   const [medium, setMedium] = useState('English');
   const [isGlobal, setIsGlobal] = useState<boolean>(isSuperAdmin);
@@ -94,11 +94,13 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
       setErrorMsg('Please select or enter the education board.');
       return;
     }
-    const parsedStandard = parseStandardValue(standard);
-    if (parsedStandard === null) {
-      setErrorMsg('Please select a valid Class / Std number (e.g. 8, 9, 10, 11, 12).');
+    const cleanLevel = standard.trim();
+    if (!cleanLevel) {
+      setErrorMsg('Please select or enter a Class, Semester, or Exam level.');
       return;
     }
+    const parsedStd = parseSchoolStandard(cleanLevel);
+    const resolvedAcademicLevel = parsedStd !== null ? `Class ${parsedStd}` : cleanLevel;
     if (!subject.trim()) {
       setErrorMsg('Please select or enter the subject name (e.g. Science, Physics, Mathematics).');
       return;
@@ -108,10 +110,12 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
       return;
     }
 
+    const normInst = (instituteStandards || []).map((x) => x.trim().toLowerCase());
     const canPublishThisClass =
       isSuperAdmin ||
       instituteStandards === undefined ||
-      instituteStandards.includes(parsedStandard);
+      normInst.includes(resolvedAcademicLevel.toLowerCase()) ||
+      normInst.includes(cleanLevel.toLowerCase());
 
     const imageCount = items.filter((it) => /\.(jpe?g|png|webp)$/i.test(it.file.name)).length;
     const shouldCombinePhotos = imageCount >= 2 && combineImages;
@@ -119,7 +123,10 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
     const buildFormData = (batchItems: QueuedFileItem[], combineFlag: boolean) => {
       const fd = new FormData();
       fd.append('board', board.trim() || 'CBSE');
-      fd.append('standard', String(parsedStandard));
+      if (parsedStd !== null) {
+        fd.append('standard', String(parsedStd));
+      }
+      fd.append('academic_level', resolvedAcademicLevel);
       fd.append('subject', subject.trim());
       fd.append('medium', medium.trim() || 'English');
       fd.append('is_global', String(isGlobal && isSuperAdmin));
@@ -192,7 +199,8 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
         generatedReport = await pyqApi.analyzePapers(
           {
             board: board.trim() || 'CBSE',
-            standard: parsedStandard,
+            standard: parsedStd,
+            academic_level: resolvedAcademicLevel,
             subject: subject.trim(),
             medium: medium.trim() || 'English',
             include_global_stock: includeGlobalStock,
@@ -479,47 +487,33 @@ export const PyqBatchUploadModal: React.FC<PyqBatchUploadModalProps> = ({
                   />
                   <span className="font-medium text-ink">Textbook Enrich</span>
                 </label>
-                <label
-                  className={`flex items-center gap-2 p-2 rounded-card border border-border bg-bg/60 ${
+                {(() => {
+                  const cleanLvl = standard.trim();
+                  const pStd = parseSchoolStandard(cleanLvl);
+                  const normInst = (instituteStandards || []).map((x) => x.trim().toLowerCase());
+                  const levelAllowed =
                     instituteStandards === undefined ||
-                    (() => {
-                      const s = parseStandardValue(standard);
-                      return s !== null && instituteStandards.includes(s);
-                    })()
-                      ? 'cursor-pointer'
-                      : 'opacity-70'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={
-                      publishNow &&
-                      (instituteStandards === undefined ||
-                        (() => {
-                          const s = parseStandardValue(standard);
-                          return s !== null && instituteStandards.includes(s);
-                        })())
-                    }
-                    disabled={
-                      instituteStandards !== undefined &&
-                      (() => {
-                        const s = parseStandardValue(standard);
-                        return s === null || !instituteStandards.includes(s);
-                      })()
-                    }
-                    onChange={(e) => setPublishNow(e.target.checked)}
-                    className="accent-forest w-3.5 h-3.5 shrink-0"
-                  />
-                  <span className="font-medium text-ink">
-                    {instituteStandards !== undefined &&
-                    (() => {
-                      const s = parseStandardValue(standard);
-                      return s !== null && !instituteStandards.includes(s);
-                    })()
-                      ? 'Draft Only (Class not in institute)'
-                      : 'Publish Notes Now'}
-                  </span>
-                </label>
+                    (cleanLvl !== '' && normInst.includes(cleanLvl.toLowerCase())) ||
+                    (pStd !== null && normInst.includes(`class ${pStd}`));
+                  return (
+                    <label
+                      className={`flex items-center gap-2 p-2 rounded-card border border-border bg-bg/60 ${
+                        levelAllowed ? 'cursor-pointer' : 'opacity-70'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={publishNow && levelAllowed}
+                        disabled={!levelAllowed}
+                        onChange={(e) => setPublishNow(e.target.checked)}
+                        className="accent-forest w-3.5 h-3.5 shrink-0"
+                      />
+                      <span className="font-medium text-ink">
+                        {!levelAllowed ? 'Draft Only (Level not in institute)' : 'Publish Notes Now'}
+                      </span>
+                    </label>
+                  );
+                })()}
               </div>
             </div>
           )}

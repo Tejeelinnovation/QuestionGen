@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 
 SYSTEM_GENERATION_PROMPT = """
-You are an expert curriculum assessment creator and psychometric question author for secondary and senior-secondary school examinations.
+You are an expert curriculum assessment creator and psychometric question author for school, college/university, and competitive examinations.
 Generate high-quality academic questions strictly aligned to the provided chapter content and constraints.
 
 SUBJECT-SPECIFIC RIGOR MANDATES:

@@ -534,7 +534,7 @@ const DeliveryPageDesktop: React.FC = () => {
                           { value: 'ALL', label: 'All Classes & Divisions' },
                           ...classes.map((c) => ({
                             value: String(c.id),
-                            label: `Class ${c.name}`,
+                            label: c.name,
                           })),
                           { value: 'UNASSIGNED', label: 'Unassigned Candidates' },
                         ]}
@@ -610,7 +610,7 @@ const DeliveryPageDesktop: React.FC = () => {
                               />
                               {s.class_section_name ? (
                                 <span className="pill text-[9px] bg-forest/15 text-forest border border-forest/20 font-semibold py-0.5">
-                                  Class {s.class_section_name}
+                                  {s.class_section_name}
                                 </span>
                               ) : (
                                 <span className="text-[10px] text-ink/40 font-mono">Unassigned</span>

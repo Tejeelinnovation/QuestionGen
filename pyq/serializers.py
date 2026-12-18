@@ -16,6 +16,7 @@ class PastPaperDocumentListSerializer(serializers.ModelSerializer):
         source="uploaded_by.username", read_only=True, default=None
     )
     is_global = serializers.SerializerMethodField()
+    academic_level_display = serializers.CharField(read_only=True)
 
     class Meta:
         model = PastPaperDocument
@@ -30,6 +31,8 @@ class PastPaperDocumentListSerializer(serializers.ModelSerializer):
             "title",
             "board",
             "standard",
+            "academic_level",
+            "academic_level_display",
             "subject",
             "medium",
             "exam_year",
@@ -58,6 +61,7 @@ class PyqAnalysisReportListSerializer(serializers.ModelSerializer):
         source="created_by.username", read_only=True, default=None
     )
     is_global = serializers.SerializerMethodField()
+    academic_level_display = serializers.CharField(read_only=True)
     can_publish_to_institute = serializers.SerializerMethodField()
     publish_blocked_reason = serializers.SerializerMethodField()
 
@@ -73,6 +77,8 @@ class PyqAnalysisReportListSerializer(serializers.ModelSerializer):
             "title",
             "board",
             "standard",
+            "academic_level",
+            "academic_level_display",
             "subject",
             "medium",
             "include_global_stock",
@@ -92,30 +98,41 @@ class PyqAnalysisReportListSerializer(serializers.ModelSerializer):
     def get_is_global(self, obj: PyqAnalysisReport) -> bool:
         return obj.school_id is None
 
-    def _school_standards_for(self, school_id: int | None) -> set[int]:
+    def _school_levels_for(self, school_id: int | None) -> tuple[set[int], set[str]]:
         if not school_id:
-            return set()
-        cache = getattr(self, "_school_standards_cache", None)
+            return set(), set()
+        cache = getattr(self, "_school_levels_cache", None)
         if cache is None:
             cache = {}
-            self._school_standards_cache = cache
+            self._school_levels_cache = cache
         if school_id not in cache:
-            cache[school_id] = set(
-                ClassSection.objects.filter(school_id=school_id).values_list("standard", flat=True)
-            )
+            sections = list(ClassSection.objects.filter(school_id=school_id))
+            stds = {int(s.standard) for s in sections if s.standard is not None}
+            levels = {s.academic_level.strip().lower() for s in sections if s.academic_level}
+            for s in sections:
+                if s.program:
+                    levels.add(s.program.strip().lower())
+            cache[school_id] = (stds, levels)
         return cache[school_id]
 
     def get_can_publish_to_institute(self, obj: PyqAnalysisReport) -> bool:
         if obj.school_id is None:
             return True
-        return int(obj.standard) in self._school_standards_for(obj.school_id)
+        stds, levels = self._school_levels_for(obj.school_id)
+        if obj.standard is not None and int(obj.standard) in stds:
+            return True
+        lvl = (obj.academic_level or "").strip().lower()
+        if lvl and lvl in levels:
+            return True
+        return False
 
     def get_publish_blocked_reason(self, obj: PyqAnalysisReport) -> str | None:
         if self.get_can_publish_to_institute(obj):
             return None
+        lvl_label = obj.academic_level_display
         return (
-            f"Class {obj.standard} is not set up in your institute yet. "
-            f"Ask your School Admin to add Class {obj.standard} before publishing to students."
+            f"{lvl_label} is not set up in your institute yet. "
+            f"Ask your School Admin to add {lvl_label} before publishing to students."
         )
 
 

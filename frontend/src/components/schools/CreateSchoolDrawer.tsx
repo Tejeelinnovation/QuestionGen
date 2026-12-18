@@ -5,7 +5,12 @@ import type { School, SchoolCreateInput } from '../../types';
 import { X, Building2, UserPlus, Check, AlertCircle, Eye, EyeOff } from 'lucide-react';
 import { SearchableSelect } from '../ui/searchable-select';
 import { PhoneInput } from '../ui/phone-input';
-import { INDIAN_BOARDS, INDIAN_CURRICULA } from '../../constants/educationData';
+import {
+  ALL_EDUCATION_BOARDS,
+  ALL_CURRICULA,
+  INSTITUTION_TYPE_OPTIONS,
+  type InstitutionType,
+} from '../../constants/educationData';
 
 interface CreateSchoolDrawerProps {
   isOpen: boolean;
@@ -21,6 +26,7 @@ export const CreateSchoolDrawer: React.FC<CreateSchoolDrawerProps> = ({
   const toast = useToast();
   // School Details
   const [name, setName] = useState('');
+  const [institutionType, setInstitutionType] = useState<InstitutionType>('SCHOOL');
   const [board, setBoard] = useState('');
   const [curriculum, setCurriculum] = useState('');
   const [maxStudents, setMaxStudents] = useState<number>(500);
@@ -102,6 +108,7 @@ export const CreateSchoolDrawer: React.FC<CreateSchoolDrawerProps> = ({
     // Build unified payload
     const payload: SchoolCreateInput = {
       name: trimmedName,
+      institution_type: institutionType,
       max_students: Number(maxStudents) > 0 ? Number(maxStudents) : 500,
       max_teachers: Number(maxTeachers) > 0 ? Number(maxTeachers) : 50,
       question_bank_enabled: questionBankEnabled,
@@ -232,7 +239,7 @@ export const CreateSchoolDrawer: React.FC<CreateSchoolDrawerProps> = ({
                 id="school-name"
                 type="text"
                 required
-                placeholder="e.g. Greenwood High or Apex Coaching Institute"
+                placeholder="e.g. Greenwood High, NIT Engineering College, or Apex JEE Academy"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 disabled={isSubmitting}
@@ -240,28 +247,58 @@ export const CreateSchoolDrawer: React.FC<CreateSchoolDrawerProps> = ({
               />
             </div>
 
+            {/* Institution Type */}
+            <div className="space-y-1.5">
+              <label className="block font-heading text-xs font-semibold uppercase tracking-wider text-ink">
+                Institution Track
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {INSTITUTION_TYPE_OPTIONS.map((opt) => {
+                  const active = institutionType === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={() => setInstitutionType(opt.value)}
+                      className={`p-2 rounded-card border text-left transition-all cursor-pointer ${
+                        active
+                          ? 'border-forest bg-forest/10 text-forest ring-1 ring-forest/30'
+                          : 'border-border bg-bg text-ink/75 hover:bg-surface'
+                      }`}
+                    >
+                      <div className="text-[11px] font-heading font-bold truncate">{opt.label}</div>
+                      <div className="text-[9px] text-ink/55 line-clamp-1">{opt.description}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Academic & Curriculum Configuration (Optional) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
               <SearchableSelect
                 id="school-board"
-                label="Education Board (Optional)"
+                label="Board / University / Exam Body (Optional)"
                 value={board}
                 onChange={setBoard}
-                options={INDIAN_BOARDS}
-                placeholder="Select Indian board (Optional)..."
+                options={ALL_EDUCATION_BOARDS}
+                placeholder="Select board, university, or type custom..."
                 disabled={isSubmitting}
                 required={false}
+                allowCustom={true}
               />
 
               <SearchableSelect
                 id="school-curriculum"
-                label="Default Curriculum (Optional)"
+                label="Default Curriculum / Pattern (Optional)"
                 value={curriculum}
                 onChange={setCurriculum}
-                options={INDIAN_CURRICULA}
-                placeholder="Select curriculum (Optional)..."
+                options={ALL_CURRICULA}
+                placeholder="Select curriculum or type custom..."
                 disabled={isSubmitting}
                 required={false}
+                allowCustom={true}
               />
             </div>
 

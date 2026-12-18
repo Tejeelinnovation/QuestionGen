@@ -115,11 +115,44 @@ def _accessible_papers_qs(user):
     return qs.filter(school__isnull=True)
 
 
-def _school_has_standard(school_id: int | None, standard: int) -> bool:
-    """Return True if the school has at least one ClassSection for `standard`."""
+def _parse_pyq_level(raw_standard, raw_academic_level=None) -> tuple[int | None, str]:
+    """
+    Resolve (standard: int | None, academic_level: str) from request payload.
+    Supports School ('10', 'Class 10'), College ('B.Tech CSE - Sem 3'),
+    Coaching ('JEE', 'NEET', 'GATE'), or custom strings.
+    """
+    import re
+    lvl_str = str(raw_academic_level or "").strip()
+    std_str = str(raw_standard).strip() if raw_standard not in (None, "", "null", "None") else ""
+
+    candidate = lvl_str or std_str
+    if not candidate:
+        return 10, "Class 10"
+
+    m = re.match(r"^(?:class|std\.?|standard|grade)?\s*([1-9]|1[0-2])$", candidate, re.IGNORECASE)
+    if m:
+        num = int(m.group(1))
+        return num, f"Class {num}"
+
+    if candidate.isdigit():
+        num = int(candidate)
+        return num, f"Class {num}"
+
+    return None, candidate[:120]
+
+
+def _school_has_level(school_id: int | None, standard: int | None, academic_level: str = "") -> bool:
+    """Return True if the school has at least one ClassSection matching `standard` or `academic_level`."""
     if not school_id:
         return False
-    return ClassSection.objects.filter(school_id=school_id, standard=standard).exists()
+    if standard is not None and ClassSection.objects.filter(school_id=school_id, standard=standard).exists():
+        return True
+    lvl = (academic_level or "").strip().lower()
+    if lvl:
+        for sec in ClassSection.objects.filter(school_id=school_id):
+            if sec.academic_level.strip().lower() == lvl or (sec.program and sec.program.strip().lower() == lvl):
+                return True
+    return False
 
 
 def _accessible_reports_qs(user):
@@ -128,23 +161,29 @@ def _accessible_reports_qs(user):
         return qs
     if _can_manage_pyq(user):
         return qs.filter(Q(school_id=user.school_id) | Q(school__isnull=True))
-    # Students (view-only users) see PUBLISHED reports strictly matching their class/institute standards
     base = qs.filter(
         Q(school_id=user.school_id) | Q(school__isnull=True),
         status=PyqReportStatus.PUBLISHED,
     )
-    student_cls_std = (
-        getattr(user.class_section, "standard", None)
-        if getattr(user, "class_section_id", None)
-        else None
-    )
-    if student_cls_std is not None:
-        return base.filter(standard=student_cls_std)
+    if getattr(user, "class_section_id", None) and user.class_section:
+        sec = user.class_section
+        if sec.standard is not None:
+            return base.filter(standard=sec.standard)
+        lvl_q = Q(academic_level__iexact=sec.academic_level)
+        if sec.program:
+            lvl_q |= Q(academic_level__iexact=sec.program)
+        return base.filter(lvl_q)
     if user.school_id:
-        institute_standards = list(
-            ClassSection.objects.filter(school_id=user.school_id).values_list("standard", flat=True)
-        )
-        return base.filter(standard__in=institute_standards)
+        sections = list(ClassSection.objects.filter(school_id=user.school_id))
+        institute_standards = [s.standard for s in sections if s.standard is not None]
+        institute_levels = [s.academic_level for s in sections if s.academic_level]
+        q_filter = Q()
+        if institute_standards:
+            q_filter |= Q(standard__in=institute_standards)
+        for lvl in institute_levels:
+            q_filter |= Q(academic_level__iexact=lvl)
+        if q_filter:
+            return base.filter(q_filter)
     return base.none()
 
 
@@ -161,17 +200,25 @@ class PastPaperListView(APIView):
         qs = _accessible_papers_qs(request.user).defer("questions_json").order_by("-created_at", "-exam_year")
         board = request.query_params.get("board")
         standard = request.query_params.get("standard")
+        academic_level = request.query_params.get("academic_level")
         subject = request.query_params.get("subject")
         medium = request.query_params.get("medium")
         scope = request.query_params.get("scope")
 
         if board:
             qs = qs.filter(board__iexact=board.strip())
-        if standard:
+        if academic_level and academic_level.upper() != "ALL":
+            lvl = academic_level.strip()
+            parsed_std, _ = _parse_pyq_level(None, lvl)
+            if parsed_std is not None:
+                qs = qs.filter(Q(standard=parsed_std) | Q(academic_level__iexact=lvl))
+            else:
+                qs = qs.filter(academic_level__iexact=lvl)
+        elif standard:
             try:
                 qs = qs.filter(standard=int(standard))
             except ValueError:
-                pass
+                qs = qs.filter(academic_level__iexact=standard.strip())
         if subject:
             qs = qs.filter(subject__icontains=subject.strip())
         if medium:
@@ -377,10 +424,10 @@ class PastPaperBatchUploadView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        try:
-            standard = int(request.data.get("standard") or 10)
-        except (TypeError, ValueError):
-            return Response({"detail": "Invalid class/standard."}, status=status.HTTP_400_BAD_REQUEST)
+        standard, academic_level = _parse_pyq_level(
+            request.data.get("standard"),
+            request.data.get("academic_level"),
+        )
 
         # Optional per-file year overrides (JSON array or comma-separated)
         raw_years = request.data.get("years")
@@ -470,7 +517,7 @@ class PastPaperBatchUploadView(APIView):
                     file_bytes,
                     fname,
                     board=board,
-                    standard=standard,
+                    standard=standard if standard is not None else academic_level,
                     subject=subject,
                     medium=medium,
                     exam_year=exam_year,
@@ -504,7 +551,7 @@ class PastPaperBatchUploadView(APIView):
                 existing_hashes.add(c_hash)
 
             clean_base = os.path.splitext(os.path.basename(fname))[0].replace("_", " ").strip()
-            title = f"{board} Class {standard} {subject} ({exam_year})"
+            title = f"{board} {academic_level} {subject} ({exam_year})"
             if clean_base and str(exam_year) not in clean_base:
                 title = f"{title} — {clean_base[:60]}"
 
@@ -515,6 +562,7 @@ class PastPaperBatchUploadView(APIView):
                 title=title[:255],
                 board=board,
                 standard=standard,
+                academic_level=academic_level,
                 subject=subject,
                 medium=medium,
                 exam_year=exam_year,
@@ -536,6 +584,7 @@ class PastPaperBatchUploadView(APIView):
                     "count": len(created_docs),
                     "board": board,
                     "standard": standard,
+                    "academic_level": academic_level,
                     "subject": subject,
                     "is_global": target_school is None,
                 },
@@ -596,7 +645,10 @@ class PastPaperImportVersionView(APIView):
         extracted = extract_past_paper_from_paper_version(pv)
         book = pv.paper.chapter.book if pv.paper.chapter_id else None
         board = (request.data.get("board") or (book.board if book else "") or "CBSE").strip()
-        standard = int(request.data.get("standard") or 10)
+        standard, academic_level = _parse_pyq_level(
+            request.data.get("standard"),
+            request.data.get("academic_level") or (book.grade if book else ""),
+        )
         subject = (
             request.data.get("subject")
             or (pv.paper.subjects[0] if pv.paper.subjects else "")
@@ -614,6 +666,7 @@ class PastPaperImportVersionView(APIView):
             title=f"{pv.paper.title} (v{pv.version_label})",
             board=board,
             standard=standard,
+            academic_level=academic_level,
             subject=subject,
             medium=medium,
             exam_year=exam_year,
@@ -640,14 +693,22 @@ class PyqReportListView(APIView):
         qs = _accessible_reports_qs(request.user)
         board = request.query_params.get("board")
         standard = request.query_params.get("standard")
+        academic_level = request.query_params.get("academic_level")
         subject = request.query_params.get("subject")
         if board:
             qs = qs.filter(board__iexact=board.strip())
-        if standard:
+        if academic_level and academic_level.upper() != "ALL":
+            lvl = academic_level.strip()
+            parsed_std, _ = _parse_pyq_level(None, lvl)
+            if parsed_std is not None:
+                qs = qs.filter(Q(standard=parsed_std) | Q(academic_level__iexact=lvl))
+            else:
+                qs = qs.filter(academic_level__iexact=lvl)
+        elif standard:
             try:
                 qs = qs.filter(standard=int(standard))
             except ValueError:
-                pass
+                qs = qs.filter(academic_level__iexact=standard.strip())
         if subject:
             qs = qs.filter(subject__icontains=subject.strip())
 
@@ -676,10 +737,10 @@ class PyqReportAnalyzeView(APIView):
         board = (request.data.get("board") or "CBSE").strip()
         subject = (request.data.get("subject") or "").strip()
         medium = (request.data.get("medium") or "English").strip()
-        try:
-            standard = int(request.data.get("standard") or 10)
-        except (TypeError, ValueError):
-            return Response({"detail": "Invalid class/standard."}, status=status.HTTP_400_BAD_REQUEST)
+        standard, academic_level = _parse_pyq_level(
+            request.data.get("standard"),
+            request.data.get("academic_level"),
+        )
 
         if not subject:
             return Response({"detail": "Subject is required for analysis."}, status=status.HTTP_400_BAD_REQUEST)
@@ -694,10 +755,13 @@ class PyqReportAnalyzeView(APIView):
         else:
             qs = qs.filter(
                 board__iexact=board,
-                standard=standard,
                 subject__icontains=subject,
                 medium__iexact=medium,
             )
+            if standard is not None:
+                qs = qs.filter(Q(standard=standard) | Q(academic_level__iexact=academic_level))
+            else:
+                qs = qs.filter(academic_level__iexact=academic_level)
             if not include_global and request.user.school_id:
                 qs = qs.filter(school_id=request.user.school_id)
 
@@ -706,7 +770,7 @@ class PyqReportAnalyzeView(APIView):
             return Response(
                 {
                     "detail": (
-                        f"No past papers found for {board} Class {standard} {subject} ({medium}). "
+                        f"No past papers found for {board} {academic_level} {subject} ({medium}). "
                         "Upload past papers first or include Global Board Stock."
                     )
                 },
@@ -722,7 +786,8 @@ class PyqReportAnalyzeView(APIView):
             analysis = analyze_past_papers(
                 papers,
                 board=board,
-                standard=standard,
+                standard=standard if standard is not None else academic_level,
+                academic_level=academic_level,
                 subject=subject,
                 medium=medium,
                 school_id=target_school.id if target_school else None,
@@ -739,7 +804,7 @@ class PyqReportAnalyzeView(APIView):
         if req_status not in {PyqReportStatus.DRAFT, PyqReportStatus.PUBLISHED}:
             req_status = PyqReportStatus.PUBLISHED
         if req_status == PyqReportStatus.PUBLISHED and not _is_super_admin(request.user):
-            if not _school_has_standard(target_school.id if target_school else None, standard):
+            if not _school_has_level(target_school.id if target_school else None, standard, academic_level):
                 req_status = PyqReportStatus.DRAFT
 
         years_lbl = (
@@ -748,7 +813,7 @@ class PyqReportAnalyzeView(APIView):
             else (str(analysis["years_covered"][0]) if analysis["years_covered"] else "PYQ")
         )
         title = (
-            request.data.get("title") or f"{board} Class {standard} {subject} ({years_lbl}) Revision Notes"
+            request.data.get("title") or f"{board} {academic_level} {subject} ({years_lbl}) Revision Notes"
         ).strip()
 
         report = PyqAnalysisReport.objects.create(
@@ -757,6 +822,7 @@ class PyqReportAnalyzeView(APIView):
             title=title[:255],
             board=board,
             standard=standard,
+            academic_level=academic_level,
             subject=subject,
             medium=medium,
             include_global_stock=include_global,
@@ -822,13 +888,14 @@ class PyqReportDetailView(APIView):
                 if (
                     new_st == PyqReportStatus.PUBLISHED
                     and not _is_super_admin(request.user)
-                    and not _school_has_standard(report.school_id, report.standard)
+                    and not _school_has_level(report.school_id, report.standard, report.academic_level)
                 ):
+                    lvl_label = report.academic_level_display
                     return Response(
                         {
                             "detail": (
-                                f"Cannot publish to students: Class {report.standard} is not added to your institute yet. "
-                                f"Ask your School Admin to add Class {report.standard} before publishing."
+                                f"Cannot publish to students: {lvl_label} is not added to your institute yet. "
+                                f"Ask your School Admin to add {lvl_label} before publishing."
                             )
                         },
                         status=status.HTTP_400_BAD_REQUEST,

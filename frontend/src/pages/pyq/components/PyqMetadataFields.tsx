@@ -1,9 +1,8 @@
 import React, { useMemo } from 'react';
 import {
-  PYQ_BOARD_OPTIONS,
+  ACADEMIC_LEVEL_OPTIONS,
+  ALL_PYQ_BOARD_OPTIONS,
   PYQ_LANGUAGE_OPTIONS,
-  PYQ_STANDARD_OPTIONS,
-  parseStandardValue,
   type SelectOption,
 } from '../../../constants/educationData';
 import { SearchableSelect } from '../../../components/ui/searchable-select';
@@ -20,7 +19,7 @@ interface PyqMetadataFieldsProps {
   medium: string;
   onMediumChange: (value: string) => void;
   existingBoards?: string[];
-  existingStandards?: number[];
+  existingStandards?: string[];
   existingSubjects?: string[];
   existingMediums?: string[];
   disabled?: boolean;
@@ -67,16 +66,15 @@ export const PyqMetadataFields: React.FC<PyqMetadataFieldsProps> = ({
   disabled = false,
 }) => {
   const boardOptions = useMemo(
-    () => mergeDynamicOptions(PYQ_BOARD_OPTIONS, existingBoards),
+    () => mergeDynamicOptions(ALL_PYQ_BOARD_OPTIONS, existingBoards),
     [existingBoards]
   );
 
   const standardOptions = useMemo(
     () =>
       mergeDynamicOptions(
-        PYQ_STANDARD_OPTIONS,
-        existingStandards.map((s) => String(s)),
-        (val) => `Class ${val} (Std ${val})`
+        ACADEMIC_LEVEL_OPTIONS,
+        existingStandards.map((s) => String(s))
       ),
     [existingStandards]
   );
@@ -87,8 +85,7 @@ export const PyqMetadataFields: React.FC<PyqMetadataFieldsProps> = ({
   );
 
   const handleStandardSelect = (val: string) => {
-    const parsed = parseStandardValue(val);
-    onStandardChange(parsed !== null ? String(parsed) : val.trim());
+    onStandardChange(val.trim());
   };
 
   return (
@@ -100,37 +97,37 @@ export const PyqMetadataFields: React.FC<PyqMetadataFieldsProps> = ({
         >
           Board *
         </label>
-        <SearchableSelect
-          id={`${idPrefix}-board`}
-          value={board}
-          onChange={onBoardChange}
-          options={boardOptions}
-          placeholder="Select or add board..."
-          searchPlaceholder="Search board or type custom name..."
-          disabled={disabled}
-          required={true}
-          allowCustom={true}
-        />
-      </div>
+          <SearchableSelect
+            id={`${idPrefix}-board`}
+            value={board}
+            onChange={onBoardChange}
+            options={boardOptions}
+            placeholder="Select or add board / university..."
+            searchPlaceholder="Search board, university, or type custom..."
+            disabled={disabled}
+            required={true}
+            allowCustom={true}
+          />
+        </div>
 
-      <div className="space-y-1">
-        <label
-          htmlFor={`${idPrefix}-standard-trigger`}
-          className="text-[11px] font-heading font-semibold text-ink block"
-        >
-          Class / Std *
-        </label>
-        <SearchableSelect
-          id={`${idPrefix}-standard`}
-          value={standard}
-          onChange={handleStandardSelect}
-          options={standardOptions}
-          placeholder="Select or enter class..."
-          searchPlaceholder="Search class (1-12) or enter number..."
-          disabled={disabled}
-          required={true}
-          allowCustom={true}
-        />
+        <div className="space-y-1">
+          <label
+            htmlFor={`${idPrefix}-standard-trigger`}
+            className="text-[11px] font-heading font-semibold text-ink block"
+          >
+            Class / Semester / Exam *
+          </label>
+          <SearchableSelect
+            id={`${idPrefix}-standard`}
+            value={standard}
+            onChange={handleStandardSelect}
+            options={standardOptions}
+            placeholder="Class 10, Sem 3, JEE, or custom..."
+            searchPlaceholder="Class 1-12, Sem 1-8, JEE, or type custom..."
+            disabled={disabled}
+            required={true}
+            allowCustom={true}
+          />
       </div>
 
       <div className="space-y-1">

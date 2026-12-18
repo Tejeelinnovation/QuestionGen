@@ -65,7 +65,14 @@ class PastPaperDocument(TimestampedModel):
     )
     title = models.CharField(max_length=255)
     board = models.CharField(max_length=100, default="CBSE", db_index=True)
-    standard = models.PositiveSmallIntegerField(default=10, db_index=True)
+    standard = models.PositiveSmallIntegerField(null=True, blank=True, default=10, db_index=True)
+    academic_level = models.CharField(
+        max_length=120,
+        blank=True,
+        default="",
+        db_index=True,
+        help_text="Flexible academic level/program (e.g. 'Class 10', 'B.Tech CSE - Sem 3', 'JEE', 'GATE').",
+    )
     subject = models.CharField(max_length=120, db_index=True)
     medium = models.CharField(max_length=60, default="English", db_index=True)
     exam_year = models.PositiveSmallIntegerField(db_index=True)
@@ -100,9 +107,17 @@ class PastPaperDocument(TimestampedModel):
             ),
         ]
 
+    @property
+    def academic_level_display(self) -> str:
+        if self.academic_level and self.academic_level.strip():
+            return self.academic_level.strip()
+        if self.standard is not None:
+            return f"Class {self.standard}"
+        return "General"
+
     def __str__(self) -> str:
         scope = self.school.name if self.school_id else "Global"
-        return f"[{scope}] {self.board} Class {self.standard} {self.subject} ({self.exam_year})"
+        return f"[{scope}] {self.board} {self.academic_level_display} {self.subject} ({self.exam_year})"
 
 
 class PyqAnalysisReport(TimestampedModel):
@@ -128,7 +143,14 @@ class PyqAnalysisReport(TimestampedModel):
     )
     title = models.CharField(max_length=255)
     board = models.CharField(max_length=100, default="CBSE", db_index=True)
-    standard = models.PositiveSmallIntegerField(default=10, db_index=True)
+    standard = models.PositiveSmallIntegerField(null=True, blank=True, default=10, db_index=True)
+    academic_level = models.CharField(
+        max_length=120,
+        blank=True,
+        default="",
+        db_index=True,
+        help_text="Flexible academic level/program (e.g. 'Class 10', 'B.Tech CSE - Sem 3', 'JEE', 'GATE').",
+    )
     subject = models.CharField(max_length=120, db_index=True)
     medium = models.CharField(max_length=60, default="English", db_index=True)
     include_global_stock = models.BooleanField(default=True)
@@ -158,6 +180,14 @@ class PyqAnalysisReport(TimestampedModel):
                 name="pyq_report_scope_idx",
             ),
         ]
+
+    @property
+    def academic_level_display(self) -> str:
+        if self.academic_level and self.academic_level.strip():
+            return self.academic_level.strip()
+        if self.standard is not None:
+            return f"Class {self.standard}"
+        return "General"
 
     def __str__(self) -> str:
         return f"{self.title} ({self.papers_analyzed_count} papers)"

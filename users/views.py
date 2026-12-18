@@ -195,6 +195,14 @@ class MeView(APIView):
                 current_config["curriculum"] = (new_curriculum or "").strip()
                 updated_school = True
                 updated_keys.append("school_curriculum")
+            if "school_institution_type" in request.data or "institution_type" in request.data:
+                raw_inst = str(
+                    request.data.get("school_institution_type", request.data.get("institution_type", ""))
+                ).strip().upper()
+                if raw_inst in {"SCHOOL", "COLLEGE", "COACHING", "HYBRID"}:
+                    user.school.institution_type = raw_inst
+                    user.school.save(update_fields=["institution_type"])
+                    updated_keys.append("school_institution_type")
             if updated_school:
                 user.school.config = current_config
                 user.school.save(update_fields=["config"])

@@ -3,19 +3,19 @@ import { Sparkles, X, Loader2, AlertCircle, BookOpen, Database } from 'lucide-re
 import { formatFriendlyApiError, pyqApi, type PyqAnalysisReport } from '../../../api/pyq';
 import { useToast } from '../../../context/ToastContext';
 import { PyqMetadataFields } from './PyqMetadataFields';
-import { parseStandardValue } from '../../../constants/educationData';
+import { parseSchoolStandard } from '../../../constants/educationData';
 
 interface PyqAnalyzeModalProps {
   isOpen: boolean;
   isSuperAdmin: boolean;
   defaultBoard?: string;
-  defaultStandard?: number;
+  defaultStandard?: string;
   defaultSubject?: string;
   existingBoards?: string[];
-  existingStandards?: number[];
+  existingStandards?: string[];
   existingSubjects?: string[];
   existingMediums?: string[];
-  instituteStandards?: number[];
+  instituteStandards?: string[];
   onClose: () => void;
   onAnalyzed: (report: PyqAnalysisReport) => void;
 }
@@ -28,7 +28,7 @@ export const PyqAnalyzeModal: React.FC<PyqAnalyzeModalProps> = (props) => {
 const PyqAnalyzeModalContent: React.FC<PyqAnalyzeModalProps> = ({
   isSuperAdmin,
   defaultBoard = 'CBSE',
-  defaultStandard = 10,
+  defaultStandard = 'Class 10',
   defaultSubject = '',
   existingBoards = [],
   existingStandards = [],
@@ -40,7 +40,7 @@ const PyqAnalyzeModalContent: React.FC<PyqAnalyzeModalProps> = ({
 }) => {
   const toast = useToast();
   const [board, setBoard] = useState(defaultBoard || 'CBSE');
-  const [standard, setStandard] = useState<string>(String(defaultStandard || 10));
+  const [standard, setStandard] = useState<string>(String(defaultStandard || 'Class 10'));
   const [subject, setSubject] = useState(defaultSubject || '');
   const [medium, setMedium] = useState('English');
   const [title, setTitle] = useState('');
@@ -58,26 +58,29 @@ const PyqAnalyzeModalContent: React.FC<PyqAnalyzeModalProps> = ({
       setErrorMsg('Please select or enter the education board.');
       return;
     }
-    const parsedStandard = parseStandardValue(standard);
-    if (parsedStandard === null) {
-      setErrorMsg('Please select a valid Class / Std number (e.g. 8, 9, 10, 11, 12).');
+    const cleanLevel = standard.trim();
+    if (!cleanLevel) {
+      setErrorMsg('Please select or enter a Class, Semester, or Exam level.');
       return;
     }
     if (!subject.trim()) {
       setErrorMsg('Subject is required.');
       return;
     }
-    const currentParsedStd = parseStandardValue(standard);
+    const parsedStd = parseSchoolStandard(cleanLevel);
+    const normalizedInstitute = (instituteStandards || []).map((x) => x.trim().toLowerCase());
     const canPublishCurrent =
       isSuperAdmin ||
       instituteStandards === undefined ||
-      (currentParsedStd !== null && instituteStandards.includes(currentParsedStd));
+      normalizedInstitute.includes(cleanLevel.toLowerCase()) ||
+      (parsedStd !== null && normalizedInstitute.includes(`class ${parsedStd}`));
 
     setIsRunning(true);
     try {
       const report = await pyqApi.analyzePapers({
         board: board.trim() || 'CBSE',
-        standard: parsedStandard,
+        standard: parsedStd,
+        academic_level: parsedStd !== null ? `Class ${parsedStd}` : cleanLevel,
         subject: subject.trim(),
         medium: medium.trim() || 'English',
         title: title.trim() || undefined,
@@ -211,11 +214,14 @@ const PyqAnalyzeModalContent: React.FC<PyqAnalyzeModalProps> = ({
             </label>
 
             {(() => {
-              const pStd = parseStandardValue(standard);
+              const cleanLvl = standard.trim();
+              const pStd = parseSchoolStandard(cleanLvl);
+              const normInst = (instituteStandards || []).map((x) => x.trim().toLowerCase());
               const classAllowed =
                 isSuperAdmin ||
                 instituteStandards === undefined ||
-                (pStd !== null && instituteStandards.includes(pStd));
+                (cleanLvl !== '' && normInst.includes(cleanLvl.toLowerCase())) ||
+                (pStd !== null && normInst.includes(`class ${pStd}`));
               return (
                 <label className={`flex items-center justify-between gap-3 p-3 rounded-card border border-border bg-surface-muted/40 ${classAllowed ? 'cursor-pointer' : 'opacity-75'}`}>
                   <div>
@@ -225,7 +231,7 @@ const PyqAnalyzeModalContent: React.FC<PyqAnalyzeModalProps> = ({
                     <span className="block text-[10px] text-ink/60">
                       {classAllowed
                         ? 'Uncheck to save as Draft so teachers can edit summary notes before publishing.'
-                        : `Class ${pStd ?? ''} is not set up in your institute yet — notes will save as Draft only.`}
+                        : `${cleanLvl || 'This level'} is not set up in your institute yet — notes will save as Draft only.`}
                     </span>
                   </div>
                   <input

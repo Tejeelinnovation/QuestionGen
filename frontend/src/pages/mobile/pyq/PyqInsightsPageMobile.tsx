@@ -141,7 +141,7 @@ export const PyqInsightsPageMobile: React.FC = () => {
               }`}
             >
               <span className="font-mono text-[10px] font-bold text-forest">
-                {rep.board} • Class {rep.standard} • {rep.is_global ? 'Global' : 'School'}
+                {rep.board} • {rep.academic_level_display || rep.academic_level || `Class ${rep.standard}`} • {rep.is_global ? 'Global' : 'School'}
               </span>
               <p className="font-heading font-bold text-sm text-ink mt-0.5">{rep.title}</p>
               <p className="text-[11px] font-mono text-ink/60 mt-1">
@@ -280,7 +280,7 @@ export const PyqInsightsPageMobile: React.FC = () => {
         isOpen={isAnalyzeOpen}
         isSuperAdmin={ws.isSuperAdmin}
         defaultBoard={ws.boardFilter !== 'ALL' ? ws.boardFilter : 'CBSE'}
-        defaultStandard={ws.standardFilter !== 'ALL' ? Number(ws.standardFilter) : 10}
+        defaultStandard={ws.standardFilter !== 'ALL' ? ws.standardFilter : 'Class 10'}
         defaultSubject={ws.subjectSearch}
         existingBoards={ws.distinctBoards}
         existingStandards={ws.distinctStandards}

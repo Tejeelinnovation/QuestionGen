@@ -105,7 +105,7 @@ export const PyqReportViewer: React.FC<PyqReportViewerProps> = ({
           <div className="space-y-2">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="px-2.5 py-0.5 rounded-pill bg-forest/10 border border-forest/20 text-forest font-mono text-[11px] font-semibold">
-                {report.board} • Class {report.standard} • {report.subject} ({report.medium})
+                {report.board} • {report.academic_level_display || report.academic_level || `Class ${report.standard}`} • {report.subject} ({report.medium})
               </span>
               {report.textbook_enriched ? (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-pill bg-lime/45 text-ink font-mono text-[10px] font-bold">
@@ -182,7 +182,7 @@ export const PyqReportViewer: React.FC<PyqReportViewerProps> = ({
                   disabled={report.status !== 'PUBLISHED' && report.can_publish_to_institute === false}
                   title={
                     report.status !== 'PUBLISHED' && report.can_publish_to_institute === false
-                      ? (report.publish_blocked_reason || `Class ${report.standard} is not in your institute yet.`)
+                      ? (report.publish_blocked_reason || `${report.academic_level_display || report.academic_level || `Class ${report.standard}`} is not in your institute yet.`)
                       : undefined
                   }
                   className="px-3.5 py-2 rounded-pill border border-border bg-surface hover:bg-surface-muted text-ink font-heading font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed"

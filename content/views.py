@@ -156,6 +156,13 @@ INDIAN_BOARDS = [
     "NIOS",
     "IB (International Baccalaureate)",
     "Cambridge (IGCSE)",
+    # College / University & Competitive Bodies
+    "Autonomous / University Syllabus",
+    "UGC / NEP 2020 Higher Education",
+    "AICTE (Engineering & Technical)",
+    "NTA (JEE / NEET / CUET)",
+    "IITs / IISc (GATE / JAM)",
+    "UPSC / State PSC",
     "Other / State Board",
 ]
 

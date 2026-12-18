@@ -3,7 +3,12 @@ import { useAuth } from '../../auth/AuthContext';
 import { authApi } from '../../api/auth';
 import { X, Check, Lock, AlertCircle, Loader2, Building } from 'lucide-react';
 import { SearchableSelect } from '../ui/searchable-select';
-import { INDIAN_BOARDS, INDIAN_CURRICULA } from '../../constants/educationData';
+import {
+  ALL_EDUCATION_BOARDS,
+  ALL_CURRICULA,
+  INSTITUTION_TYPE_OPTIONS,
+  type InstitutionType,
+} from '../../constants/educationData';
 import { MOTION } from '../../lib/motion';
 
 interface EditProfileModalProps {
@@ -22,6 +27,9 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
   const [lastName, setLastName] = useState(user?.last_name || '');
   const [primarySubject, setPrimarySubject] = useState(user?.primary_subject || '');
   const isSchoolAdmin = user?.role_label === 'School Admin';
+  const [institutionType, setInstitutionType] = useState<InstitutionType>(
+    (user?.school_institution_type as InstitutionType) || 'SCHOOL'
+  );
   const [board, setBoard] = useState(user?.school_board || '');
   const [curriculum, setCurriculum] = useState(user?.school_curriculum || '');
   const [isSaving, setIsSaving] = useState(false);
@@ -43,7 +51,13 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
         first_name: firstName.trim(),
         last_name: lastName.trim(),
         ...(isTeacher ? { primary_subject: primarySubject.trim() } : {}),
-        ...(isSchoolAdmin ? { board: board.trim(), curriculum: curriculum.trim() } : {}),
+        ...(isSchoolAdmin
+          ? {
+              board: board.trim(),
+              curriculum: curriculum.trim(),
+              institution_type: institutionType,
+            }
+          : {}),
       });
       await refreshUser();
       setSuccessMsg('Profile updated successfully.');
@@ -144,26 +158,50 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                   Institutional Academic Standards ({user?.school_name || 'School'})
                 </span>
               </div>
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-semibold text-ink/80">
+                  Institution Track
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {INSTITUTION_TYPE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      disabled={isSaving}
+                      onClick={() => setInstitutionType(opt.value)}
+                      className={`px-2 py-1.5 rounded-card border text-left transition-all cursor-pointer ${
+                        institutionType === opt.value
+                          ? 'border-forest bg-forest/10 text-forest ring-1 ring-forest/30'
+                          : 'border-border bg-bg text-ink/75 hover:bg-surface'
+                      }`}
+                    >
+                      <div className="text-[11px] font-heading font-bold truncate">{opt.label}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <SearchableSelect
                   id="profile-school-board"
-                  label="Education Board (Optional)"
+                  label="Board / University / Exam Body"
                   value={board}
                   onChange={setBoard}
-                  options={INDIAN_BOARDS}
-                  placeholder="Select Education Board..."
+                  options={ALL_EDUCATION_BOARDS}
+                  placeholder="Select or type custom..."
                   disabled={isSaving}
                   required={false}
+                  allowCustom={true}
                 />
                 <SearchableSelect
                   id="profile-school-curriculum"
-                  label="Default Curriculum (Optional)"
+                  label="Default Curriculum / Pattern"
                   value={curriculum}
                   onChange={setCurriculum}
-                  options={INDIAN_CURRICULA}
-                  placeholder="Select Default Curriculum..."
+                  options={ALL_CURRICULA}
+                  placeholder="Select or type custom..."
                   disabled={isSaving}
                   required={false}
+                  allowCustom={true}
                 />
               </div>
               <p className="text-[10px] text-ink/55 italic">

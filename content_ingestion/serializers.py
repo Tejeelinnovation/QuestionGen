@@ -133,6 +133,7 @@ class IngestionJobListSerializer(serializers.ModelSerializer):
             "title",
             "subject",
             "standard",
+            "academic_level",
             "board",
             "document_kind",
             "classification_confidence",
@@ -235,6 +236,7 @@ class IngestionJobDetailSerializer(serializers.ModelSerializer):
             "title",
             "subject",
             "standard",
+            "academic_level",
             "board",
             "document_kind",
             "classification_confidence",
@@ -325,6 +327,7 @@ class IngestionJobDetailSerializer(serializers.ModelSerializer):
 
 class IngestionJobCreateSerializer(serializers.ModelSerializer):
     standard = serializers.IntegerField(required=False, allow_null=True)
+    academic_level = serializers.CharField(required=False, allow_null=True, allow_blank=True)
     board = serializers.CharField(required=False, allow_null=True, allow_blank=True)
     subject = serializers.CharField(required=False, allow_null=True, allow_blank=True)
     document_kind = serializers.CharField(required=False, allow_null=True, allow_blank=True)
@@ -336,6 +339,7 @@ class IngestionJobCreateSerializer(serializers.ModelSerializer):
             "title",
             "subject",
             "standard",
+            "academic_level",
             "board",
             "document_kind",
             "source_file",
@@ -352,12 +356,22 @@ class IngestionJobCreateSerializer(serializers.ModelSerializer):
         else:
             clean_data = dict(data)
 
-        for field in ("standard", "board", "subject", "document_kind"):
+        for field in ("standard", "academic_level", "board", "subject", "document_kind"):
             if field in clean_data:
                 val = clean_data[field]
                 if val in ("", "null", "None", "undefined", None):
-                    clean_data[field] = None
+                    clean_data[field] = "" if field == "academic_level" else None
                 elif field == "document_kind" and str(val).strip().upper() == "AUTO":
                     clean_data[field] = None
+
+        raw_lvl = str(clean_data.get("academic_level") or "").strip()
+        raw_std = clean_data.get("standard")
+        if raw_lvl and raw_std is None:
+            import re
+            m = re.match(r"^(?:class|std\.?|standard|grade)?\s*([1-9]|1[0-2])$", raw_lvl, re.IGNORECASE)
+            if m:
+                clean_data["standard"] = int(m.group(1))
+        elif raw_std is not None and not raw_lvl:
+            clean_data["academic_level"] = f"Class {raw_std}"
 
         return super().to_internal_value(clean_data)

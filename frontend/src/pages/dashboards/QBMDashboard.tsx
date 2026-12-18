@@ -17,6 +17,8 @@ import {
   History,
 } from 'lucide-react';
 import { SearchableSubjectSelect } from '../../components/ui/searchable-subject-select';
+import { SearchableSelect } from '../../components/ui/searchable-select';
+import { ACADEMIC_LEVEL_OPTIONS } from '../../constants/educationData';
 import { CustomSelect } from '../../components/ui/custom-select';
 import { Pagination } from '../../components/ui/pagination';
 import { SkeletonQuestionGrid, SkeletonMetricCards } from '../../components/ui/skeleton';
@@ -679,17 +681,15 @@ const QBMDashboardDesktop: React.FC<QBMDashboardProps> = ({ initialTab }) => {
                         </div>
                         <div className="grid grid-cols-2 gap-1.5">
                           <div>
-                            <label className="block text-[10px] font-semibold text-ink/70 mb-0.5">Grade *</label>
-                            <CustomSelect
+                            <label className="block text-[10px] font-semibold text-ink/70 mb-0.5">Level / Grade *</label>
+                            <SearchableSelect
                               value={newBookGrade}
                               onChange={setNewBookGrade}
-                              options={[
-                                'Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5',
-                                'Class 6', 'Class 7', 'Class 8', 'Class 9', 'Class 10',
-                                'Class 11', 'Class 12'
-                              ]}
-                              placeholder="Select grade..."
-                              className="w-full"
+                              options={ACADEMIC_LEVEL_OPTIONS}
+                              placeholder="Class, Sem, JEE..."
+                              searchPlaceholder="Search or type custom..."
+                              required={true}
+                              allowCustom={true}
                             />
                           </div>
                           <div>

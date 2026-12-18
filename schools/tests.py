@@ -288,6 +288,112 @@ class BulkImportApiTests(TestCase):
         self.assertEqual(sec.class_teacher_subject, "Mathematics")
 
 
+class CollegeCoachingCustomCohortTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.college = School.objects.create(
+            name="Apex Engineering & Coaching Institute",
+            institution_type="HYBRID",
+            max_students=50,
+            max_teachers=10,
+        )
+        self.admin = User.objects.create_user(
+            username="hybrid_admin",
+            email="admin@apex.edu",
+            mobile_number="+919876543099",
+            password="password123",
+            role="School Admin",
+            school=self.college,
+        )
+        cap, _ = Capability.objects.get_or_create(name="VIEW_SCHOOL_WIDE_CONTROLS")
+        UserCapability.objects.create(user=self.admin, capability=cap, granted_by=self.admin)
+        Capability.objects.get_or_create(name="ATTEMPT_TEST")
+        Capability.objects.get_or_create(name="VIEW_OWN_RESULT")
+
+    def test_create_college_coaching_and_custom_cohorts_via_api(self):
+        self.client.force_authenticate(user=self.admin)
+
+        res_col = self.client.post(
+            "/api/schools/classes/",
+            {
+                "level_type": "COLLEGE",
+                "program": "B.Tech CSE",
+                "academic_term": "Sem 3",
+                "section": "A",
+                "max_students": 60,
+            },
+            format="json",
+        )
+        self.assertEqual(res_col.status_code, 201, res_col.data)
+        self.assertEqual(res_col.data["name"], "B.Tech CSE - Sem 3 (A)")
+        self.assertIsNone(res_col.data["standard"])
+
+        res_coach = self.client.post(
+            "/api/schools/classes/",
+            {
+                "level_type": "COACHING",
+                "program": "JEE Main & Advanced",
+                "academic_term": "2026 Target",
+                "section": "Batch-1",
+                "max_students": 45,
+            },
+            format="json",
+        )
+        self.assertEqual(res_coach.status_code, 201, res_coach.data)
+        self.assertEqual(res_coach.data["name"], "JEE Main & Advanced - 2026 Target (Batch-1)")
+
+        res_custom = self.client.post(
+            "/api/schools/classes/",
+            {
+                "level_type": "CUSTOM",
+                "custom_label": "UPSC Mains Ethics Batch",
+                "section": "Morning",
+                "max_students": 30,
+            },
+            format="json",
+        )
+        self.assertEqual(res_custom.status_code, 201, res_custom.data)
+        self.assertEqual(res_custom.data["name"], "UPSC Mains Ethics Batch (Morning)")
+
+    def test_cohort_normalization_and_excel_import(self):
+        from schools.services.normalization import AcademicClassNormalizer
+        import io
+        import openpyxl
+
+        c1 = AcademicClassNormalizer.normalize_cohort("B.Tech CSE - Sem 3", "A")
+        self.assertEqual(c1.level_type, "COLLEGE")
+        self.assertEqual(c1.program, "B.Tech CSE")
+        self.assertEqual(c1.academic_term, "Sem 3")
+
+        c2 = AcademicClassNormalizer.normalize_cohort("JEE - 2026 Target", "Batch-1")
+        self.assertEqual(c2.level_type, "COACHING")
+        self.assertEqual(c2.section, "Batch-1")
+
+        c3 = AcademicClassNormalizer.normalize_cohort("Music Conservatory Level 2", "Studio-2")
+        self.assertEqual(c3.level_type, "CUSTOM")
+        self.assertEqual(c3.custom_label, "Music Conservatory Level 2")
+
+        self.client.force_authenticate(user=self.admin)
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(["Student Name", "GR Number", "Roll Number", "Standard / Program", "Division / Batch", "Phone Number"])
+        ws.append(["College Student", "COL-001", "1", "B.Com - Year 2", "A", "+919876543301"])
+        ws.append(["Coaching Student", "COACH-001", "2", "NEET UG - Dropper", "Batch-1", "+919876543302"])
+        ws.append(["Custom Student", "CUST-001", "3", "GATE CS 2026", "Evening", "+919876543303"])
+
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+
+        res = self.client.post("/api/schools/import/students/", {"file": buf}, format="multipart")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["summary"]["created_count"], 3)
+        self.assertEqual(
+            User.objects.get(gr_number="COL-001").class_section.name,
+            "B.Com - Year 2 (A)",
+        )
+
+
 class SchoolUploadPolicyTests(TestCase):
     def setUp(self):
         self.client = APIClient()

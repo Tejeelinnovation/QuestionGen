@@ -490,7 +490,7 @@ export const DeliveryPageTablet: React.FC = () => {
                           { value: 'ALL', label: 'All Divisions' },
                           ...classes.map((c) => ({
                             value: String(c.id),
-                            label: `Class ${c.name}`,
+                            label: c.name,
                           })),
                           { value: 'UNASSIGNED', label: 'Unassigned' },
                         ]}
@@ -549,7 +549,7 @@ export const DeliveryPageTablet: React.FC = () => {
                                   />
                                   {s.class_section_name && (
                                     <span className="pill text-[9px] bg-forest/15 text-forest border border-forest/20">
-                                      Class {s.class_section_name}
+                                      {s.class_section_name}
                                     </span>
                                   )}
                                 </div>

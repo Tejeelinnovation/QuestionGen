@@ -845,7 +845,7 @@ const SchoolAdminDashboardDesktop: React.FC = () => {
                           <StudentProgressionStatusChips student={s} compact />
                           {s.class_section_name && (
                             <span className="pill text-[10px] bg-forest/15 text-forest border border-forest/25 font-semibold">
-                              Class {s.class_section_name}
+                              {s.class_section_name}
                             </span>
                           )}
                         </div>

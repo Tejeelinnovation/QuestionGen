@@ -10,6 +10,20 @@ from django.conf import settings
 from django.db import models
 
 
+class InstitutionType(models.TextChoices):
+    SCHOOL = "SCHOOL", "School (K-12)"
+    COLLEGE = "COLLEGE", "College / University"
+    COACHING = "COACHING", "Coaching / Competitive"
+    HYBRID = "HYBRID", "Multi-Track (School + College + Coaching)"
+
+
+class ClassLevelType(models.TextChoices):
+    SCHOOL = "SCHOOL", "School (Class 1-12)"
+    COLLEGE = "COLLEGE", "College / Degree (Semester / Year)"
+    COACHING = "COACHING", "Coaching / Competitive Batch"
+    CUSTOM = "CUSTOM", "Custom Program / Cohort"
+
+
 class School(models.Model):
     """
     Represents an educational institution / organisation.
@@ -23,6 +37,12 @@ class School(models.Model):
         max_length=255,
         unique=True,
         help_text="Full legal / display name of the school.",
+    )
+    institution_type = models.CharField(
+        max_length=20,
+        choices=InstitutionType.choices,
+        default=InstitutionType.SCHOOL,
+        help_text="Primary institution track: School, College, Coaching, or Multi-Track.",
     )
 
     # Super Admin configurable capacity limits
@@ -75,8 +95,9 @@ class School(models.Model):
 
 class ClassSection(models.Model):
     """
-    Represents an academic class and section division within a school
-    (e.g., Standard 8 Division A -> 'Class 8-A').
+    Represents an academic class, college program/semester, coaching batch,
+    or custom cohort within an institution
+    (e.g. 'Class 10-A', 'B.Tech CSE — Sem 3 (A)', 'JEE — 2026 Target (Batch 1)').
     """
 
     school = models.ForeignKey(
@@ -85,12 +106,40 @@ class ClassSection(models.Model):
         related_name="classes",
         help_text="School tenant owning this class division.",
     )
+    level_type = models.CharField(
+        max_length=20,
+        choices=ClassLevelType.choices,
+        default=ClassLevelType.SCHOOL,
+        db_index=True,
+        help_text="Academic track type: SCHOOL, COLLEGE, COACHING, or CUSTOM.",
+    )
     standard = models.PositiveSmallIntegerField(
-        help_text="Standard / Grade level (e.g. 8, 9, 10).",
+        null=True,
+        blank=True,
+        help_text="Standard / Grade level for school classes (1-12). Optional for college/coaching/custom.",
+    )
+    program = models.CharField(
+        max_length=120,
+        blank=True,
+        default="",
+        help_text="Degree, course, or exam track (e.g. 'B.Tech CSE', 'B.Com', 'JEE', 'NEET', 'GATE', 'UPSC').",
+    )
+    academic_term = models.CharField(
+        max_length=60,
+        blank=True,
+        default="",
+        help_text="Semester, year, or batch target (e.g. 'Sem 3', 'Year 2', '2026 Target', 'Dropper').",
     )
     section = models.CharField(
-        max_length=5,
-        help_text="Division or section letter (e.g. 'A', 'B', 'C', up to 'J').",
+        max_length=20,
+        default="A",
+        help_text="Division, section, or batch code (e.g. 'A', 'B', 'Batch-1').",
+    )
+    custom_label = models.CharField(
+        max_length=160,
+        blank=True,
+        default="",
+        help_text="Optional custom display label overriding the auto-generated cohort name.",
     )
     max_students = models.PositiveIntegerField(
         default=40,
@@ -115,14 +164,37 @@ class ClassSection(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        ordering = ["standard", "section"]
-        unique_together = ("school", "standard", "section")
+        ordering = ["level_type", "standard", "program", "academic_term", "section"]
         verbose_name = "Class Section"
         verbose_name_plural = "Class Sections"
 
     @property
+    def academic_level(self) -> str:
+        """Canonical level string without division suffix (e.g. 'Class 10', 'B.Tech CSE - Sem 3', 'JEE - 2026 Target')."""
+        if self.custom_label and self.custom_label.strip():
+            return self.custom_label.strip()
+        if self.level_type == ClassLevelType.SCHOOL and self.standard:
+            return f"Class {self.standard}"
+        parts = [p.strip() for p in (self.program, self.academic_term) if p and p.strip()]
+        if parts:
+            return " - ".join(parts)
+        if self.standard:
+            return f"Class {self.standard}"
+        return "General Cohort"
+
+    @property
     def name(self) -> str:
-        return f"Class {self.standard}-{self.section}"
+        if self.custom_label and self.custom_label.strip():
+            label = self.custom_label.strip()
+            sec = (self.section or "").strip()
+            if sec and sec.lower() not in label.lower():
+                return f"{label} ({sec})"
+            return label
+        if self.level_type == ClassLevelType.SCHOOL and self.standard:
+            return f"Class {self.standard}-{self.section}"
+        base = self.academic_level
+        sec = (self.section or "").strip()
+        return f"{base} ({sec})" if sec else base
 
     def __str__(self) -> str:
         return f"{self.name} ({self.school.name})"

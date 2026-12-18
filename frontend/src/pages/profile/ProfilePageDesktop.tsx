@@ -185,7 +185,7 @@ export const ProfilePageDesktop: React.FC = () => {
                       </span>
                     </div>
                     <span className="font-heading text-ink font-semibold">
-                      Class {user.class_section_name}
+                      {user.class_section_name}
                     </span>
                   </div>
                 </div>

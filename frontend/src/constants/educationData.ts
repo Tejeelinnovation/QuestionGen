@@ -514,3 +514,257 @@ export function parseStandardValue(raw: string): number | null {
   if (!Number.isFinite(num) || num < 1 || num > 99) return null;
   return num;
 }
+
+/** Extract strictly a school standard 1-12 when the string represents a school class. */
+export function parseSchoolStandard(raw: string): number | null {
+  const m = String(raw || '').trim().match(/^(?:class|std\.?|standard|grade)?\s*([1-9]|1[0-2])$/i);
+  return m ? parseInt(m[1], 10) : null;
+}
+
+export type InstitutionType = 'SCHOOL' | 'COLLEGE' | 'COACHING' | 'HYBRID';
+export type ClassLevelType = 'SCHOOL' | 'COLLEGE' | 'COACHING' | 'CUSTOM';
+
+export const INSTITUTION_TYPE_OPTIONS: { value: InstitutionType; label: string; description: string }[] = [
+  { value: 'SCHOOL', label: 'School (K-12)', description: 'Classes 1-12 with sections & school boards' },
+  { value: 'COLLEGE', label: 'College / University', description: 'Degrees, programs, semesters & years' },
+  { value: 'COACHING', label: 'Coaching / Competitive', description: 'JEE, NEET, GATE, UPSC & target batches' },
+  { value: 'HYBRID', label: 'Multi-Track (All)', description: 'School, College, Coaching & custom cohorts' },
+];
+
+export const UNIVERSITY_AND_EXAM_BOARDS: SelectOption[] = [
+  // --- Universities & Higher Education ---
+  {
+    value: 'Autonomous College / University',
+    label: 'Autonomous College / University',
+    category: 'College & University',
+    searchTags: ['autonomous', 'college', 'university', 'degree', 'ug', 'pg'],
+  },
+  {
+    value: 'UGC / NEP 2020 Higher Education',
+    label: 'UGC / NEP 2020 (FYUGP / CBCS)',
+    category: 'College & University',
+    searchTags: ['ugc', 'nep', 'cbcs', 'fyugp', 'university', 'college'],
+  },
+  {
+    value: 'AICTE',
+    label: 'AICTE — Technical & Engineering Curriculum',
+    category: 'College & University',
+    searchTags: ['aicte', 'btech', 'be', 'engineering', 'polytechnic', 'diploma'],
+  },
+  {
+    value: 'GTU (Gujarat Technological University)',
+    label: 'GTU — Gujarat Technological University',
+    category: 'College & University',
+    searchTags: ['gtu', 'gujarat', 'engineering', 'btech', 'diploma'],
+  },
+  {
+    value: 'Mumbai University',
+    label: 'University of Mumbai',
+    category: 'College & University',
+    searchTags: ['mumbai', 'mu', 'maharashtra', 'bcom', 'bsc', 'btech'],
+  },
+  {
+    value: 'SPPU (Pune University)',
+    label: 'SPPU — Savitribai Phule Pune University',
+    category: 'College & University',
+    searchTags: ['sppu', 'pune', 'maharashtra', 'university'],
+  },
+  {
+    value: 'VTU (Visvesvaraya Technological University)',
+    label: 'VTU — Visvesvaraya Technological University (Karnataka)',
+    category: 'College & University',
+    searchTags: ['vtu', 'karnataka', 'belagavi', 'engineering'],
+  },
+  {
+    value: 'Anna University',
+    label: 'Anna University (Tamil Nadu)',
+    category: 'College & University',
+    searchTags: ['anna', 'chennai', 'tamil nadu', 'engineering'],
+  },
+  {
+    value: 'Delhi University (DU)',
+    label: 'University of Delhi (DU)',
+    category: 'College & University',
+    searchTags: ['du', 'delhi university', 'cuet', 'ug', 'pg'],
+  },
+  {
+    value: 'AKTU (UP Technical University)',
+    label: 'AKTU — Dr. A.P.J. Abdul Kalam Technical University',
+    category: 'College & University',
+    searchTags: ['aktu', 'up', 'lucknow', 'btech'],
+  },
+  {
+    value: 'JNTU (Hyderabad / Kakinada)',
+    label: 'JNTU — Jawaharlal Nehru Technological University',
+    category: 'College & University',
+    searchTags: ['jntu', 'jntuh', 'jntuk', 'telangana', 'andhra'],
+  },
+  {
+    value: 'MAKAUT (West Bengal)',
+    label: 'MAKAUT — Maulana Abul Kalam Azad University of Technology',
+    category: 'College & University',
+    searchTags: ['makaut', 'wbut', 'west bengal', 'kolkata'],
+  },
+
+  // --- Competitive & Coaching Exam Bodies ---
+  {
+    value: 'NTA (JEE / NEET / CUET)',
+    label: 'NTA — National Testing Agency (JEE / NEET / CUET)',
+    category: 'Coaching & Competitive',
+    searchTags: ['nta', 'jee', 'neet', 'cuet', 'competitive', 'coaching'],
+  },
+  {
+    value: 'IITs / IISc (GATE / JAM)',
+    label: 'IITs / IISc (GATE / IIT-JAM)',
+    category: 'Coaching & Competitive',
+    searchTags: ['gate', 'iit', 'iisc', 'jam', 'engineering', 'pg'],
+  },
+  {
+    value: 'UPSC / State PSC',
+    label: 'UPSC / State Public Service Commission',
+    category: 'Coaching & Competitive',
+    searchTags: ['upsc', 'ias', 'ips', 'pcs', 'psc', 'civil services'],
+  },
+  {
+    value: 'ICAI / ICSI / CMA',
+    label: 'ICAI / ICSI / ICMAI (CA / CS / CMA)',
+    category: 'Coaching & Competitive',
+    searchTags: ['ca', 'icai', 'cs', 'icsi', 'cma', 'commerce', 'chartered'],
+  },
+  {
+    value: 'SSC / Banking / Railway',
+    label: 'SSC / IBPS Banking / RRB',
+    category: 'Coaching & Competitive',
+    searchTags: ['ssc', 'ibps', 'sbi', 'rrb', 'banking', 'aptitude'],
+  },
+];
+
+export const ALL_EDUCATION_BOARDS: SelectOption[] = [
+  ...INDIAN_BOARDS,
+  ...UNIVERSITY_AND_EXAM_BOARDS,
+];
+
+export const ALL_PYQ_BOARD_OPTIONS: SelectOption[] = [
+  ...PYQ_BOARD_OPTIONS,
+  ...UNIVERSITY_AND_EXAM_BOARDS,
+];
+
+export const ALL_CURRICULA: SelectOption[] = [
+  ...INDIAN_CURRICULA,
+  {
+    value: 'University CBCS / Semester Syllabus',
+    label: 'University CBCS / Semester-Based Syllabus',
+    category: 'College & University',
+    searchTags: ['cbcs', 'semester', 'university', 'college', 'credit'],
+  },
+  {
+    value: 'NEP 2020 FYUGP (4-Year UG)',
+    label: 'NEP 2020 Four-Year Undergraduate Programme (FYUGP)',
+    category: 'College & University',
+    searchTags: ['nep', 'fyugp', 'ug', 'honours', 'college'],
+  },
+  {
+    value: 'AICTE Model Engineering Curriculum',
+    label: 'AICTE Model Curriculum (B.Tech / Diploma)',
+    category: 'College & University',
+    searchTags: ['aicte', 'btech', 'engineering', 'diploma'],
+  },
+  {
+    value: 'Competitive Exam Syllabus (JEE / NEET / GATE / UPSC)',
+    label: 'Competitive Exam Syllabus (JEE / NEET / GATE / UPSC)',
+    category: 'Coaching & Competitive',
+    searchTags: ['jee', 'neet', 'gate', 'upsc', 'cuet', 'coaching', 'competitive'],
+  },
+];
+
+export const COLLEGE_PROGRAM_OPTIONS: SelectOption[] = [
+  { value: 'B.Tech CSE', label: 'B.Tech — Computer Science & Engineering (CSE)', category: 'Engineering & Tech', searchTags: ['btech', 'cse', 'cs', 'computer', 'engineering'] },
+  { value: 'B.Tech IT', label: 'B.Tech — Information Technology (IT)', category: 'Engineering & Tech', searchTags: ['btech', 'it', 'engineering'] },
+  { value: 'B.Tech AI & DS', label: 'B.Tech — AI & Data Science', category: 'Engineering & Tech', searchTags: ['btech', 'ai', 'ml', 'ds', 'data science'] },
+  { value: 'B.Tech ECE', label: 'B.Tech — Electronics & Communication (ECE)', category: 'Engineering & Tech', searchTags: ['btech', 'ece', 'electronics'] },
+  { value: 'B.Tech EE', label: 'B.Tech — Electrical Engineering (EE)', category: 'Engineering & Tech', searchTags: ['btech', 'ee', 'electrical'] },
+  { value: 'B.Tech ME', label: 'B.Tech — Mechanical Engineering (ME)', category: 'Engineering & Tech', searchTags: ['btech', 'me', 'mechanical'] },
+  { value: 'B.Tech CE', label: 'B.Tech — Civil Engineering (CE)', category: 'Engineering & Tech', searchTags: ['btech', 'ce', 'civil'] },
+  { value: 'B.E.', label: 'B.E. — Bachelor of Engineering', category: 'Engineering & Tech', searchTags: ['be', 'engineering'] },
+  { value: 'BCA', label: 'BCA — Bachelor of Computer Applications', category: 'Computer & Science', searchTags: ['bca', 'computer'] },
+  { value: 'MCA', label: 'MCA — Master of Computer Applications', category: 'Computer & Science', searchTags: ['mca', 'pg', 'computer'] },
+  { value: 'B.Sc', label: 'B.Sc — Bachelor of Science', category: 'Computer & Science', searchTags: ['bsc', 'science', 'physics', 'chemistry', 'math'] },
+  { value: 'M.Sc', label: 'M.Sc — Master of Science', category: 'Computer & Science', searchTags: ['msc', 'pg', 'science'] },
+  { value: 'B.Com', label: 'B.Com — Bachelor of Commerce', category: 'Commerce & Management', searchTags: ['bcom', 'commerce', 'accounts'] },
+  { value: 'M.Com', label: 'M.Com — Master of Commerce', category: 'Commerce & Management', searchTags: ['mcom', 'pg', 'commerce'] },
+  { value: 'BBA', label: 'BBA — Bachelor of Business Administration', category: 'Commerce & Management', searchTags: ['bba', 'management', 'business'] },
+  { value: 'MBA', label: 'MBA — Master of Business Administration', category: 'Commerce & Management', searchTags: ['mba', 'pg', 'management'] },
+  { value: 'BA', label: 'BA — Bachelor of Arts', category: 'Arts, Law & Medical', searchTags: ['ba', 'arts', 'humanities'] },
+  { value: 'MA', label: 'MA — Master of Arts', category: 'Arts, Law & Medical', searchTags: ['ma', 'pg', 'arts'] },
+  { value: 'B.Pharm', label: 'B.Pharm — Bachelor of Pharmacy', category: 'Arts, Law & Medical', searchTags: ['bpharm', 'pharmacy'] },
+  { value: 'MBBS', label: 'MBBS — Medicine & Surgery', category: 'Arts, Law & Medical', searchTags: ['mbbs', 'medical'] },
+  { value: 'LLB', label: 'LLB / BA LLB — Law', category: 'Arts, Law & Medical', searchTags: ['llb', 'law'] },
+  { value: 'Diploma / Polytechnic', label: 'Diploma / Polytechnic Engineering', category: 'Engineering & Tech', searchTags: ['diploma', 'polytechnic'] },
+  { value: 'M.Tech', label: 'M.Tech — Master of Technology', category: 'Engineering & Tech', searchTags: ['mtech', 'pg', 'engineering'] },
+];
+
+export const COLLEGE_TERM_OPTIONS: SelectOption[] = [
+  ...Array.from({ length: 8 }, (_, i) => ({
+    value: `Sem ${i + 1}`,
+    label: `Semester ${i + 1} (Sem ${i + 1})`,
+    category: 'Semesters',
+    searchTags: [`sem ${i + 1}`, `semester ${i + 1}`, String(i + 1)],
+  })),
+  { value: 'Year 1', label: '1st Year (FY / Year 1)', category: 'Academic Years', searchTags: ['year 1', '1st year', 'fy', 'first year'] },
+  { value: 'Year 2', label: '2nd Year (SY / Year 2)', category: 'Academic Years', searchTags: ['year 2', '2nd year', 'sy', 'second year'] },
+  { value: 'Year 3', label: '3rd Year (TY / Year 3)', category: 'Academic Years', searchTags: ['year 3', '3rd year', 'ty', 'third year'] },
+  { value: 'Year 4', label: '4th Year (Final Year)', category: 'Academic Years', searchTags: ['year 4', '4th year', 'final year'] },
+];
+
+export const COACHING_PROGRAM_OPTIONS: SelectOption[] = [
+  { value: 'JEE Main & Advanced', label: 'JEE Main & Advanced (Engineering)', category: 'Engineering & Medical', searchTags: ['jee', 'iit', 'nit', 'engineering'] },
+  { value: 'NEET UG', label: 'NEET UG (Medical)', category: 'Engineering & Medical', searchTags: ['neet', 'medical', 'mbbs', 'aiims'] },
+  { value: 'GATE', label: 'GATE (Graduate Aptitude Test in Engineering)', category: 'Postgraduate & Tech', searchTags: ['gate', 'iit', 'psu', 'mtech'] },
+  { value: 'IIT-JAM', label: 'IIT-JAM (M.Sc Entrance)', category: 'Postgraduate & Tech', searchTags: ['jam', 'msc', 'iit'] },
+  { value: 'UPSC CSE', label: 'UPSC CSE (IAS / IPS / Civil Services)', category: 'Civil Services & Govt', searchTags: ['upsc', 'ias', 'ips', 'civil services'] },
+  { value: 'State PSC', label: 'State PSC / PCS', category: 'Civil Services & Govt', searchTags: ['psc', 'pcs', 'gpsc', 'mpsc', 'uppsc'] },
+  { value: 'CUET UG', label: 'CUET UG (Central University Entrance)', category: 'University & Management', searchTags: ['cuet', 'du', 'university'] },
+  { value: 'CAT', label: 'CAT (IIM / MBA Entrance)', category: 'University & Management', searchTags: ['cat', 'mba', 'iim', 'xat'] },
+  { value: 'CLAT', label: 'CLAT (Law Entrance)', category: 'University & Management', searchTags: ['clat', 'nlu', 'law'] },
+  { value: 'CA', label: 'CA (Chartered Accountancy — ICAI)', category: 'Commerce & Finance', searchTags: ['ca', 'icai', 'chartered accountant'] },
+  { value: 'SSC / Banking', label: 'SSC / IBPS Banking / Railway', category: 'Civil Services & Govt', searchTags: ['ssc', 'cgl', 'ibps', 'banking', 'rrb'] },
+  { value: 'NDA / CDS', label: 'NDA / CDS (Defence)', category: 'Civil Services & Govt', searchTags: ['nda', 'cds', 'defence'] },
+  { value: 'Foundation (Olympiad / NTSE)', label: 'Foundation (Olympiad / NTSE / Junior)', category: 'Foundation', searchTags: ['foundation', 'olympiad', 'ntse'] },
+];
+
+export const COACHING_TERM_OPTIONS: SelectOption[] = [
+  { value: '2026 Target', label: '2026 Target Batch', category: 'Target Batches', searchTags: ['2026', 'target'] },
+  { value: '2027 Target', label: '2027 Target Batch', category: 'Target Batches', searchTags: ['2027', 'target'] },
+  { value: 'Dropper / Repeater', label: 'Dropper / Repeater Batch', category: 'Target Batches', searchTags: ['dropper', 'repeater'] },
+  { value: '11th + Target', label: 'Class 11 + Integrated Target', category: 'Integrated', searchTags: ['11th', 'integrated'] },
+  { value: '12th + Target', label: 'Class 12 + Integrated Target', category: 'Integrated', searchTags: ['12th', 'integrated'] },
+  { value: 'Foundation', label: 'Foundation Batch', category: 'Stages', searchTags: ['foundation'] },
+  { value: 'Prelims', label: 'Prelims Stage', category: 'Stages', searchTags: ['prelims'] },
+  { value: 'Mains', label: 'Mains Stage', category: 'Stages', searchTags: ['mains'] },
+  { value: 'Crash Course', label: 'Crash Course / Revision', category: 'Stages', searchTags: ['crash', 'revision'] },
+  { value: 'Test Series', label: 'Test Series Cohort', category: 'Stages', searchTags: ['test series'] },
+];
+
+export const ACADEMIC_LEVEL_OPTIONS: SelectOption[] = [
+  ...PYQ_STANDARD_OPTIONS.map((opt) => ({
+    value: `Class ${opt.value}`,
+    label: opt.label,
+    category: 'School (Class 1-12)',
+    searchTags: opt.searchTags,
+  })),
+  ...COLLEGE_TERM_OPTIONS.map((opt) => ({
+    value: opt.value,
+    label: `College — ${opt.label}`,
+    category: 'College / University',
+    searchTags: ['college', 'university', ...(opt.searchTags || [])],
+  })),
+  { value: 'UG (Undergraduate)', label: 'College — Undergraduate (UG)', category: 'College / University', searchTags: ['ug', 'undergraduate', 'college', 'btech', 'bsc', 'bcom', 'ba'] },
+  { value: 'PG (Postgraduate)', label: 'College — Postgraduate (PG)', category: 'College / University', searchTags: ['pg', 'postgraduate', 'college', 'mtech', 'msc', 'mba', 'mca'] },
+  { value: 'Diploma / Polytechnic', label: 'College — Diploma / Polytechnic', category: 'College / University', searchTags: ['diploma', 'polytechnic', 'college'] },
+  ...COACHING_PROGRAM_OPTIONS.map((opt) => ({
+    value: opt.value,
+    label: `Coaching — ${opt.label}`,
+    category: 'Coaching & Competitive',
+    searchTags: ['coaching', 'competitive', ...(opt.searchTags || [])],
+  })),
+];

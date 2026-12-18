@@ -86,7 +86,8 @@ def _safe_str(val: Any) -> str:
 def _lookup_textbook_context(
     *,
     subject: str,
-    standard: int,
+    standard: int | str | None,
+    academic_level: str = "",
     school_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
@@ -103,14 +104,18 @@ def _lookup_textbook_context(
         return {"matched_titles": [], "topic_snippets": {}, "topic_diagrams": {}, "general_snippets": []}
 
     # 1. Check structured Question Bank (`content.Book` -> `Chapter` -> `Topic` -> `Question`)
-    grade_variants = {str(standard), f"Class {standard}", f"Grade {standard}"}
+    lvl_clean = (academic_level or (f"Class {standard}" if isinstance(standard, int) else str(standard or ""))).strip()
+    grade_variants = {lvl_clean.lower()}
+    if isinstance(standard, int):
+        grade_variants.update({str(standard), f"class {standard}", f"grade {standard}"})
     books_qs = Book.objects.filter(is_active=True, subject__icontains=subj_clean)
     matched_books = [
         b
         for b in books_qs
         if not b.grade
-        or str(standard) in str(b.grade)
-        or str(b.grade).strip() in grade_variants
+        or (isinstance(standard, int) and str(standard) in str(b.grade))
+        or str(b.grade).strip().lower() in grade_variants
+        or (lvl_clean and lvl_clean.lower() in str(b.grade).lower())
     ]
     for book in matched_books[:4]:
         matched_titles.append(f"{book.title} ({book.board})")
@@ -131,8 +136,10 @@ def _lookup_textbook_context(
         status=JobStatus.COMPLETED,
         subject__icontains=subj_clean,
     )
-    if standard:
+    if isinstance(standard, int):
         jobs_qs = jobs_qs.filter(Q(standard=standard) | Q(standard__isnull=True))
+    elif lvl_clean:
+        jobs_qs = jobs_qs.filter(Q(academic_level__icontains=lvl_clean) | Q(academic_level=""))
     if school_id is not None:
         jobs_qs = jobs_qs.filter(Q(school_id=school_id) | Q(school__isnull=True))
 
@@ -536,9 +543,10 @@ def analyze_past_papers(
     papers: Iterable[Any],
     *,
     board: str,
-    standard: int,
+    standard: int | str | None,
     subject: str,
     medium: str,
+    academic_level: str = "",
     school_id: Optional[int] = None,
     enrich_with_textbook: bool = True,
 ) -> Dict[str, Any]:
@@ -714,7 +722,12 @@ def analyze_past_papers(
     )
 
     textbook_ctx = (
-        _lookup_textbook_context(subject=subject, standard=standard, school_id=school_id)
+        _lookup_textbook_context(
+            subject=subject,
+            standard=standard,
+            academic_level=academic_level,
+            school_id=school_id,
+        )
         if enrich_with_textbook
         else {"matched_titles": [], "topic_snippets": {}, "general_snippets": []}
     )

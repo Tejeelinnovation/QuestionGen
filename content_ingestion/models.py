@@ -87,14 +87,20 @@ class IngestionJob(TimestampedModel):
         null=True,
         blank=True,
         default=None,
-        help_text="Grade / Standard level (e.g. 8, 9, 10, 11, 12).",
+        help_text="Grade / Standard level for school classes (e.g. 8, 9, 10, 11, 12).",
+    )
+    academic_level = models.CharField(
+        max_length=120,
+        blank=True,
+        default="",
+        help_text="Flexible academic level/program (e.g. 'Class 10', 'B.Tech CSE - Sem 3', 'JEE', 'GATE', or custom).",
     )
     board = models.CharField(
-        max_length=50,
+        max_length=100,
         null=True,
         blank=True,
         default=None,
-        help_text="Educational board (e.g. 'NCERT', 'CBSE', 'GSEB').",
+        help_text="Educational board, university, or exam body (e.g. 'NCERT', 'CBSE', 'GTU', 'NTA').",
     )
     document_kind = models.CharField(
         max_length=30,

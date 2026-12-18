@@ -345,9 +345,14 @@ export const DatasetIngestionPageDesktop: React.FC = () => {
                         )}
 
                         {/* Board & Grade (only when specifically set) */}
-                        {(job.board || job.standard) && (
+                        {(job.board || job.academic_level || job.standard) && (
                           <span className="px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-forest/10 text-forest border border-forest/20">
-                            {job.board || ''} {job.standard ? `· Class ${job.standard}` : ''}
+                            {job.board || ''}{' '}
+                            {job.academic_level
+                              ? `· ${job.academic_level}`
+                              : job.standard
+                              ? `· Class ${job.standard}`
+                              : ''}
                           </span>
                         )}
 

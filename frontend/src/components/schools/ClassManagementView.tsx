@@ -4,6 +4,15 @@ import { usersApi } from '../../api/users';
 import type { ClassSection, ClassSubjectTeacher, User } from '../../types';
 import { SearchableSubjectSelect } from '../ui/searchable-subject-select';
 import { CustomSelect } from '../ui/custom-select';
+import { SearchableSelect } from '../ui/searchable-select';
+import { useAuth } from '../../auth/AuthContext';
+import {
+  COACHING_PROGRAM_OPTIONS,
+  COACHING_TERM_OPTIONS,
+  COLLEGE_PROGRAM_OPTIONS,
+  COLLEGE_TERM_OPTIONS,
+  type ClassLevelType,
+} from '../../constants/educationData';
 import {
   GraduationCap,
   Plus,
@@ -29,14 +38,21 @@ interface ClassManagementViewProps {
   faculty?: User[];
 }
 
-const STANDARDS = [8, 9, 10];
+const STANDARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 const SECTIONS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'];
 
 export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
   schoolId,
   faculty: initialFaculty,
 }) => {
+  const { user } = useAuth();
   const toast = useToast();
+  const defaultLevelType: ClassLevelType =
+    user?.school_institution_type === 'COLLEGE'
+      ? 'COLLEGE'
+      : user?.school_institution_type === 'COACHING'
+      ? 'COACHING'
+      : 'SCHOOL';
   const [classes, setClasses] = useState<ClassSection[]>([]);
   const [faculty, setFaculty] = useState<User[]>(initialFaculty || []);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -50,7 +66,11 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
   // Add / Edit Class Modal State
   const [isClassModalOpen, setIsClassModalOpen] = useState(false);
   const [editingClass, setEditingClass] = useState<ClassSection | null>(null);
+  const [levelType, setLevelType] = useState<ClassLevelType>(defaultLevelType);
   const [standard, setStandard] = useState<number>(10);
+  const [program, setProgram] = useState<string>('');
+  const [academicTerm, setAcademicTerm] = useState<string>('');
+  const [customLabel, setCustomLabel] = useState<string>('');
   const [section, setSection] = useState<string>('A');
   const [maxStudents, setMaxStudents] = useState<number>(40);
   const [classTeacherId, setClassTeacherId] = useState<number | ''>('');
@@ -121,7 +141,11 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
 
   const openCreateClassModal = () => {
     setEditingClass(null);
+    setLevelType(defaultLevelType);
     setStandard(10);
+    setProgram(defaultLevelType === 'COLLEGE' ? 'B.Tech CSE' : defaultLevelType === 'COACHING' ? 'JEE Main & Advanced' : '');
+    setAcademicTerm(defaultLevelType === 'COLLEGE' ? 'Sem 1' : defaultLevelType === 'COACHING' ? '2026 Target' : '');
+    setCustomLabel('');
     setSection('A');
     setMaxStudents(40);
     setClassTeacherId('');
@@ -132,8 +156,13 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
 
   const openEditClassModal = (cls: ClassSection) => {
     setEditingClass(cls);
-    setStandard(cls.standard);
-    setSection(cls.section);
+    const resolvedType = (cls.level_type as ClassLevelType) || (cls.standard ? 'SCHOOL' : 'COLLEGE');
+    setLevelType(resolvedType);
+    setStandard(cls.standard || 10);
+    setProgram(cls.program || '');
+    setAcademicTerm(cls.academic_term || '');
+    setCustomLabel(cls.custom_label || '');
+    setSection(cls.section || 'A');
     setMaxStudents(cls.max_students);
     setClassTeacherId(cls.class_teacher || '');
     setClassTeacherSubject(cls.class_teacher_subject || 'Mathematics');
@@ -146,9 +175,14 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
     setModalSubmitting(true);
     setModalError(null);
 
+    const cleanSection = section.trim();
     const payload = {
-      standard: Number(standard),
-      section: section.toUpperCase().trim(),
+      level_type: levelType,
+      standard: levelType === 'SCHOOL' ? Number(standard) : null,
+      program: levelType === 'COLLEGE' || levelType === 'COACHING' ? program.trim() : '',
+      academic_term: levelType === 'COLLEGE' || levelType === 'COACHING' ? academicTerm.trim() : '',
+      custom_label: levelType === 'CUSTOM' ? customLabel.trim() : '',
+      section: cleanSection.length <= 3 ? cleanSection.toUpperCase() : cleanSection,
       max_students: Number(maxStudents) > 0 ? Number(maxStudents) : 40,
       class_teacher: classTeacherId ? Number(classTeacherId) : null,
       class_teacher_subject: classTeacherSubject.trim(),
@@ -191,7 +225,7 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
       if (selectedClassDetail?.id === classToDelete.id) {
         setSelectedClassDetail(null);
       }
-      toast.success(`Class ${classToDelete.name} deleted successfully.`);
+      toast.success(`${classToDelete.name} deleted successfully.`);
       setClassToDelete(null);
     } catch (err: any) {
       const msg = err.response?.data?.detail || 'Failed to delete class.';
@@ -321,13 +355,19 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
           <div className="border-t border-border/50 pt-2.5 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-heading font-bold text-base sm:text-lg text-ink">
-                Class {cls.standard}-{cls.section}
+                {cls.name}
               </h2>
               <span className="pill pill-forest text-[10px] font-mono shrink-0">
-                Standard {cls.standard}
+                {cls.level_type === 'COLLEGE'
+                  ? 'College'
+                  : cls.level_type === 'COACHING'
+                  ? 'Coaching'
+                  : cls.level_type === 'CUSTOM'
+                  ? 'Custom'
+                  : `Standard ${cls.standard}`}
               </span>
               <span className="pill text-[10px] font-mono bg-surface-muted text-ink/70 border border-border shrink-0">
-                Division {cls.section}
+                Div / Batch: {cls.section}
               </span>
             </div>
             <p className="text-[11px] text-ink/60 font-mono">
@@ -586,9 +626,9 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
           {/* Overview Metric Bar */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
             <div className="bg-surface border border-border rounded-card p-4 shadow-card">
-              <span className="font-mono text-[10px] text-ink/60 uppercase tracking-wider">Total Sections</span>
+              <span className="font-mono text-[10px] text-ink/60 uppercase tracking-wider">Total Cohorts</span>
               <div className="font-heading font-bold text-2xl text-ink mt-1">{classes.length}</div>
-              <span className="text-[11px] text-ink/50 font-mono">Standards 8, 9, 10</span>
+              <span className="text-[11px] text-ink/50 font-mono">School, College & Coaching</span>
             </div>
 
             <div className="bg-surface border border-border rounded-card p-4 shadow-card">
@@ -617,10 +657,10 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
             <div>
               <h2 className="font-heading font-bold text-base text-ink flex items-center gap-2">
                 <GraduationCap className="w-5 h-5 text-forest" />
-                Classroom & Division Architecture
+                Classroom, College & Coaching Cohort Architecture
               </h2>
               <p className="text-xs text-ink/65 mt-0.5">
-                Manage standards (8-10), sections (A-J), class teachers with designated subjects, and subject faculty.
+                Manage school classes (1-12), college degrees & semesters, coaching batches (JEE/NEET/GATE/UPSC), or custom cohorts.
               </p>
             </div>
 
@@ -649,7 +689,7 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
               <GraduationCap className="w-10 h-10 mx-auto text-ink/30" />
               <h3 className="font-heading font-bold text-base text-ink">No Classes Configured Yet</h3>
               <p className="text-xs max-w-md mx-auto">
-                Get started by adding your first classroom division (e.g. Standard 10, Section A) to map class teachers and subject instructors.
+                Get started by adding your first class or cohort (e.g. Class 10-A, B.Tech CSE - Sem 3, or JEE 2026 Batch) to map faculty and students.
               </p>
               <button
                 type="button"
@@ -678,15 +718,23 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
                     <div className="p-5 space-y-4">
                       <div className="flex items-start justify-between">
                         <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-heading font-black text-2xl text-ink group-hover:text-forest transition-colors">
-                              {cls.standard}-{cls.section}
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-heading font-black text-xl text-ink group-hover:text-forest transition-colors">
+                              {cls.name}
                             </span>
                             <span className="pill pill-forest text-[10px] font-mono">
-                              Standard {cls.standard}
+                              {cls.level_type === 'COLLEGE'
+                                ? 'College'
+                                : cls.level_type === 'COACHING'
+                                ? 'Coaching'
+                                : cls.level_type === 'CUSTOM'
+                                ? 'Custom'
+                                : `Std ${cls.standard}`}
                             </span>
                           </div>
-                          <span className="text-[11px] text-ink/50 font-mono">Division {cls.section}</span>
+                          <span className="text-[11px] text-ink/50 font-mono">
+                            {cls.academic_term ? `${cls.academic_term} • ` : ''}Div / Batch {cls.section}
+                          </span>
                         </div>
 
                         <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
@@ -843,10 +891,10 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
                 </div>
                 <div>
                   <h3 className="font-heading font-bold text-lg text-ink">
-                    {editingClass ? `Edit Class ${editingClass.name}` : 'Add Class Division'}
+                    {editingClass ? `Edit ${editingClass.name}` : 'Add Class / Cohort'}
                   </h3>
                   <p className="text-xs text-ink/60">
-                    Configure standard, section division, student quota & class teacher.
+                    Configure school class, college degree & sem/year, coaching batch, or custom cohort.
                   </p>
                 </div>
               </div>
@@ -867,42 +915,205 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
                 </div>
               )}
 
-              {/* Standard & Division Pickers */}
-              <div className="grid grid-cols-2 gap-3.5">
-                <div className="space-y-1">
-                  <label className="block font-heading text-xs font-semibold uppercase tracking-wider text-ink">
-                    Standard (Class) *
-                  </label>
-                  <CustomSelect
-                    value={String(standard)}
-                    onChange={(val) => setStandard(Number(val))}
-                    disabled={modalSubmitting}
-                    options={STANDARDS.map((std) => ({
-                      value: String(std),
-                      label: `Class ${std}th`,
-                    }))}
-                    placeholder="Select class..."
-                    className="w-full"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="block font-heading text-xs font-semibold uppercase tracking-wider text-ink">
-                    Division (Section) *
-                  </label>
-                  <CustomSelect
-                    value={section}
-                    onChange={(val) => setSection(val)}
-                    disabled={modalSubmitting}
-                    options={SECTIONS.map((sec) => ({
-                      value: sec,
-                      label: `Section ${sec}`,
-                    }))}
-                    placeholder="Select section..."
-                    className="w-full"
-                  />
+              {/* Academic Track Switcher */}
+              <div className="space-y-1.5">
+                <label className="block font-heading text-xs font-semibold uppercase tracking-wider text-ink">
+                  Cohort Type *
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      { id: 'SCHOOL', label: 'School (1-12)' },
+                      { id: 'COLLEGE', label: 'College / Degree' },
+                      { id: 'COACHING', label: 'Coaching / Exam' },
+                      { id: 'CUSTOM', label: 'Custom' },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      disabled={modalSubmitting}
+                      onClick={() => setLevelType(tab.id)}
+                      className={`px-2.5 py-2 rounded-card border text-xs font-heading font-semibold transition-all cursor-pointer ${
+                        levelType === tab.id
+                          ? 'bg-forest text-white border-forest shadow-xs'
+                          : 'bg-bg text-ink/75 border-border hover:bg-surface'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
                 </div>
               </div>
+
+              {/* Track-Specific Pickers */}
+              {levelType === 'SCHOOL' && (
+                <div className="grid grid-cols-2 gap-3.5">
+                  <div className="space-y-1">
+                    <label className="block font-heading text-xs font-semibold uppercase tracking-wider text-ink">
+                      Standard (Class) *
+                    </label>
+                    <CustomSelect
+                      value={String(standard)}
+                      onChange={(val) => setStandard(Number(val))}
+                      disabled={modalSubmitting}
+                      options={STANDARDS.map((std) => ({
+                        value: String(std),
+                        label: `Class ${std}`,
+                      }))}
+                      placeholder="Select class..."
+                      className="w-full"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block font-heading text-xs font-semibold uppercase tracking-wider text-ink">
+                      Division (Section) *
+                    </label>
+                    <SearchableSelect
+                      value={section}
+                      onChange={setSection}
+                      disabled={modalSubmitting}
+                      options={SECTIONS.map((sec) => ({
+                        value: sec,
+                        label: `Section ${sec}`,
+                        searchTags: [sec.toLowerCase(), `section ${sec.toLowerCase()}`],
+                      }))}
+                      placeholder="Select or type custom..."
+                      searchPlaceholder="Pick A-J or type custom batch..."
+                      required={true}
+                      allowCustom={true}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {levelType === 'COLLEGE' && (
+                <div className="space-y-3">
+                  <SearchableSelect
+                    label="Degree / Program (or type custom)"
+                    value={program}
+                    onChange={setProgram}
+                    disabled={modalSubmitting}
+                    options={COLLEGE_PROGRAM_OPTIONS}
+                    placeholder="Select e.g. B.Tech CSE, B.Com, B.Sc or type custom..."
+                    searchPlaceholder="Search degree or type custom program..."
+                    required={true}
+                    allowCustom={true}
+                  />
+                  <div className="grid grid-cols-2 gap-3.5">
+                    <SearchableSelect
+                      label="Semester / Year (or type custom)"
+                      value={academicTerm}
+                      onChange={setAcademicTerm}
+                      disabled={modalSubmitting}
+                      options={COLLEGE_TERM_OPTIONS}
+                      placeholder="Sem 1-8 / Year 1-4..."
+                      searchPlaceholder="Select Sem/Year or type custom..."
+                      required={false}
+                      allowCustom={true}
+                    />
+                    <SearchableSelect
+                      label="Division / Batch *"
+                      value={section}
+                      onChange={setSection}
+                      disabled={modalSubmitting}
+                      options={[
+                        ...SECTIONS.slice(0, 6).map((s) => ({ value: s, label: `Division ${s}` })),
+                        { value: 'Batch-1', label: 'Batch-1' },
+                        { value: 'Batch-2', label: 'Batch-2' },
+                        { value: 'Morning', label: 'Morning Batch' },
+                      ]}
+                      placeholder="e.g. A, Batch-1..."
+                      searchPlaceholder="Pick or type custom batch..."
+                      required={true}
+                      allowCustom={true}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {levelType === 'COACHING' && (
+                <div className="space-y-3">
+                  <SearchableSelect
+                    label="Exam / Coaching Track (or type custom)"
+                    value={program}
+                    onChange={setProgram}
+                    disabled={modalSubmitting}
+                    options={COACHING_PROGRAM_OPTIONS}
+                    placeholder="Select JEE, NEET, GATE, UPSC or type custom..."
+                    searchPlaceholder="Search exam or type custom track..."
+                    required={true}
+                    allowCustom={true}
+                  />
+                  <div className="grid grid-cols-2 gap-3.5">
+                    <SearchableSelect
+                      label="Batch / Target (or type custom)"
+                      value={academicTerm}
+                      onChange={setAcademicTerm}
+                      disabled={modalSubmitting}
+                      options={COACHING_TERM_OPTIONS}
+                      placeholder="e.g. 2026 Target, Dropper..."
+                      searchPlaceholder="Pick batch or type custom..."
+                      required={false}
+                      allowCustom={true}
+                    />
+                    <SearchableSelect
+                      label="Batch Code / Section *"
+                      value={section}
+                      onChange={setSection}
+                      disabled={modalSubmitting}
+                      options={[
+                        { value: 'A', label: 'Section A' },
+                        { value: 'B', label: 'Section B' },
+                        { value: 'Batch-1', label: 'Batch-1' },
+                        { value: 'Batch-2', label: 'Batch-2' },
+                        { value: 'Morning', label: 'Morning' },
+                        { value: 'Evening', label: 'Evening' },
+                        { value: 'Weekend', label: 'Weekend' },
+                      ]}
+                      placeholder="e.g. A, Batch-1..."
+                      searchPlaceholder="Pick or type custom code..."
+                      required={true}
+                      allowCustom={true}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {levelType === 'CUSTOM' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div className="space-y-1">
+                    <label className="block font-heading text-xs font-semibold uppercase tracking-wider text-ink">
+                      Custom Class / Program Name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={customLabel}
+                      onChange={(e) => setCustomLabel(e.target.value)}
+                      disabled={modalSubmitting}
+                      placeholder="e.g. Diploma Robotics Yr 2, Foundation"
+                      className="w-full rounded-card border border-border bg-bg px-3.5 py-2.5 text-xs text-ink focus:bg-surface focus:border-forest focus:outline-none"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block font-heading text-xs font-semibold uppercase tracking-wider text-ink">
+                      Division / Batch Code *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={20}
+                      value={section}
+                      onChange={(e) => setSection(e.target.value)}
+                      disabled={modalSubmitting}
+                      placeholder="e.g. A, Batch-1"
+                      className="w-full rounded-card border border-border bg-bg px-3.5 py-2.5 text-xs text-ink focus:bg-surface focus:border-forest focus:outline-none"
+                    />
+                  </div>
+                </div>
+              )}
 
               {/* Division Maximum Capacity */}
               <div className="space-y-1">
@@ -1163,8 +1374,8 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
         isDeleting={isDeletingClass}
         error={deleteClassError}
         title="Delete Class"
-        itemName={classToDelete ? `Class ${classToDelete.name}` : undefined}
-        description={`Are you sure you want to delete Class ${classToDelete?.name}? This will unassign its students and subject teachers.`}
+        itemName={classToDelete ? classToDelete.name : undefined}
+        description={`Are you sure you want to delete ${classToDelete?.name}? This will unassign its students and subject teachers.`}
         confirmText="Delete Class"
         warningNote="Students enrolled in this class section will be unassigned."
       />

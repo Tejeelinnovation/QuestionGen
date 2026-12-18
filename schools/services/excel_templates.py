@@ -57,8 +57,8 @@ def generate_student_template() -> bytes:
         "Student Name",
         "GR Number",
         "Roll Number",
-        "Standard",
-        "Division",
+        "Standard / Program",
+        "Division / Batch",
         "Phone Number",
         "Learning Tier",
     ]
@@ -68,13 +68,13 @@ def generate_student_template() -> bytes:
         cell = ws.cell(row=1, column=col_idx)
         _apply_header_style(cell, header)
 
-    # Sample rows
+    # Sample rows (School, College, and Coaching examples)
     sample_data = [
         ("Aarav Sharma", "GR-2024-001", "1", "10", "A", "+919876543210", "Starter"),
         ("Ananya Patel", "GR-2024-002", "2", "Standard 10", "A", "+919876543211", "Focused"),
-        ("Rohan Verma", "GR-2024-003", "1", "Std 9", "B", "9876543212", "Bright"),
-        ("Isha Kulkarni", "GR-2024-004", "2", "6th", "A", "+919876543213", "Capable"),
-        ("Vivaan Joshi", "GR-2024-005", "3", "VI", "A", "+919876543214", "Excellent"),
+        ("Rohan Verma", "GR-2024-003", "1", "B.Tech CSE - Sem 3", "A", "9876543212", "Bright"),
+        ("Isha Kulkarni", "GR-2024-004", "2", "B.Com - Year 2", "B", "+919876543213", "Capable"),
+        ("Vivaan Joshi", "GR-2024-005", "3", "JEE - 2026 Target", "Batch-1", "+919876543214", "Excellent"),
     ]
 
     for row_idx, row_data in enumerate(sample_data, 2):

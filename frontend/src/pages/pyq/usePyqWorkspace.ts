@@ -17,7 +17,7 @@ export function usePyqWorkspace() {
 
   const [papers, setPapers] = useState<PastPaperDocument[]>([]);
   const [reports, setReports] = useState<PyqAnalysisReport[]>([]);
-  const [instituteStandards, setInstituteStandards] = useState<number[] | undefined>(undefined);
+  const [instituteStandards, setInstituteStandards] = useState<string[] | undefined>(undefined);
   const [selectedReport, setSelectedReport] = useState<PyqAnalysisReport | null>(null);
 
   const [isLoading, setIsLoading] = useState(true);
@@ -48,7 +48,13 @@ export function usePyqWorkspace() {
       setPapers(papersData);
       setReports(reportsData);
       if (Array.isArray(classesData)) {
-        setInstituteStandards(Array.from(new Set(classesData.map((c) => Number(c.standard)))).sort((a, b) => a - b));
+        const levels = new Set<string>();
+        classesData.forEach((c) => {
+          if (c.academic_level) levels.add(c.academic_level);
+          if (c.program) levels.add(c.program);
+          if (c.standard !== null && c.standard !== undefined) levels.add(`Class ${c.standard}`);
+        });
+        setInstituteStandards(Array.from(levels).sort());
       } else {
         setInstituteStandards(undefined);
       }
@@ -94,7 +100,8 @@ export function usePyqWorkspace() {
   const filteredReports = useMemo(() => {
     return reports.filter((r) => {
       if (boardFilter !== 'ALL' && r.board.toLowerCase() !== boardFilter.toLowerCase()) return false;
-      if (standardFilter !== 'ALL' && String(r.standard) !== standardFilter) return false;
+      const rLevel = r.academic_level_display || r.academic_level || (r.standard ? `Class ${r.standard}` : 'General');
+      if (standardFilter !== 'ALL' && rLevel.toLowerCase() !== standardFilter.toLowerCase()) return false;
       if (subjectSearch.trim()) {
         const q = subjectSearch.toLowerCase();
         if (!r.subject.toLowerCase().includes(q) && !r.title.toLowerCase().includes(q)) return false;
@@ -114,7 +121,8 @@ export function usePyqWorkspace() {
       if (paperScopeFilter === 'global' && !p.is_global) return false;
       if (paperScopeFilter === 'school' && p.is_global) return false;
       if (boardFilter !== 'ALL' && p.board.toLowerCase() !== boardFilter.toLowerCase()) return false;
-      if (standardFilter !== 'ALL' && String(p.standard) !== standardFilter) return false;
+      const pLevel = p.academic_level_display || p.academic_level || (p.standard ? `Class ${p.standard}` : 'General');
+      if (standardFilter !== 'ALL' && pLevel.toLowerCase() !== standardFilter.toLowerCase()) return false;
       if (subjectSearch.trim()) {
         const q = subjectSearch.toLowerCase();
         if (!p.subject.toLowerCase().includes(q) && !p.title.toLowerCase().includes(q)) return false;
@@ -131,10 +139,16 @@ export function usePyqWorkspace() {
   }, [papers, reports]);
 
   const distinctStandards = useMemo(() => {
-    const s = new Set<number>();
-    papers.forEach((p) => s.add(p.standard));
-    reports.forEach((r) => s.add(r.standard));
-    return Array.from(s).sort((a, b) => a - b);
+    const s = new Set<string>();
+    papers.forEach((p) => {
+      const lbl = p.academic_level_display || p.academic_level || (p.standard ? `Class ${p.standard}` : '');
+      if (lbl) s.add(lbl);
+    });
+    reports.forEach((r) => {
+      const lbl = r.academic_level_display || r.academic_level || (r.standard ? `Class ${r.standard}` : '');
+      if (lbl) s.add(lbl);
+    });
+    return Array.from(s).sort();
   }, [papers, reports]);
 
   const distinctSubjects = useMemo(() => {

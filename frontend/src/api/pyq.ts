@@ -41,7 +41,9 @@ export interface PastPaperDocument {
   source_type: 'GLOBAL_SEED' | 'SCHOOL_UPLOAD' | 'INTERNAL_PAPER';
   title: string;
   board: string;
-  standard: number;
+  standard: number | null;
+  academic_level?: string;
+  academic_level_display?: string;
   subject: string;
   medium: string;
   exam_year: number;
@@ -121,7 +123,9 @@ export interface PyqAnalysisReport {
   created_by_username: string | null;
   title: string;
   board: string;
-  standard: number;
+  standard: number | null;
+  academic_level?: string;
+  academic_level_display?: string;
   subject: string;
   medium: string;
   include_global_stock: boolean;
@@ -221,7 +225,8 @@ export const pyqApi = {
   importPaperVersion: async (payload: {
     paper_version_id: number;
     board: string;
-    standard: number;
+    standard?: number | null;
+    academic_level?: string;
     subject: string;
     medium: string;
     exam_year: number;
@@ -263,7 +268,8 @@ export const pyqApi = {
   analyzePapers: async (
     payload: {
       board: string;
-      standard: number;
+      standard?: number | null;
+      academic_level?: string;
       subject: string;
       medium: string;
       title?: string;

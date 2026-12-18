@@ -419,7 +419,7 @@ export const DeliveryPageMobile: React.FC = () => {
                       onChange={(val) => setClassFilter(val)}
                       options={[
                         { value: 'ALL', label: 'All Divisions' },
-                        ...classes.map((c) => ({ value: String(c.id), label: `Class ${c.name}` })),
+                        ...classes.map((c) => ({ value: String(c.id), label: c.name })),
                         { value: 'UNASSIGNED', label: 'Unassigned' },
                       ]}
                       placeholder="Filter division..."
@@ -471,7 +471,7 @@ export const DeliveryPageMobile: React.FC = () => {
                                 />
                                 {s.class_section_name && (
                                   <span className="pill text-[9px] bg-forest/15 text-forest border border-forest/20 py-0 px-1">
-                                    Class {s.class_section_name}
+                                    {s.class_section_name}
                                   </span>
                                 )}
                               </div>

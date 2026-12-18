@@ -148,9 +148,9 @@ const PyqInsightsPageDesktop: React.FC = () => {
                 onChange={(e) => ws.setStandardFilter(e.target.value)}
                 className="px-2.5 py-1.5 rounded-card bg-bg border border-border text-xs focus:border-forest focus:outline-none"
               >
-                <option value="ALL">All Classes</option>
+                <option value="ALL">All Levels</option>
                 {ws.distinctStandards.map((s) => (
-                  <option key={s} value={String(s)}>Class {s}</option>
+                  <option key={s} value={s}>{s}</option>
                 ))}
               </select>
             </div>
@@ -208,7 +208,7 @@ const PyqInsightsPageDesktop: React.FC = () => {
                     >
                       <div className="flex items-center justify-between gap-2 mb-1">
                         <span className="font-mono text-[10px] font-bold text-forest">
-                          {rep.board} • Class {rep.standard}
+                          {rep.board} • {rep.academic_level_display || rep.academic_level || `Class ${rep.standard}`}
                         </span>
                         <span className="font-mono text-[10px] text-ink/50">
                           {rep.is_global ? 'Global' : 'School'}
@@ -415,7 +415,7 @@ const PyqInsightsPageDesktop: React.FC = () => {
         isOpen={isAnalyzeOpen}
         isSuperAdmin={ws.isSuperAdmin}
         defaultBoard={ws.boardFilter !== 'ALL' ? ws.boardFilter : 'CBSE'}
-        defaultStandard={ws.standardFilter !== 'ALL' ? Number(ws.standardFilter) : 10}
+        defaultStandard={ws.standardFilter !== 'ALL' ? ws.standardFilter : 'Class 10'}
         defaultSubject={ws.subjectSearch}
         existingBoards={ws.distinctBoards}
         existingStandards={ws.distinctStandards}
