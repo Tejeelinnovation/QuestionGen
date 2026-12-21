@@ -678,7 +678,13 @@ class ExamPaperPdfService:
         if result is None:
             return None
         rel_name, w_pt, h_pt, va_pt = result
-        va_style = f"vertical-align:{va_pt:.2f}pt;margin:1pt 1pt;" if abs(va_pt) > 0.1 else "vertical-align:middle;margin:1pt 1pt;"
+        # Give tall matrices/determinants extra vertical breathing room above/below
+        vert_pad = "margin:3pt 1pt;" if h_pt > 26 else "margin:1pt 1pt;"
+        va_style = (
+            f"vertical-align:{va_pt:.2f}pt;{vert_pad}"
+            if abs(va_pt) > 0.1
+            else f"vertical-align:middle;{vert_pad}"
+        )
         img_tag = (
             f'<img src="{html.escape(rel_name)}" width="{w_pt:.2f}" height="{h_pt:.2f}" '
             f'style="{va_style}"/>'

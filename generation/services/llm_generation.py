@@ -1501,6 +1501,36 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
             correct_ans = self._clean_latex_string(str(item.get("correct_answer") or "See explanation").strip())
             source_ref = self._clean_latex_string(str(item.get("source_reference") or ""))
 
+            # Validate LaTeX across question stem, options, and model answer (no crash on issues)
+            math_issues: List[str] = []
+            try:
+                from generation.services.latex_validator import validate_question_latex
+
+                math_issues.extend(validate_question_latex(q_text, use_mathjax=True))
+                if options:
+                    for opt_k, opt_v in options.items():
+                        for iss in validate_question_latex(opt_v, use_mathjax=True):
+                            math_issues.append(f"option_{opt_k}:{iss}")
+                for iss in validate_question_latex(correct_ans, use_mathjax=True):
+                    math_issues.append(f"answer:{iss}")
+                if math_issues:
+                    logger.warning(
+                        "LaTeX validation issues in generated question (chapter=%s): %s",
+                        chapter_id,
+                        math_issues[:5],
+                    )
+            except Exception:
+                pass
+
+            draft_meta: Dict[str, Any] = {
+                "source": "llm_pipeline",
+                "model": self.model_name,
+                "chapter_id": chapter_id,
+            }
+            if math_issues:
+                draft_meta["math_validation_issues"] = math_issues
+                draft_meta["needs_math_review"] = True
+
             drafts.append(
                 QuestionDraft(
                     question_text=q_text,
@@ -1515,11 +1545,7 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                     topic_name=None,
                     is_active=True,
                     diagram=diagram_dict,
-                    metadata={
-                        "source": "llm_pipeline",
-                        "model": self.model_name,
-                        "chapter_id": chapter_id,
-                    },
+                    metadata=draft_meta,
                 )
             )
 

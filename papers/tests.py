@@ -2758,3 +2758,101 @@ class AsyncLargePdfPacedGenerationTests(TestCase):
 
 
 
+
+
+class MathJaxAndLatexSanitizerRegressionTests(TestCase):
+    """
+    Golden regression tests for Phase 1-3 math sanitization and textbook PDF export.
+    Covers Trigonometry, Matrices, Determinants, Inverse Trig, Calculus, piecewise
+    cases, Chemistry mhchem, Gujarati mixed scripts, literal escapes, and broken LaTeX.
+    """
+
+    def test_sanitizer_preserves_valid_commands_and_fixes_known_typos(self):
+        from generation.services.latex_validator import sanitize_latex_text
+
+        # Preserve \neq, \notin, \therefore while unescaping accidental literal \n
+        self.assertIn(r"\neq", sanitize_latex_text(r"a \neq b"))
+        self.assertIn(r"\notin", sanitize_latex_text(r"x \notin \mathbb{R}"))
+        self.assertIn(r"\therefore", sanitize_latex_text(r"x = 2 \therefore y = 4"))
+        self.assertEqual(sanitize_latex_text(r"line1.\n2 line2"), "line1.\n2 line2")
+
+        # Repair -^\sin\theta typo and glued commands
+        self.assertEqual(sanitize_latex_text(r"-^\sin\theta"), r"-\sin\theta")
+        self.assertEqual(sanitize_latex_text(r"\DeltaOMP \angleAOP"), r"\Delta OMP \angle AOP")
+
+        # Split Gujarati words out of $...$ math span
+        from generation.services.latex_validator import validate_latex_syntax
+
+        raw_gu = r"જો $A = \begin{bmatrix} 2 & -1 \\ 3 & 4 \end{bmatrix}હોય, તો શ્રેણિકAની કક્ષા અને ઘટકa_{32}$ નું મૂલ્ય શોધો."
+        cleaned_gu = sanitize_latex_text(raw_gu)
+        self.assertIn("હોય", cleaned_gu)
+        self.assertNotIn("regional_text_inside_math", validate_latex_syntax(cleaned_gu))
+
+    def test_validator_catches_broken_latex(self):
+        from generation.services.latex_validator import validate_question_latex
+
+        issues = validate_question_latex(r"Bad: $\frac{1}{2 + \begin{bmatrix} 1 & 2$", use_mathjax=True)
+        self.assertTrue(len(issues) > 0, "Expected validator to flag broken LaTeX")
+        self.assertTrue(any("unbalanced" in i or "unmatched" in i or "mathjax" in i for i in issues))
+
+    def test_pdf_export_renders_multi_subject_math_without_latex_leaks(self):
+        import os
+        import tempfile
+        import pymupdf
+        from papers.pdf_export import ExamPaperPdfService, PDF_BASE_CSS
+        from papers.services.math_renderer import is_mathjax_available
+
+        cases = [
+            r"Find $\sin\left(\frac{31\pi}{3}\right)$ and $\sin x \cos y + \cos x \sin y$.",
+            r"Evaluate: (B) $\frac{\sqrt{3}}{2}$ and (D) $-\dfrac{\sqrt{3}}{2}$",
+            r"Simplify: $\cos\theta \begin{bmatrix} \cos\theta & \sin\theta \\ -^\sin\theta & \cos\theta \end{bmatrix}$",
+            r"જો $A = \begin{bmatrix} 2 & -1 \\ 3 & 4 \\ 0 & 5 \end{bmatrix}હોય, તો શ્રેણિકAની કક્ષા અને ઘટકa_{32}$ નું મૂલ્ય શોધો.",
+            r"Determinant: $\Delta = \begin{vmatrix} 2 & -4 \\ 0 & 3 \end{vmatrix}$",
+            r"Inverse trig: $\sin^{-1}\left(-\frac{1}{2}\right) + \tan^{-1}(\sqrt{3})$",
+            r"Calculus: $$\int_{0}^{\pi/2} \frac{\sqrt{\sin x}}{\sqrt{\sin x} + \sqrt{\cos x}}\,dx$$",
+            r"Cases: $$f(x) = \begin{cases} x^2 & x \neq 1 \\ 2 & x = 1 \end{cases}$$",
+            r"Chemistry: $\ce{2KMnO4 + 16HCl -> 2KCl + 2MnCl2 + 5Cl2 + 8H2O}$",
+            r"Caption: Fig. 3.14: Derivation of $\cos(x+y)$",
+            r"**Period:** $2\pi$.\nIdentity: $I_2 = \begin{bmatrix} 1 & 0 \\ 0 & 1 \end{bmatrix}$",
+            r"In $\DeltaOMP$, $\angleAOP = 60^\circ$ and $\vec{F} = 3\hat{i} + 4\hat{j}$.",
+        ]
+
+        asset_dir = tempfile.mkdtemp(prefix="qgs_math_reg_")
+        out_pdf = os.path.join(asset_dir, "regression.pdf")
+        try:
+            svc = ExamPaperPdfService(asset_dir=asset_dir)
+            body = "".join(f"<p>{svc._text_to_html(c)}</p>" for c in cases)
+            html_doc = f"<html><head><meta charset='utf-8'/><style>{PDF_BASE_CSS}</style></head><body>{body}</body></html>"
+
+            archive = pymupdf.Archive(asset_dir)
+            story = pymupdf.Story(html=html_doc, archive=archive)
+            writer = pymupdf.DocumentWriter(out_pdf)
+            rect = pymupdf.paper_rect("a4")
+            content = rect + (36, 36, -36, -36)
+            more = 1
+            while more:
+                dev = writer.begin_page(rect)
+                more, _ = story.place(content)
+                story.draw(dev, pymupdf.Matrix(1, 1))
+                writer.end_page()
+            writer.close()
+
+            doc = pymupdf.open(out_pdf)
+            extracted = "\n".join(p.get_text("text") for p in doc)
+            doc.close()
+
+            if is_mathjax_available():
+                svg_count = len([f for f in os.listdir(asset_dir) if f.endswith(".svg")])
+                self.assertGreaterEqual(svg_count, 10, "Expected MathJax SVG files to be cached")
+
+            forbidden = [
+                r"\begin", r"\end", r"\frac", r"\dfrac", r"\sin", r"\cos",
+                r"\left", r"\right", r"\mathbb", r"\implies", "-^",
+                r"\DeltaOMP", r"\angleAOP", "**", r"\n",
+            ]
+            for token in forbidden:
+                self.assertNotIn(token, extracted, f"Leaked raw LaTeX token {token!r} in rendered PDF")
+        finally:
+            svc.cleanup_assets() if "svc" in locals() else None
+            import shutil
+            shutil.rmtree(asset_dir, ignore_errors=True)
