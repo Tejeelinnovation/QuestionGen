@@ -45,7 +45,11 @@ SUBJECT-SPECIFIC RIGOR MANDATES:
    - Explicitly write oxidation numbers with signs (e.g. $+7, +2, -1, 0$).
    - For redox reactions and balancing questions, write full balanced chemical reactions with physical states ($s, l, g, aq$).
 2. MATHEMATICS & PHYSICS:
-   - Use rigorous LaTeX notation for formulas, fractions (\\frac{a}{b}), exponents, square roots (\\sqrt{x}), integrals (\\int), derivatives (\\frac{dy}{dx}), and vectors.
+   - Use rigorous LaTeX notation for formulas, fractions (\\frac{a}{b}), exponents, square roots (\\sqrt{x}), integrals (\\int), derivatives (\\frac{dy}{dx}), matrices (\\begin{bmatrix}...\\end{bmatrix}), determinants (\\begin{vmatrix}...\\end{vmatrix}), and vectors.
+   - STRICT DELIMITER RULE: Wrap EVERY mathematical symbol, expression, trig function, variable with subscript/superscript (e.g. $a_{32}$, $k^{3}$), and matrix inside `$...$` or `$$...$$`.
+   - STRICT REGIONAL LANGUAGE BOUNDARY: NEVER put Gujarati, Hindi, Sanskrit, or Urdu words inside `$...$` or `$$...$$`. Keep each formula isolated with spaces around it (e.g. `જો $A = \\begin{bmatrix} 1 & 2 \\\\ 3 & 4 \\end{bmatrix}$ હોય, તો ઘટક $a_{12}$ શોધો.`).
+   - Always put a space after single-word commands before identifiers (e.g. `\\Delta OMP`, `\\angle AOP`, never `\\DeltaOMP`).
+   - Do NOT use Markdown formatting (`**bold**`, `__italic__`, or `- ` bullets) inside question text or options; use plain academic text + LaTeX only.
    - Include realistic numerical problem statements with given parameters, units, and clear target quantities.
 3. ACCOUNTANCY & COMMERCE:
    - Accounting entries MUST use clean Markdown tables with columns: Date | Particulars | L.F. | Debit (Rs.) | Credit (Rs.).
@@ -1310,7 +1314,11 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
             fixed = re.sub(r'(\d+|[a-zA-Z]|[&])\s*\\(?![a-zA-Z\\])\s*(\d+|[a-zA-Z]|[&])', r'\1 \\\\ \2', fixed)
             return fixed
 
-        return env_pattern.sub(fix_env, s)
+        s = env_pattern.sub(fix_env, s)
+
+        # 3. Run deterministic Phase 1 sanitizer (literal \n, regional $ splits, naked envs, typos)
+        from generation.services.latex_validator import sanitize_latex_text
+        return sanitize_latex_text(s)
 
     @classmethod
     def _robust_latex_json_repair(cls, raw_str: str) -> Optional[Any]:

@@ -383,6 +383,63 @@ body {
     direction: rtl;
     text-align: right;
 }
+.mat-tbl {
+    display: inline-table;
+    border-collapse: collapse;
+    vertical-align: middle;
+    margin: 1pt 3pt;
+}
+.mat-tbl td {
+    border: none;
+    padding: 1pt 4pt;
+    text-align: center;
+    font-size: 9pt;
+    line-height: 1.15;
+    color: #000000;
+}
+.mat-tbl td.mat-br-l {
+    border-left: 1.2pt solid #000000;
+    border-top: 1.2pt solid #000000;
+    border-bottom: 1.2pt solid #000000;
+    width: 3pt;
+    padding: 0;
+}
+.mat-tbl td.mat-br-r {
+    border-right: 1.2pt solid #000000;
+    border-top: 1.2pt solid #000000;
+    border-bottom: 1.2pt solid #000000;
+    width: 3pt;
+    padding: 0;
+}
+.mat-tbl td.mat-det-l {
+    border-left: 1.1pt solid #000000;
+    width: 2pt;
+    padding: 0;
+}
+.mat-tbl td.mat-det-r {
+    border-right: 1.1pt solid #000000;
+    width: 2pt;
+    padding: 0;
+}
+.mat-tbl td.mat-dbl-l {
+    border-left: 2.2pt double #000000;
+    width: 3pt;
+    padding: 0;
+}
+.mat-tbl td.mat-dbl-r {
+    border-right: 2.2pt double #000000;
+    width: 3pt;
+    padding: 0;
+}
+.mat-tbl td.mat-case-l {
+    border-left: 1.5pt solid #000000;
+    width: 4pt;
+    padding: 0;
+}
+.mat-tbl td.mat-case-cell {
+    text-align: left;
+    padding: 1pt 5pt;
+}
 """
 
 
@@ -423,6 +480,67 @@ class ExamPaperPdfService:
     # Math / Text / Content Conversion Helpers
     # ------------------------------------------------------------------
 
+    _BLACKBOARD_MAP = {
+        "R": "ℝ",
+        "N": "ℕ",
+        "Z": "ℤ",
+        "Q": "ℚ",
+        "C": "ℂ",
+        "W": "𝕎",
+    }
+
+    _MATRIX_ENV_RE = re.compile(
+        r"\\begin\{(bmatrix|pmatrix|vmatrix|Vmatrix|matrix|Bmatrix|smallmatrix|cases)\}([\s\S]*?)\\end\{\1\}"
+    )
+
+    @classmethod
+    def _render_matrix_html(cls, env: str, body: str) -> str:
+        """Render LaTeX matrix/determinant/cases environments as clean inline HTML tables."""
+        cleaned_body = body.strip()
+        # Split rows on \\ (with optional spacing like \\[2pt])
+        raw_rows = re.split(r"\\\\(?:\[[^\]]*\])?", cleaned_body)
+        rows = [r.strip() for r in raw_rows if r.strip()]
+        if not rows:
+            return ""
+
+        num_rows = len(rows)
+        left_cls, right_cls = "", ""
+        if env in ("bmatrix", "smallmatrix"):
+            left_cls, right_cls = "mat-br-l", "mat-br-r"
+        elif env == "vmatrix":
+            left_cls, right_cls = "mat-det-l", "mat-det-r"
+        elif env == "Vmatrix":
+            left_cls, right_cls = "mat-dbl-l", "mat-dbl-r"
+        elif env == "pmatrix":
+            left_cls, right_cls = "", ""
+        elif env == "cases":
+            left_cls, right_cls = "mat-case-l", ""
+
+        trs: List[str] = []
+        for r_idx, row_str in enumerate(rows):
+            cells = [cls._math_token_to_html(c.strip()) for c in row_str.split("&")]
+            row_html = ""
+            if r_idx == 0 and left_cls:
+                row_html += f'<td class="{left_cls}" rowspan="{num_rows}"></td>'
+            elif r_idx == 0 and env == "pmatrix":
+                row_html += f'<td rowspan="{num_rows}" style="font-size:{max(12, num_rows * 10)}pt;padding:0 1pt;">(</td>'
+            elif r_idx == 0 and env == "Bmatrix":
+                row_html += f'<td rowspan="{num_rows}" style="font-size:{max(12, num_rows * 10)}pt;padding:0 1pt;">{{</td>'
+
+            cell_cls = ' class="mat-case-cell"' if env == "cases" else ""
+            row_html += "".join(f"<td{cell_cls}>{c}</td>" for c in cells)
+
+            if r_idx == 0 and right_cls:
+                row_html += f'<td class="{right_cls}" rowspan="{num_rows}"></td>'
+            elif r_idx == 0 and env == "pmatrix":
+                row_html += f'<td rowspan="{num_rows}" style="font-size:{max(12, num_rows * 10)}pt;padding:0 1pt;">)</td>'
+            elif r_idx == 0 and env == "Bmatrix":
+                row_html += f'<td rowspan="{num_rows}" style="font-size:{max(12, num_rows * 10)}pt;padding:0 1pt;">}}</td>'
+
+            trs.append(f"<tr>{row_html}</tr>")
+
+        return f'<table class="mat-tbl"><tbody>{"".join(trs)}</tbody></table>'
+
     @classmethod
     def _math_token_to_html(cls, math_str: str) -> str:
         s = ExamPaperDocxService.clean_latex(math_str)
@@ -435,19 +553,52 @@ class ExamPaperPdfService:
         elif s.startswith("\\(") and s.endswith("\\)") and len(s) >= 4:
             s = s[2:-2].strip()
 
-        s = re.sub(r"\\(?:text|mathrm|mathbf|ce)\{([^}]+)\}", r"\1", s)
-        s = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", r"(\1 / \2)", s)
-        s = re.sub(r"\\sqrt\{([^{}]+)\}", r"√(\1)", s)
-        s = re.sub(r"\\sqrt\s*([a-zA-Z0-9])", r"√\1", s)
+        # Extract matrix/determinant/cases environments first as placeholders so
+        # inner math is converted independently and never escaped as raw HTML.
+        matrix_blocks: List[str] = []
 
+        def _stash_matrix(m: re.Match[str]) -> str:
+            idx = len(matrix_blocks)
+            matrix_blocks.append(cls._render_matrix_html(m.group(1), m.group(2)))
+            return f"\x00MAT{idx}\x00"
+
+        s = cls._MATRIX_ENV_RE.sub(_stash_matrix, s)
+
+        # Strip sizing/display directives that have no HTML equivalent
+        s = re.sub(r"\\(?:displaystyle|textstyle|scriptstyle|scriptscriptstyle)\b", "", s)
+        s = re.sub(r"\\(?:left|right|bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr|big|Big|bigg|Bigg)(?=[\(\[\{\|\.\)\]\}])", "", s)
+        s = re.sub(r"\\(?:left|right)\b\s*", "", s)
+
+        # Unwrap text/font containers (iteratively for simple nesting)
+        for _ in range(3):
+            s = re.sub(r"\\mathbb\{([A-Z])\}", lambda m: cls._BLACKBOARD_MAP.get(m.group(1), m.group(1)), s)
+            s = re.sub(r"\\(?:text|mathrm|mathbf|operatorname|ce|textbf|textit|mathit)\{([^{}]*)\}", r"\1", s)
+            s = re.sub(r"\\(?:vec|hat|bar|overline)\{([^{}]*)\}", r"\1", s)
+
+        # Handle \sqrt FIRST (inner-to-outer), then \frac/\dfrac/\tfrac (inner-to-outer)
+        # so nested \frac{\sqrt{3}}{2} renders cleanly as (√3 / 2).
+        for _ in range(4):
+            prev = s
+            s = re.sub(r"\\sqrt\[([^{}]+)\]\{([^{}]+)\}", r"<sup>\1</sup>√(\2)", s)
+            s = re.sub(r"\\sqrt\{([^{}]+)\}", r"√(\1)", s)
+            s = re.sub(r"\\sqrt\s*([a-zA-Z0-9])", r"√\1", s)
+            s = re.sub(r"\\(?:frac|dfrac|tfrac)\{([^{}]+)\}\{([^{}]+)\}", r"(\1 / \2)", s)
+            if s == prev:
+                break
+
+        # Replace Greek symbols & math operators (including trig/log/set/logic/geometry)
         for sym, repl in GREEK_SYMBOLS.items():
             s = re.sub(re.escape(sym) + r"(?![a-zA-Z])", repl, s)
         for op, repl in MATH_OPERATORS:
             s = re.sub(re.escape(op) + r"(?![a-zA-Z])", repl, s)
 
-        s = re.sub(r"\\[,;!]|\\quad|\\qquad", " ", s)
+        s = re.sub(r"\\[,;!:]|\\quad|\\qquad", " ", s)
         s = s.replace(r"\{", "{").replace(r"\}", "}")
+        # Clean redundant double parentheses created by (\frac inside (...)): ((31π / 3)) -> (31π / 3)
+        for _ in range(2):
+            s = re.sub(r"\(\(([^()]+)\)\)", r"(\1)", s)
 
+        # Convert subscripts and superscripts while preserving HTML entities & matrix placeholders
         sub_super_pattern = re.compile(r"([\^_])(?:\{([^}]+)\}|([a-zA-Z0-9+\-]))")
         parts: List[str] = []
         pos = 0
@@ -460,15 +611,31 @@ class ExamPaperPdfService:
             pos = m.end()
         if pos < len(s):
             parts.append(html.escape(s[pos:]))
-        return "".join(parts)
+
+        rendered = "".join(parts)
+        # Render Markdown **bold** if an un-delimited prose+math chunk passed through
+        rendered = re.sub(r"\*\*([^*]+?)\*\*", r"<b>\1</b>", rendered)
+        for idx, mat_html in enumerate(matrix_blocks):
+            rendered = rendered.replace(f"\x00MAT{idx}\x00", mat_html)
+        return rendered
+
+    @classmethod
+    def _escape_and_format_plain(cls, chunk: str) -> str:
+        """Escape plain prose and render safe Markdown **bold** and newlines."""
+        escaped = html.escape(chunk)
+        # Render **bold** as <b>bold</b>
+        escaped = re.sub(r"\*\*([^*]+?)\*\*", r"<b>\1</b>", escaped)
+        return escaped.replace("\n", "<br/>")
 
     @classmethod
     def _text_to_html(cls, text: Any) -> str:
         if text is None:
             return ""
-        text_str = str(text)
+        from generation.services.latex_validator import sanitize_latex_text
+
+        text_str = sanitize_latex_text(str(text))
         tokens = re.split(
-            r"(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\$[^\$\n]+?\$|\\\([^\)]+?\\\))",
+            r"(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\$[^\$]+?\$|\\\([\s\S]*?\\\))",
             text_str,
         )
         out: List[str] = []
@@ -484,11 +651,19 @@ class ExamPaperPdfService:
                 or (token.startswith("\\(") and token.endswith("\\)") and len(token) >= 4)
             )
             if is_disp or is_inline:
-                out.append(f"<i>{cls._math_token_to_html(token)}</i>")
-            elif "\\" in token and re.search(r"\\[a-zA-Z]{2,}", token):
+                inner = cls._math_token_to_html(token)
+                # Keep matrices upright inside <span>; italicize regular inline expressions
+                if 'class="mat-tbl"' in inner:
+                    out.append(inner)
+                else:
+                    out.append(f"<i>{inner}</i>")
+            elif ("\\" in token and re.search(r"\\[a-zA-Z]{2,}", token)) or re.search(
+                r"[a-zA-Z0-9\)](\^\{[^}]+\}|_\{[^}]+\})", token
+            ):
+                # Convert math fragments even when LLM forgot $...$ wrappers
                 out.append(cls._math_token_to_html(token))
             else:
-                out.append(html.escape(token).replace("\n", "<br/>"))
+                out.append(cls._escape_and_format_plain(token))
         return "".join(out)
 
     def _resolve_and_cache_diagram(self, diagram: Dict[str, Any]) -> Optional[Tuple[str, int, int]]:
@@ -753,7 +928,7 @@ class ExamPaperPdfService:
             cached = self._resolve_and_cache_diagram(q.diagram)
             if cached:
                 rel_name, w_pt, h_pt = cached
-                cap_html = f'<div class="diagram-caption">{html.escape(cap)}</div>' if cap else ""
+                cap_html = f'<div class="diagram-caption">{self._text_to_html(cap)}</div>' if cap else ""
                 diag_html = (
                     '<div class="diagram-wrap">'
                     '<table class="diagram-frame-tbl" align="center"><tr><td>'
