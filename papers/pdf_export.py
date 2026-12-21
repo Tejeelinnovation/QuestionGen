@@ -450,6 +450,15 @@ body {
     text-align: center;
     margin: 4pt auto;
 }
+.math-block-tbl {
+    border-collapse: collapse;
+    margin: 4pt 0 5pt 0;
+}
+.math-block-tbl td {
+    border: none;
+    padding: 2pt 0;
+    vertical-align: middle;
+}
 """
 
 
@@ -631,8 +640,18 @@ class ExamPaperPdfService:
 
     @classmethod
     def _escape_and_format_plain(cls, chunk: str) -> str:
-        """Escape plain prose and render safe Markdown **bold** and newlines."""
-        escaped = html.escape(chunk)
+        """Escape plain prose, clean raw figure IDs & plain-text trig^-1, and render **bold**."""
+        # Strip raw internal diagram IDs like `fig_p30_vdiag_2`
+        cleaned = re.sub(r"\s*\bfig_p\d+_[a-zA-Z0-9_]+\b\s*", " ", chunk)
+        cleaned = re.sub(r" {2,}", " ", cleaned)
+        escaped = html.escape(cleaned)
+        # Render plain-text inverse trig like `Cos^-1` / `Cosec^-1` cleanly
+        escaped = re.sub(
+            r"\b(sin|cos|tan|cot|sec|cosec|csc)\^-1\b",
+            lambda m: f"{m.group(1)}<sup>-1</sup>",
+            escaped,
+            flags=re.IGNORECASE,
+        )
         # Render **bold** as <b>bold</b>
         escaped = re.sub(r"\*\*([^*]+?)\*\*", r"<b>\1</b>", escaped)
         return escaped.replace("\n", "<br/>")
@@ -678,20 +697,18 @@ class ExamPaperPdfService:
         if result is None:
             return None
         rel_name, w_pt, h_pt, va_pt = result
-        # Give tall matrices/determinants extra vertical breathing room above/below
-        vert_pad = "margin:3pt 1pt;" if h_pt > 26 else "margin:1pt 1pt;"
-        va_style = (
-            f"vertical-align:{va_pt:.2f}pt;{vert_pad}"
-            if abs(va_pt) > 0.1
-            else f"vertical-align:middle;{vert_pad}"
-        )
-        img_tag = (
+        # Tall SVGs (2-3 row matrices, determinants, cases, big integrals) clip/overlap
+        # adjacent lines when kept inline in PyMuPDF Story, so place them in a dedicated
+        # borderless table row that reserves the FULL vertical height.
+        if disp or h_pt > 15.5:
+            img_tag = f'<img src="{html.escape(rel_name)}" width="{w_pt:.2f}" height="{h_pt:.2f}"/>'
+            align = ' align="center"' if disp else ""
+            return f'<table class="math-block-tbl"{align}><tr><td>{img_tag}</td></tr></table>'
+
+        return (
             f'<img src="{html.escape(rel_name)}" width="{w_pt:.2f}" height="{h_pt:.2f}" '
-            f'style="{va_style}"/>'
+            f'style="vertical-align:middle;margin:0 0.5pt;"/>'
         )
-        if disp:
-            return f'<div class="math-svg-display">{img_tag}</div>'
-        return img_tag
 
     @classmethod
     def _render_text_to_html(
@@ -1060,7 +1077,7 @@ class ExamPaperPdfService:
             if getattr(q, "topic_name", None):
                 meta_bits.append(f"Topic: {html.escape(str(q.topic_name))}")
             if getattr(q, "source_reference", None):
-                meta_bits.append(f"Ref: {html.escape(str(q.source_reference))}")
+                meta_bits.append(f"Ref: {self._text_to_html(str(q.source_reference), font_size_pt=7.8)}")
             meta_div = (
                 f'<div class="solution-meta">{" • ".join(meta_bits)}</div>'
                 if meta_bits

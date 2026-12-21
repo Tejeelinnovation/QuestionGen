@@ -35,8 +35,8 @@ _WORKER_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "mathjax_
 _WORKER_SCRIPT = os.path.join(_WORKER_DIR, "render.mjs")
 _WORKER_MODULES = os.path.join(_WORKER_DIR, "node_modules", "mathjax-full")
 
-# 1ex in standard math fonts ≈ 0.48 * font_size_pt; slight bump (0.52) matches body x-height.
-_EX_TO_PT_RATIO = 0.52
+# 1ex in standard math fonts ≈ 0.46 * font_size_pt; matches body text x-height cleanly.
+_EX_TO_PT_RATIO = 0.46
 # Maximum inline/display equation width for A4 portrait (595pt - 2 * 40pt margins - padding)
 _DEFAULT_MAX_WIDTH_PT = 455.0
 

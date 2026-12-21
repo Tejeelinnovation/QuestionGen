@@ -1632,20 +1632,22 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                             )
                         )
                     elif q_type == "MCQ":
+                        from generation.services.latex_validator import safe_truncate_latex
+
                         other_sentences = [s for s in pedagogical_sentences if s != sentence]
-                        dist1 = other_sentences[0][:110] if len(other_sentences) > 0 else "It represents an invariant constant across all states."
-                        dist2 = other_sentences[1][:110] if len(other_sentences) > 1 else "It applies exclusively under standard reference conditions."
-                        dist3 = other_sentences[2][:110] if len(other_sentences) > 2 else "It is strictly conserved during all transformations."
+                        dist1 = safe_truncate_latex(other_sentences[0], 110) if len(other_sentences) > 0 else "It represents an invariant constant across all states."
+                        dist2 = safe_truncate_latex(other_sentences[1], 110) if len(other_sentences) > 1 else "It applies exclusively under standard reference conditions."
+                        dist3 = safe_truncate_latex(other_sentences[2], 110) if len(other_sentences) > 2 else "It is strictly conserved during all transformations."
                         drafts.append(
                             QuestionDraft(
-                                question_text=f"Which of the following statements accurately characterizes the principles discussed in the text regarding: '{sentence[:95]}...'?",
+                                question_text=f"Which of the following statements accurately characterizes the principles discussed in the text regarding: '{safe_truncate_latex(sentence, 95)}...'?",
                                 question_type="MCQ",
                                 marks=tier_marks,
                                 difficulty=default_diff,
                                 learner_level="BEGINNER",
                                 correct_answer="A",
                                 options={
-                                    "A": sentence[:110],
+                                    "A": safe_truncate_latex(sentence, 110),
                                     "B": dist1,
                                     "C": dist2,
                                     "D": dist3,
@@ -1655,12 +1657,14 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                             )
                         )
                     elif q_type == "FILL_IN_BLANKS":
-                        words = [w for w in sentence.split() if len(w) > 4]
+                        from generation.services.latex_validator import safe_truncate_latex
+
+                        words = [w for w in sentence.split() if len(w) > 4 and not w.startswith(("\\", "$"))]
                         key_word = words[0] if words else "concept"
                         blank_text = sentence.replace(key_word, "__________", 1)
                         drafts.append(
                             QuestionDraft(
-                                question_text=f"Fill in the blank with the appropriate academic term: \"{blank_text[:140]}\"",
+                                question_text=f"Fill in the blank with the appropriate academic term: \"{safe_truncate_latex(blank_text, 140)}\"",
                                 question_type="FILL_IN_BLANKS",
                                 marks=tier_marks,
                                 difficulty=default_diff,
@@ -1672,28 +1676,34 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                             )
                         )
                     elif q_type == "LONG_ANSWER":
+                        from generation.services.latex_validator import safe_truncate_latex
+
+                        safe_q = safe_truncate_latex(sentence, 140)
                         drafts.append(
                             QuestionDraft(
-                                question_text=f"Provide a comprehensive, step-by-step analytical derivation and evaluation of: '{sentence[:120]}'. Include all governing equations and underlying assumptions.",
+                                question_text=f"Provide a comprehensive, step-by-step analytical derivation and evaluation of: '{safe_q}'. Include all governing equations and underlying assumptions.",
                                 question_type="LONG_ANSWER",
                                 marks=tier_marks,
                                 difficulty=default_diff,
                                 learner_level="ADVANCED",
-                                correct_answer=f"Comprehensive evaluation of {sentence[:80]}: Detailed theoretical framework, governing equations, derivations, and contextual significance.",
+                                correct_answer=f"Comprehensive evaluation of {safe_q}: Detailed theoretical framework, governing equations, derivations, and contextual significance.",
                                 options=None,
                                 source_reference="Extracted Chapter Text",
                                 metadata={"source": "text_concept_fallback"},
                             )
                         )
                     else:  # SHORT_ANSWER
+                        from generation.services.latex_validator import safe_truncate_latex
+
+                        safe_q = safe_truncate_latex(sentence, 140)
                         drafts.append(
                             QuestionDraft(
-                                question_text=f"Explain the significance of the following concept in detail: '{sentence[:120]}'.",
+                                question_text=f"Explain the significance of the following concept in detail: '{safe_q}'.",
                                 question_type="SHORT_ANSWER",
                                 marks=tier_marks,
                                 difficulty=default_diff,
                                 learner_level="INTERMEDIATE",
-                                correct_answer=f"Expected model explanation covering definitions, principles, and applications of: {sentence[:100]}.",
+                                correct_answer=f"Expected model explanation covering definitions, principles, and applications of: {safe_q}.",
                                 options=None,
                                 source_reference="Extracted Chapter Text",
                                 metadata={"source": "text_concept_fallback"},

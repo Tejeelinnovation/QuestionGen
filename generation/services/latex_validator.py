@@ -291,6 +291,60 @@ def validate_latex_syntax(text: str) -> List[str]:
     return issues
 
 
+def safe_truncate_latex(text: str, max_len: int = 120) -> str:
+    """
+    Truncate `text` near `max_len` WITHOUT ever slicing inside `$...$`, `$$...$$`,
+    `\\(...\\)`, `\\[...\\]`, or `\\begin{env}...\\end{env}`.
+    Prevents broken formulas like `\\begin{bmatrix} 2 & 6 \\end{b` in fallback questions.
+    """
+    s = (text or "").strip()
+    if len(s) <= max_len:
+        return s
+
+    # Protect every math span and \begin...\end environment as an atomic unit
+    protected_re = re.compile(
+        rf"(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\$[^\$]+?\$|\\\([\s\S]*?\\\)|\\begin\{{(?:{_MATH_ENV_NAMES})\}}[\s\S]*?\\end\{{(?:{_MATH_ENV_NAMES})\}})"
+    )
+    parts: List[str] = []
+    pos = 0
+    for m in protected_re.finditer(s):
+        if m.start() > pos:
+            parts.append(s[pos : m.start()])
+        parts.append(m.group(0))
+        pos = m.end()
+    if pos < len(s):
+        parts.append(s[pos:])
+
+    out: List[str] = []
+    total = 0
+    for part in parts:
+        is_math = bool(protected_re.fullmatch(part))
+        if total + len(part) <= max_len:
+            out.append(part)
+            total += len(part)
+        elif is_math:
+            # Keep whole atomic math block if we have room for at least a short question,
+            # otherwise stop cleanly BEFORE opening it.
+            if total == 0:
+                out.append(part)
+            break
+        else:
+            remaining = max(0, max_len - total)
+            if remaining > 10:
+                clipped = part[:remaining].rsplit(" ", 1)[0].rstrip(" ,;:")
+                if clipped:
+                    out.append(clipped)
+            break
+
+    result = "".join(out).strip()
+    # Safety net: if somehow an unbalanced $ remains, drop from the last dangling $
+    if result.replace("$$", "").count("$") % 2 == 1:
+        last_d = result.rfind("$")
+        if last_d > 0:
+            result = result[:last_d].rstrip(" ,;:")
+    return result or s
+
+
 def validate_question_latex(text: str, *, use_mathjax: bool = True) -> List[str]:
     """
     Full validation combining deterministic Phase 1 checks with the real MathJax
