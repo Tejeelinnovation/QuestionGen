@@ -1755,7 +1755,7 @@ class ExamPaperDocxService:
         s = re.sub(r'(?:[\r\x0d]|\b)ho\b', r'\\rho ', s)
         s = re.sub(r'(?:[\r\x0d]|\b)ight\b', r'\\right', s)
         s = re.sub(r'(?:[\r\x0d]|\b)xrightarrow\b', r'\\xrightarrow ', s)
-        s = re.sub(r'\bce\{', r'\\ce{', s)
+        s = re.sub(r'(?<!\\)\bce\{', r'\\ce{', s)
         s = s.replace('→', r'\rightarrow ').replace('⇌', r'\rightleftharpoons ')
         return s
 

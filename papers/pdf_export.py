@@ -440,6 +440,16 @@ body {
     text-align: left;
     padding: 1pt 5pt;
 }
+.math-svg-inline {
+    display: inline-block;
+    vertical-align: middle;
+    margin: 0 1pt;
+}
+.math-svg-display {
+    display: block;
+    text-align: center;
+    margin: 4pt auto;
+}
 """
 
 
@@ -628,7 +638,63 @@ class ExamPaperPdfService:
         return escaped.replace("\n", "<br/>")
 
     @classmethod
-    def _text_to_html(cls, text: Any) -> str:
+    def _strip_math_delimiters(cls, math_str: str) -> Tuple[str, bool]:
+        """Strip `$...$`, `$$...$$`, `\\(...\\)`, `\\[...\\]` and return `(inner, is_display)`."""
+        s = ExamPaperDocxService.clean_latex(math_str)
+        if s.startswith("$$") and s.endswith("$$") and len(s) >= 4:
+            return s[2:-2].strip(), True
+        if s.startswith("\\[") and s.endswith("\\]") and len(s) >= 4:
+            return s[2:-2].strip(), True
+        if s.startswith("$") and s.endswith("$") and len(s) >= 2:
+            return s[1:-1].strip(), False
+        if s.startswith("\\(") and s.endswith("\\)") and len(s) >= 4:
+            return s[2:-2].strip(), False
+        return s.strip(), False
+
+    @classmethod
+    def _render_math_svg_html(
+        cls,
+        math_str: str,
+        asset_dir: Optional[str],
+        *,
+        is_display: bool = False,
+        font_size_pt: float = 9.8,
+    ) -> Optional[str]:
+        """Render a math expression as standalone vector SVG via MathJax, returning HTML or None."""
+        if not asset_dir:
+            return None
+        from papers.services.math_renderer import render_latex_to_svg_file
+
+        inner, detected_disp = cls._strip_math_delimiters(math_str)
+        if not inner:
+            return ""
+        disp = is_display or detected_disp
+        result = render_latex_to_svg_file(
+            inner,
+            asset_dir,
+            display=disp,
+            font_size_pt=font_size_pt,
+        )
+        if result is None:
+            return None
+        rel_name, w_pt, h_pt, va_pt = result
+        va_style = f"vertical-align:{va_pt:.2f}pt;margin:1pt 1pt;" if abs(va_pt) > 0.1 else "vertical-align:middle;margin:1pt 1pt;"
+        img_tag = (
+            f'<img src="{html.escape(rel_name)}" width="{w_pt:.2f}" height="{h_pt:.2f}" '
+            f'style="{va_style}"/>'
+        )
+        if disp:
+            return f'<div class="math-svg-display">{img_tag}</div>'
+        return img_tag
+
+    @classmethod
+    def _render_text_to_html(
+        cls,
+        text: Any,
+        *,
+        asset_dir: Optional[str] = None,
+        font_size_pt: float = 9.8,
+    ) -> str:
         if text is None:
             return ""
         from generation.services.latex_validator import sanitize_latex_text
@@ -651,6 +717,15 @@ class ExamPaperPdfService:
                 or (token.startswith("\\(") and token.endswith("\\)") and len(token) >= 4)
             )
             if is_disp or is_inline:
+                svg_html = cls._render_math_svg_html(
+                    token,
+                    asset_dir,
+                    is_display=is_disp,
+                    font_size_pt=font_size_pt,
+                )
+                if svg_html is not None:
+                    out.append(svg_html)
+                    continue
                 inner = cls._math_token_to_html(token)
                 # Keep matrices upright inside <span>; italicize regular inline expressions
                 if 'class="mat-tbl"' in inner:
@@ -665,6 +740,14 @@ class ExamPaperPdfService:
             else:
                 out.append(cls._escape_and_format_plain(token))
         return "".join(out)
+
+    def _text_to_html(self, text: Any, *, font_size_pt: float = 9.8) -> str:
+        """Render rich text + textbook-grade MathJax SVG math (with Phase 1 fallback)."""
+        return self._render_text_to_html(
+            text,
+            asset_dir=self._ensure_asset_dir(),
+            font_size_pt=font_size_pt,
+        )
 
     def _resolve_and_cache_diagram(self, diagram: Dict[str, Any]) -> Optional[Tuple[str, int, int]]:
         """

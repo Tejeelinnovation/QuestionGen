@@ -1,0 +1,10 @@
+{
+  "name": "qgs-mathjax-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Lightweight low-RAM MathJax LaTeX-to-SVG worker for textbook-grade PDF export",
+  "dependencies": {
+    "mathjax-full": "^3.2.2"
+  }
+}

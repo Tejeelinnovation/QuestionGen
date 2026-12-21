@@ -289,3 +289,22 @@ def validate_latex_syntax(text: str) -> List[str]:
             break
 
     return issues
+
+
+def validate_question_latex(text: str, *, use_mathjax: bool = True) -> List[str]:
+    """
+    Full validation combining deterministic Phase 1 checks with the real MathJax
+    TeX parser (when available). Returns a list of human-readable issues.
+    """
+    issues = validate_latex_syntax(text)
+    if not use_mathjax or not text:
+        return issues
+    try:
+        from papers.services.math_renderer import validate_text_math_blocks
+
+        for err in validate_text_math_blocks(text):
+            issues.append(f"mathjax_parse_error:{err['latex'][:60]} -> {err['error']}")
+    except Exception:
+        pass
+    return issues
+
