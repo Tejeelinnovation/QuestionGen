@@ -36,7 +36,8 @@ export const TabletLayout: React.FC<{ children?: React.ReactNode }> = ({ childre
   const isStudentOnly =
     hasCapability('ATTEMPT_TEST') && !canCreatePaper && !isSuperAdmin && !hasCapability('VIEW_SCHOOL_WIDE_CONTROLS');
   const canReviewTierRequests =
-    hasCapability('CREATE_PAPER') || hasCapability('ASSIGN_TEST') || hasCapability('VIEW_SCHOOL_WIDE_CONTROLS') || isSuperAdmin;
+    user?.role_label === 'Teacher' &&
+    (hasCapability('CREATE_PAPER') || hasCapability('ASSIGN_TEST'));
 
   const navItems = [
     { label: 'Dashboard', path: '/' },

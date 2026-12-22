@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   cancelTierRequest,
   createTierRequest,
+  fetchEligibleRequestSubjects,
   fetchMySubjectTiers,
   fetchTierRequests,
+  type EligibleRequestSubject,
   type StudentSubjectTier,
   type TierRequest,
 } from '../../api/tierRequests';
@@ -11,6 +13,7 @@ import { extractApiErrorMessage as getErrorMessage } from '../../utils/errorUtil
 
 export function useStudentLevels() {
   const [subjectTiers, setSubjectTiers] = useState<StudentSubjectTier[]>([]);
+  const [eligibleSubjects, setEligibleSubjects] = useState<EligibleRequestSubject[]>([]);
   const [requests, setRequests] = useState<TierRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -21,11 +24,13 @@ export function useStudentLevels() {
     setLoading(true);
     setError(null);
     try {
-      const [tiersData, reqData] = await Promise.all([
+      const [tiersData, eligibleData, reqData] = await Promise.all([
         fetchMySubjectTiers(),
+        fetchEligibleRequestSubjects(),
         fetchTierRequests(),
       ]);
       setSubjectTiers(tiersData);
+      setEligibleSubjects(eligibleData);
       setRequests(reqData);
     } catch (err) {
       setError(getErrorMessage(err, 'Could not load your progress tracks.'));
@@ -39,7 +44,7 @@ export function useStudentLevels() {
   }, [load]);
 
   const requestUpgrade = useCallback(
-    async (subject: string, note = '') => {
+    async (subject: string, note = '', sourceAttemptId?: number) => {
       setSubmitting(true);
       setError(null);
       setNotice(null);
@@ -47,6 +52,7 @@ export function useStudentLevels() {
         await createTierRequest({
           subject,
           request_type: 'UPGRADE_ELIGIBLE',
+          source_attempt_id: sourceAttemptId,
           student_note: note,
         });
         setNotice(`Upgrade request sent to your teacher for ${subject}.`);
@@ -63,7 +69,7 @@ export function useStudentLevels() {
   );
 
   const requestChallenge = useCallback(
-    async (subject: string, requestedLabel: string, note = '') => {
+    async (subject: string, requestedLabel: string, note = '', sourceAttemptId?: number) => {
       setSubmitting(true);
       setError(null);
       setNotice(null);
@@ -72,6 +78,7 @@ export function useStudentLevels() {
           subject,
           request_type: 'HIGHER_TIER_CHALLENGE',
           requested_label: requestedLabel,
+          source_attempt_id: sourceAttemptId,
           student_note: note,
         });
         setNotice(`Challenge request for ${requestedLabel} (${subject}) sent to your teacher.`);
@@ -107,6 +114,7 @@ export function useStudentLevels() {
 
   return {
     subjectTiers,
+    eligibleSubjects,
     requests,
     loading,
     submitting,

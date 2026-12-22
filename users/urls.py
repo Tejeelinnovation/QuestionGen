@@ -25,6 +25,7 @@ from .tier_requests_api import (
     TierRequestCancelView,
     TierRequestDecideView,
     TierRequestDetailView,
+    TierRequestEligibleSubjectsView,
     TierRequestListCreateView,
 )
 from .views import (
@@ -71,6 +72,7 @@ users_urlpatterns = [
     path("my-subject-tiers/", StudentSubjectTierListView.as_view(), name="my-subject-tiers"),
     path("subject-tiers/assign/", SubjectTierAssignView.as_view(), name="subject-tier-assign"),
     path("tier-requests/", TierRequestListCreateView.as_view(), name="tier-request-list-create"),
+    path("tier-requests/eligible-subjects/", TierRequestEligibleSubjectsView.as_view(), name="tier-request-eligible-subjects"),
     path("tier-requests/<int:pk>/", TierRequestDetailView.as_view(), name="tier-request-detail"),
     path("tier-requests/<int:pk>/decide/", TierRequestDecideView.as_view(), name="tier-request-decide"),
     path("tier-requests/<int:pk>/attach-delivery/", TierRequestAttachDeliveryView.as_view(), name="tier-request-attach-delivery"),

@@ -199,6 +199,17 @@ class ApprovalBasedTierProgressionTests(TestCase):
             class_section=self.class_10a, subject="Mathematics", teacher=self.math_teacher_10
         )
 
+        # Ensure student completed an assigned Math exam first (required by policy)
+        self._create_evaluated_attempt(
+            teacher=self.math_teacher_10,
+            student=self.student_10,
+            subjects=["Mathematics"],
+            chapter=self.math_ch,
+            score=14,
+            max_score=20,
+            tier=3,
+        )
+
         # Student submits challenge from tier 3 -> tier 7 using friendly label
         self.client.force_authenticate(user=self.student_10)
         res = self.client.post(
@@ -263,6 +274,16 @@ class ApprovalBasedTierProgressionTests(TestCase):
     def test_rejection_sets_custom_cooldown(self):
         ClassSubjectTeacher.objects.create(
             class_section=self.class_10a, subject="Mathematics", teacher=self.math_teacher_10
+        )
+        # Ensure student completed an assigned Math exam first (required by policy)
+        self._create_evaluated_attempt(
+            teacher=self.math_teacher_10,
+            student=self.student_10,
+            subjects=["Mathematics"],
+            chapter=self.math_ch,
+            score=12,
+            max_score=20,
+            tier=3,
         )
         self.client.force_authenticate(user=self.student_10)
         create_res = self.client.post(

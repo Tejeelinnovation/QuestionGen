@@ -51,6 +51,14 @@ const StudentLevelsPage = React.lazy(() => import('./pages/tiers/StudentLevelsPa
 const TeacherRequestsPage = React.lazy(() => import('./pages/tiers/TeacherRequestsPage').then(m => ({ default: m.TeacherRequestsPage })));
 const CustomEvalBuilderPage = React.lazy(() => import('./pages/tiers/CustomEvalBuilderPage').then(m => ({ default: m.CustomEvalBuilderPage })));
 
+const RequireTeacherOnly: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { user, dashboardPath, isLoading } = useAuth();
+  if (isLoading) return <SkeletonPage />;
+  if (!user) return <Navigate to="/login" replace />;
+  if (user.role_label !== 'Teacher') return <Navigate to={dashboardPath || '/'} replace />;
+  return <>{children}</>;
+};
+
 /**
  * Root index redirector: resolves the starting dashboard based on the user's
  * specific capabilities - NEVER on role_label.
@@ -301,17 +309,21 @@ export const routes: RouteObject[] = [
       {
         path: 'tier-requests',
         element: (
-          <RequireCapability anyOf={['CREATE_PAPER', 'ASSIGN_TEST', 'VIEW_SCHOOL_WIDE_CONTROLS', 'CREATE_SCHOOL']}>
-            <TeacherRequestsPage />
-          </RequireCapability>
+          <RequireTeacherOnly>
+            <RequireCapability anyOf={['CREATE_PAPER', 'ASSIGN_TEST']}>
+              <TeacherRequestsPage />
+            </RequireCapability>
+          </RequireTeacherOnly>
         ),
       },
       {
         path: 'papers/custom-eval',
         element: (
-          <RequireCapability anyOf={['CREATE_PAPER', 'ASSIGN_TEST', 'VIEW_SCHOOL_WIDE_CONTROLS', 'CREATE_SCHOOL']}>
-            <CustomEvalBuilderPage />
-          </RequireCapability>
+          <RequireTeacherOnly>
+            <RequireCapability anyOf={['CREATE_PAPER', 'ASSIGN_TEST']}>
+              <CustomEvalBuilderPage />
+            </RequireCapability>
+          </RequireTeacherOnly>
         ),
       },
       {

@@ -187,11 +187,41 @@ export const fetchTierRequestDetail = async (id: number): Promise<TierRequest> =
   return res.data;
 };
 
+export interface CompletedExamOption {
+  attempt_id: number;
+  delivery_id: number;
+  paper_title: string;
+  version_label: string;
+  status: string;
+  score: number | null;
+  max_score: number | null;
+  submitted_at: string | null;
+}
+
+export interface EligibleRequestSubject {
+  subject: string;
+  subject_key: string;
+  current_tier: number;
+  current_label: string;
+  in_cooldown: boolean;
+  cooldown_until: string | null;
+  assigned_teacher_name: string | null;
+  completed_exams: CompletedExamOption[];
+}
+
+export const fetchEligibleRequestSubjects = async (): Promise<EligibleRequestSubject[]> => {
+  const res = await apiClient.get<{ subjects: EligibleRequestSubject[] }>(
+    '/api/users/tier-requests/eligible-subjects/',
+  );
+  return res.data.subjects || [];
+};
+
 export const createTierRequest = async (payload: {
   subject: string;
   request_type: 'UPGRADE_ELIGIBLE' | 'HIGHER_TIER_CHALLENGE';
   requested_tier?: number;
   requested_label?: string;
+  source_attempt_id?: number;
   student_note?: string;
 }): Promise<TierRequest> => {
   const res = await apiClient.post<TierRequest>('/api/users/tier-requests/', payload);

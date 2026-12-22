@@ -12,7 +12,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from attempts.models import Attempt
+from attempts.models import Attempt, AttemptStatus
 from attempts.progression import (
     apply_tier_request_decision,
     record_manual_tier_change,
@@ -28,7 +28,9 @@ from users.models import (
     TierRequestType,
     User,
 )
+from schools.models import ClassSubjectTeacher
 from users.tier_routing import (
+    extract_paper_single_subject,
     get_or_create_student_subject_tier,
     normalize_subject_key,
     resolve_teacher_for_student_subject,
@@ -54,12 +56,25 @@ def _is_teacher_like(user: User) -> bool:
     )
 
 
+def _is_teacher_only(user: User) -> bool:
+    if user.is_superuser or user.has_capability(CapabilityName.CREATE_SCHOOL):
+        return False
+    if user.has_capability(CapabilityName.VIEW_SCHOOL_WIDE_CONTROLS):
+        return False
+    return (
+        user.role_label == "Teacher"
+        and (
+            user.has_capability(CapabilityName.CREATE_PAPER)
+            or user.has_capability(CapabilityName.ASSIGN_TEST)
+            or user.has_capability(CapabilityName.CREATE_STUDENT)
+        )
+    )
+
+
 def _can_manage_request(caller: User, req: TierRequest) -> bool:
-    """Strict authorization check for deciding or attaching exams to a TierRequest."""
-    if caller.is_superuser or caller.has_capability(CapabilityName.CREATE_SCHOOL):
-        return True
-    if _is_school_admin_or_super(caller) and caller.school_id and caller.school_id == req.school_id:
-        return True
+    """Strict authorization check: only the assigned teacher or class teacher can manage."""
+    if not _is_teacher_only(caller):
+        return False
     if req.assigned_teacher_id == caller.id:
         return True
     if req.class_section_id and req.class_section.class_teacher_id == caller.id:
@@ -301,6 +316,7 @@ class TierRequestCreateSerializer(serializers.Serializer):
     )
     requested_tier = serializers.IntegerField(min_value=1, max_value=10, required=False)
     requested_label = serializers.CharField(max_length=40, required=False, allow_blank=True)
+    source_attempt_id = serializers.IntegerField(required=False, allow_null=True)
     student_note = serializers.CharField(max_length=1000, required=False, allow_blank=True, default="")
 
     def validate(self, attrs):
@@ -414,6 +430,104 @@ class SubjectTierAssignView(APIView):
         )
 
 
+def _collect_student_eligible_subjects(student: User) -> list[dict]:
+    """
+    Return subjects where:
+      1. The student's class has an assigned ClassSubjectTeacher (if any exist for the class), AND
+      2. The student has at least one SUBMITTED or EVALUATED attempt on a single-subject exam.
+    """
+    class_section = getattr(student, "class_section", None)
+    assigned_map: dict[str, tuple[str, User]] = {}
+    if class_section is not None:
+        for cst in (
+            ClassSubjectTeacher.objects.filter(class_section=class_section)
+            .select_related("teacher")
+            .order_by("subject")
+        ):
+            k = normalize_subject_key(cst.subject)
+            if k:
+                assigned_map[k] = (cst.subject, cst.teacher)
+
+    attempts = (
+        Attempt.objects.filter(
+            student=student,
+            status__in=[AttemptStatus.SUBMITTED, AttemptStatus.EVALUATED],
+        )
+        .select_related(
+            "delivery",
+            "delivery__created_by",
+            "delivery__paper_version",
+            "delivery__paper_version__paper",
+            "delivery__paper_version__paper__chapter",
+            "delivery__paper_version__paper__chapter__book",
+        )
+        .order_by("-submitted_at", "-id")
+    )
+
+    by_subject: dict[str, dict] = {}
+    now = timezone.now()
+    for att in attempts:
+        paper = att.delivery.paper_version.paper
+        subj_display = extract_paper_single_subject(paper)
+        if not subj_display:
+            continue
+        subj_key = normalize_subject_key(subj_display)
+        if not subj_key:
+            continue
+        # Only include subjects assigned by School Admin when mappings exist for the class
+        if assigned_map and subj_key not in assigned_map:
+            continue
+
+        bucket = by_subject.get(subj_key)
+        if bucket is None:
+            st = get_or_create_student_subject_tier(student, assigned_map[subj_key][0] if subj_key in assigned_map else subj_display)
+            teacher_obj = assigned_map[subj_key][1] if subj_key in assigned_map else att.delivery.created_by
+            teacher_name = (
+                (teacher_obj.get_full_name() or teacher_obj.username) if teacher_obj else None
+            )
+            bucket = {
+                "subject": st.subject,
+                "subject_key": subj_key,
+                "current_tier": st.proficiency_tier,
+                "current_label": get_proficiency_label(st.proficiency_tier),
+                "in_cooldown": bool(st.cooldown_until and st.cooldown_until > now),
+                "cooldown_until": st.cooldown_until.isoformat() if st.cooldown_until else None,
+                "assigned_teacher_name": teacher_name,
+                "completed_exams": [],
+            }
+            by_subject[subj_key] = bucket
+
+        ver = att.delivery.paper_version
+        bucket["completed_exams"].append(
+            {
+                "attempt_id": att.id,
+                "delivery_id": att.delivery_id,
+                "paper_title": paper.title,
+                "version_label": ver.version_label,
+                "status": att.status,
+                "score": float(att.score) if att.score is not None else None,
+                "max_score": float(att.max_score) if att.max_score is not None else None,
+                "submitted_at": att.submitted_at.isoformat() if att.submitted_at else None,
+            }
+        )
+
+    return list(by_subject.values())
+
+
+class TierRequestEligibleSubjectsView(APIView):
+    """
+    GET /api/users/tier-requests/eligible-subjects/
+    Returns only subjects assigned to the student's class where the student has
+    at least one completed (SUBMITTED or EVALUATED) single-subject exam.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        subjects = _collect_student_eligible_subjects(request.user)
+        return Response({"subjects": subjects}, status=status.HTTP_200_OK)
+
+
 class TierRequestListCreateView(APIView):
     """
     GET  /api/users/tier-requests/
@@ -439,14 +553,15 @@ class TierRequestListCreateView(APIView):
             "evaluation_deliveries__paper_version__paper",
         )
 
-        if caller.is_superuser or caller.has_capability(CapabilityName.CREATE_SCHOOL):
-            qs = base_qs
-        elif _is_school_admin_or_super(caller):
-            qs = base_qs.filter(school_id=caller.school_id)
-        elif _is_teacher_like(caller):
+        if _is_teacher_only(caller):
             qs = base_qs.filter(
                 Q(assigned_teacher=caller) | Q(class_section__class_teacher=caller)
             ).distinct()
+        elif _is_school_admin_or_super(caller):
+            return Response(
+                {"detail": "Track requests are managed exclusively by assigned teachers."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         else:
             qs = base_qs.filter(student=caller)
 
@@ -513,6 +628,37 @@ class TierRequestListCreateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # Enforce: student can ONLY request for a subject where an exam was conducted & completed
+        eligible_subjects = _collect_student_eligible_subjects(student)
+        eligible_match = next(
+            (item for item in eligible_subjects if item["subject_key"] == subject_key),
+            None,
+        )
+        if not eligible_match or not eligible_match["completed_exams"]:
+            return Response(
+                {
+                    "detail": (
+                        f"Complete an assigned exam in {subj_tier.subject} first before "
+                        "submitting a track upgrade or challenge request."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        source_attempt_id = ser.validated_data.get("source_attempt_id")
+        if source_attempt_id:
+            source_exam = next(
+                (ex for ex in eligible_match["completed_exams"] if ex["attempt_id"] == source_attempt_id),
+                None,
+            )
+            if not source_exam:
+                return Response(
+                    {"detail": "Selected exam does not belong to this subject or is not yet completed."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        else:
+            source_exam = eligible_match["completed_exams"][0]
+
         if req_type == TierRequestType.UPGRADE_ELIGIBLE:
             if not subj_tier.eligible_for_upgrade:
                 return Response(
@@ -524,6 +670,7 @@ class TierRequestListCreateView(APIView):
                 "streak_up": subj_tier.tier_streak_up,
                 "exams_since_change": subj_tier.tier_exams_since_change,
                 "reason": subj_tier.eligible_upgrade_reason,
+                "source_exam": source_exam,
             }
         else:
             requested_tier = ser.validated_data.get("requested_tier")
@@ -541,6 +688,7 @@ class TierRequestListCreateView(APIView):
                 "streak_up": subj_tier.tier_streak_up,
                 "exams_since_change": subj_tier.tier_exams_since_change,
                 "initiated_by_student": True,
+                "source_exam": source_exam,
             }
 
         teacher, routing_source = resolve_teacher_for_student_subject(student, subj_tier.subject)

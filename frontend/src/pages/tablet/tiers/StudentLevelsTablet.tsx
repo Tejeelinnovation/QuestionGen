@@ -7,6 +7,7 @@ import { useStudentLevels } from '../../tiers/useStudentLevels';
 export const StudentLevelsTablet: React.FC = () => {
   const {
     subjectTiers,
+    eligibleSubjects,
     requests,
     loading,
     submitting,
@@ -19,19 +20,29 @@ export const StudentLevelsTablet: React.FC = () => {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [subject, setSubject] = useState('');
+  const [attemptId, setAttemptId] = useState<number | ''>('');
   const [targetLabel, setTargetLabel] = useState('Focused');
   const [note, setNote] = useState('');
 
-  const openChallenge = (subj: string, currentTier: number) => {
-    setSubject(subj);
-    const next = FRIENDLY_TIERS.find((t) => t.tier > currentTier);
-    setTargetLabel(next?.label ?? 'Excellent');
+  const openChallenge = (subj?: string) => {
+    const pick =
+      eligibleSubjects.find((s) => subj && s.subject.toLowerCase() === subj.toLowerCase()) ||
+      eligibleSubjects[0];
+    if (pick) {
+      setSubject(pick.subject);
+      setAttemptId(pick.completed_exams[0]?.attempt_id ?? '');
+      const next = FRIENDLY_TIERS.find((t) => t.tier > pick.current_tier);
+      setTargetLabel(next?.label ?? 'Excellent');
+    } else {
+      setSubject('');
+      setAttemptId('');
+    }
     setNote('');
     setDrawerOpen(true);
   };
 
-  const currentObj = subjectTiers.find((s) => s.subject.toLowerCase() === subject.trim().toLowerCase());
-  const options = FRIENDLY_TIERS.filter((t) => t.tier > (currentObj?.proficiency_tier ?? 1));
+  const selectedEligible = eligibleSubjects.find((s) => s.subject.toLowerCase() === subject.toLowerCase());
+  const options = FRIENDLY_TIERS.filter((t) => t.tier > (selectedEligible?.current_tier ?? 1));
 
   return (
     <div className="px-6 py-6 space-y-6">
@@ -44,7 +55,7 @@ export const StudentLevelsTablet: React.FC = () => {
         </div>
         <button
           type="button"
-          onClick={() => openChallenge(subjectTiers[0]?.subject || '', subjectTiers[0]?.proficiency_tier || 1)}
+          onClick={() => openChallenge(eligibleSubjects[0]?.subject)}
           className="px-4 py-3 rounded-pill bg-forest text-white text-sm font-heading font-semibold active:scale-95 transition-transform duration-100 cursor-pointer"
         >
           + Challenge
@@ -95,7 +106,7 @@ export const StudentLevelsTablet: React.FC = () => {
                 {!st.active_request_id && !st.in_cooldown && st.proficiency_tier < 10 && (
                   <button
                     type="button"
-                    onClick={() => openChallenge(st.subject, st.proficiency_tier)}
+                    onClick={() => openChallenge(st.subject)}
                     className="flex-1 min-h-[44px] px-3 rounded-pill border border-border text-ink text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
                   >
                     <ArrowUpRight className="w-3.5 h-3.5" /> Challenge
@@ -140,7 +151,8 @@ export const StudentLevelsTablet: React.FC = () => {
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (await requestChallenge(subject.trim(), targetLabel, note)) setDrawerOpen(false);
+              if (!subject || !attemptId) return;
+              if (await requestChallenge(subject, targetLabel, note, Number(attemptId))) setDrawerOpen(false);
             }}
             className="w-full max-w-md h-full bg-surface border-l border-border p-6 flex flex-col gap-5 overflow-y-auto"
           >
@@ -150,36 +162,72 @@ export const StudentLevelsTablet: React.FC = () => {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <input
-              required
-              value={subject}
-              onChange={(e) => setSubject(e.target.value)}
-              placeholder="Subject (e.g. Mathematics)"
-              className="w-full px-4 py-3 rounded-card border border-border bg-bg/40 text-sm"
-            />
-            <select
-              value={targetLabel}
-              onChange={(e) => setTargetLabel(e.target.value)}
-              className="w-full px-4 py-3 rounded-card border border-border bg-bg/40 text-sm"
-            >
-              {options.map((t) => (
-                <option key={t.tier} value={t.label}>{t.label}</option>
-              ))}
-            </select>
-            <textarea
-              rows={3}
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="Optional note for your teacher"
-              className="w-full px-4 py-3 rounded-card border border-border bg-bg/40 text-sm"
-            />
-            <button
-              type="submit"
-              disabled={submitting}
-              className="mt-auto min-h-[48px] rounded-pill bg-forest text-white font-heading font-semibold cursor-pointer"
-            >
-              {submitting ? 'Sending...' : 'Send Challenge Request'}
-            </button>
+            {eligibleSubjects.length === 0 ? (
+              <div className="p-4 rounded-card bg-bg/60 border border-border text-sm text-ink/70">
+                Complete an assigned exam first to request a higher track for a subject.
+              </div>
+            ) : (
+              <>
+                <select
+                  required
+                  value={subject}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSubject(val);
+                    const match = eligibleSubjects.find((s) => s.subject === val);
+                    setAttemptId(match?.completed_exams[0]?.attempt_id ?? '');
+                    if (match) {
+                      const next = FRIENDLY_TIERS.find((t) => t.tier > match.current_tier);
+                      setTargetLabel(next?.label ?? 'Excellent');
+                    }
+                  }}
+                  className="w-full px-4 py-3 rounded-card border border-border bg-bg/40 text-sm"
+                >
+                  {eligibleSubjects.map((s) => (
+                    <option key={s.subject_key} value={s.subject}>
+                      {s.subject}{s.assigned_teacher_name ? ` — ${s.assigned_teacher_name}` : ''}
+                    </option>
+                  ))}
+                </select>
+                {selectedEligible && (
+                  <select
+                    required
+                    value={attemptId}
+                    onChange={(e) => setAttemptId(e.target.value ? Number(e.target.value) : '')}
+                    className="w-full px-4 py-3 rounded-card border border-border bg-bg/40 text-sm"
+                  >
+                    {selectedEligible.completed_exams.map((ex) => (
+                      <option key={ex.attempt_id} value={ex.attempt_id}>
+                        {ex.paper_title} ({ex.version_label})
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <select
+                  value={targetLabel}
+                  onChange={(e) => setTargetLabel(e.target.value)}
+                  className="w-full px-4 py-3 rounded-card border border-border bg-bg/40 text-sm"
+                >
+                  {options.map((t) => (
+                    <option key={t.tier} value={t.label}>{t.label}</option>
+                  ))}
+                </select>
+                <textarea
+                  rows={3}
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="Optional note for your teacher"
+                  className="w-full px-4 py-3 rounded-card border border-border bg-bg/40 text-sm"
+                />
+                <button
+                  type="submit"
+                  disabled={submitting || !attemptId}
+                  className="mt-auto min-h-[48px] rounded-pill bg-forest text-white font-heading font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {submitting ? 'Sending...' : 'Send Challenge Request'}
+                </button>
+              </>
+            )}
           </form>
         </div>
       )}
