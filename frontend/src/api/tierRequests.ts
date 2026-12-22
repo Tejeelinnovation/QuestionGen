@@ -104,6 +104,9 @@ export interface TierRequest {
   cooldown_days: number;
   cooldown_until: string | null;
   evaluation_exams: TierRequestEvaluationExam[];
+  has_evaluated_challenge_exam: boolean;
+  can_approve: boolean;
+  source_paper_has_target_version: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -243,6 +246,18 @@ export const decideTierRequest = async (
 
 export const cancelTierRequest = async (id: number): Promise<TierRequest> => {
   const res = await apiClient.post<TierRequest>(`/api/users/tier-requests/${id}/cancel/`);
+  return res.data;
+};
+
+export const allowChallengeExam = async (
+  id: number,
+): Promise<{
+  needs_custom_paper: boolean;
+  delivery_id?: number;
+  detail?: string;
+  request?: TierRequest;
+}> => {
+  const res = await apiClient.post(`/api/users/tier-requests/${id}/allow-exam/`);
   return res.data;
 };
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Check, ClipboardPlus, Clock, FileText, XCircle } from 'lucide-react';
 import { FRIENDLY_TIERS, type TierRequest } from '../../api/tierRequests';
 import { CustomSelect } from '../../components/ui/custom-select';
@@ -16,6 +16,7 @@ const FILTERS = [
 ];
 
 export const TeacherRequestsDesktop: React.FC = () => {
+  const navigate = useNavigate();
   const {
     requests,
     selected,
@@ -26,6 +27,7 @@ export const TeacherRequestsDesktop: React.FC = () => {
     submitting,
     approve,
     reject,
+    allowExam,
   } = useTeacherRequests();
 
   const [targetTier, setTargetTier] = useState<number>(3);
@@ -267,16 +269,42 @@ export const TeacherRequestsDesktop: React.FC = () => {
                     />
                   </label>
 
+                  {!selected.can_approve && selected.request_type === 'HIGHER_TIER_CHALLENGE' && (
+                    <div className="p-3.5 rounded-card bg-grape/10 border border-grape/30 text-xs text-ink/80">
+                      <strong className="text-grape">Challenge exam required before approval.</strong>{' '}
+                      {selected.evaluation_exams.length === 0
+                        ? `Allow ${selected.student_name} to take the Tier ${selected.requested_tier} (${selected.requested_label}) exam first, or reject with a cooldown.`
+                        : `Waiting for ${selected.student_name} to complete and for you to grade at least one assigned challenge exam before approving.`}
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap gap-3">
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => void approve(selected.id, targetTier, comment)}
-                      className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-pill bg-forest text-white text-sm font-heading font-semibold active:scale-95 transition-transform duration-100 disabled:opacity-50 cursor-pointer"
-                    >
-                      <Check className="w-4 h-4" />
-                      Approve to {FRIENDLY_TIERS.find((t) => t.tier === targetTier)?.label}
-                    </button>
+                    {selected.can_approve ? (
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => void approve(selected.id, targetTier, comment)}
+                        className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-pill bg-forest text-white text-sm font-heading font-semibold active:scale-95 transition-transform duration-100 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Check className="w-4 h-4" />
+                        Approve to {FRIENDLY_TIERS.find((t) => t.tier === targetTier)?.label}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={async () => {
+                          const outcome = await allowExam(selected);
+                          if (outcome === 'CUSTOM') navigate(buildCustomEvalUrl(selected));
+                        }}
+                        className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-pill bg-forest text-white text-sm font-heading font-semibold active:scale-95 transition-transform duration-100 disabled:opacity-50 cursor-pointer"
+                      >
+                        <ClipboardPlus className="w-4 h-4" />
+                        {selected.source_paper_has_target_version
+                          ? `Allow & Assign Tier ${selected.requested_tier} Exam`
+                          : `Assign Custom Tier ${selected.requested_tier} Exam`}
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={submitting}

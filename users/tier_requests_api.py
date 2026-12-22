@@ -18,7 +18,7 @@ from attempts.progression import (
     record_manual_tier_change,
 )
 from core.audit import log_action
-from papers.models import Delivery
+from papers.models import Delivery, DeliveryMode, DeliveryStatus, PaperVersion, VersionStatus
 from users.models import (
     CapabilityName,
     StudentSubjectTier,
@@ -198,6 +198,9 @@ class TierRequestSerializer(serializers.ModelSerializer):
     request_type_display = serializers.CharField(source="get_request_type_display", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     evaluation_exams = serializers.SerializerMethodField()
+    has_evaluated_challenge_exam = serializers.SerializerMethodField()
+    can_approve = serializers.SerializerMethodField()
+    source_paper_has_target_version = serializers.SerializerMethodField()
 
     class Meta:
         model = TierRequest
@@ -233,6 +236,9 @@ class TierRequestSerializer(serializers.ModelSerializer):
             "cooldown_days",
             "cooldown_until",
             "evaluation_exams",
+            "has_evaluated_challenge_exam",
+            "can_approve",
+            "source_paper_has_target_version",
             "created_at",
             "updated_at",
         ]
@@ -304,6 +310,50 @@ class TierRequestSerializer(serializers.ModelSerializer):
                 }
             )
         return items
+
+    def _find_matching_source_version(self, obj: TierRequest) -> PaperVersion | None:
+        source_exam = (obj.eligibility_snapshot or {}).get("source_exam") or {}
+        delivery_id = source_exam.get("delivery_id")
+        if not delivery_id:
+            return None
+        source_delivery = (
+            Delivery.objects.select_related("paper_version")
+            .filter(pk=delivery_id)
+            .first()
+        )
+        if not source_delivery:
+            return None
+        return (
+            PaperVersion.objects.filter(
+                paper_id=source_delivery.paper_version.paper_id,
+                proficiency_tier=obj.requested_tier,
+                status=VersionStatus.FINALIZED,
+            )
+            .order_by("id")
+            .first()
+        )
+
+    def get_has_evaluated_challenge_exam(self, obj: TierRequest) -> bool:
+        deliveries = list(obj.evaluation_deliveries.values_list("id", flat=True))
+        if not deliveries:
+            return False
+        return Attempt.objects.filter(
+            student_id=obj.student_id,
+            delivery_id__in=deliveries,
+            status=AttemptStatus.EVALUATED,
+        ).exists()
+
+    def get_can_approve(self, obj: TierRequest) -> bool:
+        if obj.status not in (TierRequestStatus.PENDING, TierRequestStatus.IN_EVALUATION):
+            return False
+        if obj.request_type == TierRequestType.HIGHER_TIER_CHALLENGE:
+            return self.get_has_evaluated_challenge_exam(obj)
+        return True
+
+    def get_source_paper_has_target_version(self, obj: TierRequest) -> bool:
+        if obj.request_type != TierRequestType.HIGHER_TIER_CHALLENGE:
+            return False
+        return self._find_matching_source_version(obj) is not None
 
 
 class TierRequestCreateSerializer(serializers.Serializer):
@@ -774,6 +824,33 @@ class TierRequestDecideView(APIView):
 
         ser = TierRequestDecisionSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
+
+        # Strict gate: HIGHER_TIER_CHALLENGE cannot be APPROVED until at least one
+        # attached evaluation/challenge exam has been GRADED (EVALUATED).
+        if (
+            ser.validated_data["decision"] == "APPROVE"
+            and req.request_type == TierRequestType.HIGHER_TIER_CHALLENGE
+        ):
+            delivery_ids = list(req.evaluation_deliveries.values_list("id", flat=True))
+            has_evaluated = bool(
+                delivery_ids
+                and Attempt.objects.filter(
+                    student_id=req.student_id,
+                    delivery_id__in=delivery_ids,
+                    status=AttemptStatus.EVALUATED,
+                ).exists()
+            )
+            if not has_evaluated:
+                return Response(
+                    {
+                        "detail": (
+                            "A higher-tier challenge request cannot be approved until the student "
+                            "completes an assigned challenge exam and it has been graded."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
         updated = apply_tier_request_decision(
             tier_request=req,
             decided_by=request.user,
@@ -784,6 +861,103 @@ class TierRequestDecideView(APIView):
         )
         return Response(
             TierRequestSerializer(updated, context={"request": request}).data,
+            status=status.HTTP_200_OK,
+        )
+
+
+class TierRequestAllowExamView(APIView):
+    """
+    POST /api/users/tier-requests/<id>/allow-exam/
+    For a HIGHER_TIER_CHALLENGE request:
+      - If the source paper has a FINALIZED PaperVersion matching requested_tier,
+        auto-creates an online Delivery for the student, attaches it, and sets IN_EVALUATION.
+      - Otherwise returns { needs_custom_paper: true } so the teacher opens the Custom Eval Builder.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk: int):
+        req = TierRequest.objects.select_related("student", "class_section").filter(pk=pk).first()
+        if not req:
+            return Response({"detail": "Tier request not found."}, status=status.HTTP_404_NOT_FOUND)
+        if not _can_manage_request(request.user, req):
+            return Response(
+                {"detail": "You are not authorized to allow exams for this request."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if req.request_type != TierRequestType.HIGHER_TIER_CHALLENGE:
+            return Response(
+                {"detail": "Only higher-tier challenge requests use the challenge exam step."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if req.status not in (TierRequestStatus.PENDING, TierRequestStatus.IN_EVALUATION):
+            return Response(
+                {"detail": f"Request is already {req.get_status_display()}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        source_exam = (req.eligibility_snapshot or {}).get("source_exam") or {}
+        source_delivery_id = source_exam.get("delivery_id")
+        target_version = None
+        if source_delivery_id:
+            source_delivery = (
+                Delivery.objects.select_related("paper_version")
+                .filter(pk=source_delivery_id)
+                .first()
+            )
+            if source_delivery:
+                target_version = (
+                    PaperVersion.objects.filter(
+                        paper_id=source_delivery.paper_version.paper_id,
+                        proficiency_tier=req.requested_tier,
+                        status=VersionStatus.FINALIZED,
+                    )
+                    .order_by("id")
+                    .first()
+                )
+
+        if target_version is None:
+            return Response(
+                {
+                    "needs_custom_paper": True,
+                    "detail": (
+                        f"No finalized Tier {req.requested_tier} version exists on the original paper. "
+                        "Create a customized evaluation paper to challenge this student."
+                    ),
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        delivery = Delivery.objects.create(
+            paper_version=target_version,
+            mode=DeliveryMode.ONLINE,
+            status=DeliveryStatus.ACTIVE,
+            created_by=request.user,
+            target_class=req.class_section,
+        )
+        delivery.assigned_students.add(req.student)
+        req.evaluation_deliveries.add(delivery)
+        if req.status == TierRequestStatus.PENDING:
+            req.status = TierRequestStatus.IN_EVALUATION
+            req.save(update_fields=["status", "updated_at"])
+
+        log_action(
+            user=request.user,
+            action="user.tier_request_challenge_exam_allowed",
+            target=req,
+            metadata={
+                "delivery_id": delivery.id,
+                "paper_version_id": target_version.id,
+                "requested_tier": req.requested_tier,
+                "student_id": req.student_id,
+            },
+        )
+        return Response(
+            {
+                "needs_custom_paper": False,
+                "delivery_id": delivery.id,
+                "request": TierRequestSerializer(req, context={"request": request}).data,
+            },
             status=status.HTTP_200_OK,
         )
 

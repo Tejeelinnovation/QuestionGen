@@ -21,6 +21,7 @@ from rest_framework_simplejwt.views import TokenRefreshView
 from .tier_requests_api import (
     StudentSubjectTierListView,
     SubjectTierAssignView,
+    TierRequestAllowExamView,
     TierRequestAttachDeliveryView,
     TierRequestCancelView,
     TierRequestDecideView,
@@ -75,6 +76,7 @@ users_urlpatterns = [
     path("tier-requests/eligible-subjects/", TierRequestEligibleSubjectsView.as_view(), name="tier-request-eligible-subjects"),
     path("tier-requests/<int:pk>/", TierRequestDetailView.as_view(), name="tier-request-detail"),
     path("tier-requests/<int:pk>/decide/", TierRequestDecideView.as_view(), name="tier-request-decide"),
+    path("tier-requests/<int:pk>/allow-exam/", TierRequestAllowExamView.as_view(), name="tier-request-allow-exam"),
     path("tier-requests/<int:pk>/attach-delivery/", TierRequestAttachDeliveryView.as_view(), name="tier-request-attach-delivery"),
     path("tier-requests/<int:pk>/cancel/", TierRequestCancelView.as_view(), name="tier-request-cancel"),
     path("<int:pk>/", user_detail, name="user-detail"),

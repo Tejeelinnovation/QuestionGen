@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  allowChallengeExam,
   decideTierRequest,
   fetchTierRequests,
   type TierRequest,
@@ -106,6 +107,32 @@ export function useTeacherRequests() {
     [load, toast],
   );
 
+  const allowExam = useCallback(
+    async (req: TierRequest): Promise<'ASSIGNED' | 'CUSTOM' | 'ERROR'> => {
+      setSubmitting(true);
+      setError(null);
+      setNotice(null);
+      try {
+        const res = await allowChallengeExam(req.id);
+        if (res.needs_custom_paper) {
+          toast.info(res.detail || 'No matching tier version on the original paper — opening custom exam builder.');
+          return 'CUSTOM';
+        }
+        toast.success(`Assigned Tier ${req.requested_tier} (${req.requested_label}) exam to ${req.student_name}!`);
+        await load();
+        return 'ASSIGNED';
+      } catch (err) {
+        const msg = getErrorMessage(err, 'Could not assign challenge exam.');
+        setError(msg);
+        toast.error(msg);
+        return 'ERROR';
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [load, toast],
+  );
+
   return {
     requests,
     selected,
@@ -119,6 +146,7 @@ export function useTeacherRequests() {
     notice,
     approve,
     reject,
+    allowExam,
     reload: load,
   };
 }

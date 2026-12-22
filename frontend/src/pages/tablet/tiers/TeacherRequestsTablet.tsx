@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Check, ClipboardPlus, X, XCircle } from 'lucide-react';
 import { FRIENDLY_TIERS } from '../../../api/tierRequests';
 import { CustomSelect } from '../../../components/ui/custom-select';
 import { useTeacherRequests } from '../../tiers/useTeacherRequests';
 
 export const TeacherRequestsTablet: React.FC = () => {
-  const { requests, selected, setSelectedId, statusFilter, setStatusFilter, loading, submitting, approve, reject } = useTeacherRequests();
+  const navigate = useNavigate();
+  const { requests, selected, setSelectedId, statusFilter, setStatusFilter, loading, submitting, approve, reject, allowExam } = useTeacherRequests();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [targetTier, setTargetTier] = useState(3);
   const [cooldownDays, setCooldownDays] = useState(7);
@@ -96,9 +97,33 @@ export const TeacherRequestsTablet: React.FC = () => {
                 <input type="number" min={0} max={365} value={cooldownDays} onChange={(e) => setCooldownDays(Math.max(0, Number(e.target.value)))} placeholder="Cooldown days" className="w-full px-3 py-3 rounded-card border border-border bg-bg/40 text-sm" />
                 <textarea rows={3} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Comment" className="w-full px-3 py-3 rounded-card border border-border bg-bg/40 text-sm" />
                 <div className="flex flex-col gap-2">
-                  <button type="button" disabled={submitting} onClick={async () => { if (await approve(selected.id, targetTier, comment)) setDrawerOpen(false); }} className="min-h-[44px] rounded-pill bg-forest text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer">
-                    <Check className="w-4 h-4" /> Approve
-                  </button>
+                  {!selected.can_approve && selected.request_type === 'HIGHER_TIER_CHALLENGE' && (
+                    <p className="text-xs p-2.5 rounded-card bg-grape/10 text-ink/80">
+                      Grade an assigned challenge exam before approving.
+                    </p>
+                  )}
+                  {selected.can_approve ? (
+                    <button type="button" disabled={submitting} onClick={async () => { if (await approve(selected.id, targetTier, comment)) setDrawerOpen(false); }} className="min-h-[44px] rounded-pill bg-forest text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer">
+                      <Check className="w-4 h-4" /> Approve
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={async () => {
+                        const outcome = await allowExam(selected);
+                        if (outcome === 'CUSTOM') {
+                          setDrawerOpen(false);
+                          navigate(`/papers/custom-eval?requestId=${selected.id}&studentId=${selected.student}&subject=${encodeURIComponent(selected.subject)}&targetTier=${selected.requested_tier}`);
+                        } else if (outcome === 'ASSIGNED') {
+                          setDrawerOpen(false);
+                        }
+                      }}
+                      className="min-h-[44px] rounded-pill bg-forest text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <ClipboardPlus className="w-4 h-4" /> Allow Tier {selected.requested_tier} Exam
+                    </button>
+                  )}
                   <button type="button" disabled={submitting} onClick={async () => { if (await reject(selected.id, cooldownDays, comment)) setDrawerOpen(false); }} className="min-h-[44px] rounded-pill border border-ember text-ember text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer">
                     <XCircle className="w-4 h-4" /> Reject ({cooldownDays}d cooldown)
                   </button>
