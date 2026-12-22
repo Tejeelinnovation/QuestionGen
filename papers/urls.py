@@ -4,6 +4,11 @@ URL configuration for the papers app.
 
 from django.urls import path
 
+from .custom_eval_api import (
+    AllTierQuestionsView,
+    CustomDiagramUploadView,
+    CustomEvaluationPaperCreateView,
+)
 from .views import (
     DeliveryDetailView,
     DeliveryListView,
@@ -42,6 +47,10 @@ from .views import (
 urlpatterns = [
     # Dedicated Diagram Asset Streaming: GET /api/papers/diagram-asset/<figure_id>/
     path("papers/diagram-asset/<str:figure_id>/", PaperDiagramAssetView.as_view(), name="paper-diagram-asset"),
+    # Phase 2: Custom evaluation diagram upload, all-tier browser & custom paper creation
+    path("papers/custom-diagram-upload/", CustomDiagramUploadView.as_view(), name="paper-custom-diagram-upload"),
+    path("papers/all-tier-questions/", AllTierQuestionsView.as_view(), name="paper-all-tier-questions"),
+    path("papers/custom-evaluation-paper/", CustomEvaluationPaperCreateView.as_view(), name="paper-custom-evaluation-create"),
     # Fast In-Memory PDF Inspector: POST /api/papers/inspect-pdf/
     path("papers/inspect-pdf/", PaperPdfInspectView.as_view(), name="paper-pdf-inspect"),
     # Full-Document RAM-Safe Async PDF Inspector: POST /api/papers/inspect-pdf-async/
