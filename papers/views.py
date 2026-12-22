@@ -42,6 +42,8 @@ logger = logging.getLogger(__name__)
 from content.filters import filter_questions
 from content.models import Question
 from core.audit import log_action
+from core.models import NotificationCategory
+from core.notifications import notify_users
 from users.models import User
 from .models import (
     Delivery,
@@ -1041,6 +1043,18 @@ class PaperVersionDeliverView(APIView):
                     "assigned_students_count": len(assigned_students),
                 },
             )
+            if delivery.mode == DeliveryMode.ONLINE and assigned_students:
+                p_title = getattr(version.paper, "title", "New Exam")
+                notify_users(
+                    assigned_students,
+                    title=f"New Test Assigned: {p_title}",
+                    message=f"You have a new online test ({float(version.total_marks)} marks). Open Tests to begin.",
+                    category=NotificationCategory.EXAM,
+                    event_type="delivery.assigned",
+                    action_url=f"/deliveries/{delivery.id}/attempt",
+                    target_type="delivery",
+                    target_id=delivery.id,
+                )
 
         return Response(
             DeliverySerializer(delivery, context={"request": request}).data,

@@ -143,3 +143,82 @@ class AIModelQuotaOverride(models.Model):
     def __str__(self) -> str:
         return f"{self.model_name} (RPM={self.rpm_limit}, RPD={self.rpd_limit})"
 
+
+class NotificationCategory(models.TextChoices):
+    EXAM = "EXAM", "Exam"
+    RESULT = "RESULT", "Result"
+    TRACK = "TRACK", "Subject Track"
+    REQUEST = "REQUEST", "Track Request"
+    VALIDATION = "VALIDATION", "Question Validation"
+    INTEGRITY = "INTEGRITY", "Proctoring Alert"
+    ASSIGNMENT = "ASSIGNMENT", "Class Assignment"
+    JOB = "JOB", "Background Job"
+    PYQ = "PYQ", "PYQ Insights"
+    SYSTEM = "SYSTEM", "System"
+
+
+class Notification(TimestampedModel):
+    """
+    In-app notification for every role EXCEPT Super Admin.
+    Supports smart auto-read when a user directly opens the related page/item
+    and keeps read history for 30 days.
+    """
+
+    recipient = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="notifications",
+    )
+    category = models.CharField(
+        max_length=24,
+        choices=NotificationCategory.choices,
+        default=NotificationCategory.SYSTEM,
+        db_index=True,
+    )
+    event_type = models.CharField(
+        max_length=80,
+        db_index=True,
+        help_text='Event key e.g. "tier_request.created", "attempt.submitted".',
+    )
+    title = models.CharField(max_length=160)
+    message = models.TextField(blank=True, default="")
+    action_url = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        help_text="Frontend route navigated to on click (also used for auto-read matching).",
+    )
+    target_type = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
+        db_index=True,
+        help_text='Entity key e.g. "tier_request", "attempt", "delivery", "question", "paper".',
+    )
+    target_id = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+    )
+    is_read = models.BooleanField(default=False, db_index=True)
+    read_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        verbose_name = "Notification"
+        verbose_name_plural = "Notifications"
+        indexes = [
+            models.Index(
+                fields=["recipient", "is_read", "-created_at"],
+                name="notif_recip_read_created_idx",
+            ),
+            models.Index(
+                fields=["recipient", "target_type", "target_id", "is_read"],
+                name="notif_recip_target_read_idx",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        state = "READ" if self.is_read else "UNREAD"
+        return f"[{state}] {self.recipient_id} — {self.title}"
+

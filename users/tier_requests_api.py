@@ -18,6 +18,8 @@ from attempts.progression import (
     record_manual_tier_change,
 )
 from core.audit import log_action
+from core.models import NotificationCategory
+from core.notifications import notify_user
 from papers.models import Delivery, DeliveryMode, DeliveryStatus, PaperVersion, VersionStatus
 from users.models import (
     CapabilityName,
@@ -771,6 +773,20 @@ class TierRequestListCreateView(APIView):
                 "routing_source": routing_source,
             },
         )
+        if teacher is not None:
+            notify_user(
+                teacher,
+                title=f"New {req.get_request_type_display()}: {req.subject}",
+                message=(
+                    f"{student.get_full_name() or student.username} requested "
+                    f"{get_proficiency_label(current_tier)} → {get_proficiency_label(requested_tier)}."
+                ),
+                category=NotificationCategory.REQUEST,
+                event_type="tier_request.created",
+                action_url="/tier-requests",
+                target_type="tier_request",
+                target_id=req.id,
+            )
         return Response(
             TierRequestSerializer(req, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
@@ -952,6 +968,19 @@ class TierRequestAllowExamView(APIView):
                 "student_id": req.student_id,
             },
         )
+        notify_user(
+            req.student,
+            title=f"Challenge Exam Assigned — {req.subject}",
+            message=(
+                f"Your teacher approved your request to take the "
+                f"{get_proficiency_label(req.requested_tier)} challenge exam. Start when ready!"
+            ),
+            category=NotificationCategory.EXAM,
+            event_type="tier_request.challenge_exam_allowed",
+            action_url=f"/deliveries/{delivery.id}/attempt",
+            target_type="delivery",
+            target_id=delivery.id,
+        )
         return Response(
             {
                 "needs_custom_paper": False,
@@ -1003,6 +1032,16 @@ class TierRequestAttachDeliveryView(APIView):
             target=req,
             metadata={"delivery_id": delivery.id, "student_id": req.student_id},
         )
+        notify_user(
+            req.student,
+            title=f"Evaluation Exam Assigned — {req.subject}",
+            message="Your teacher assigned an evaluation exam for your track request.",
+            category=NotificationCategory.EXAM,
+            event_type="tier_request.exam_attached",
+            action_url=f"/deliveries/{delivery.id}/attempt",
+            target_type="delivery",
+            target_id=delivery.id,
+        )
         return Response(
             TierRequestSerializer(req, context={"request": request}).data,
             status=status.HTTP_200_OK,
@@ -1034,6 +1073,17 @@ class TierRequestCancelView(APIView):
             target=req,
             metadata={"subject": req.subject},
         )
+        if req.assigned_teacher is not None:
+            notify_user(
+                req.assigned_teacher,
+                title=f"Track Request Cancelled — {req.subject}",
+                message=f"{request.user.get_full_name() or request.user.username} cancelled their track request.",
+                category=NotificationCategory.REQUEST,
+                event_type="tier_request.cancelled",
+                action_url="/tier-requests",
+                target_type="tier_request",
+                target_id=req.id,
+            )
         return Response(
             TierRequestSerializer(req, context={"request": request}).data,
             status=status.HTTP_200_OK,

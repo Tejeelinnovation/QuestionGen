@@ -26,6 +26,8 @@ from django.utils import timezone
 
 from attempts.models import Attempt, AttemptStatus
 from core.audit import log_action
+from core.models import NotificationCategory
+from core.notifications import notify_user
 from users.models import (
     StudentSubjectTier,
     TierChangeDirection,
@@ -420,6 +422,16 @@ def evaluate_student_progression(attempt_or_id: Attempt | int) -> Optional[Dict[
                 "rolling_average": rolling_avg,
             },
         )
+        notify_user(
+            student,
+            title=f"You're Ready for {next_lbl} in {subject_tier.subject}!",
+            message=f"Great work! Open My Tracks to send an upgrade request to your teacher.",
+            category=NotificationCategory.TRACK,
+            event_type="tier.upgrade_eligible",
+            action_url="/my-levels",
+            target_type="tier_track",
+            target_id=subject_key,
+        )
 
     # 3. Check Downgrade Review Eligibility (NO auto-downgrade — create teacher review request)
     elif (
@@ -506,6 +518,20 @@ def evaluate_student_progression(attempt_or_id: Attempt | int) -> Optional[Dict[
                 "assigned_teacher_id": teacher.id if teacher else None,
             },
         )
+        if teacher is not None and downgrade_request_id:
+            notify_user(
+                teacher,
+                title=f"Support Review Flagged — {subject_tier.subject}",
+                message=(
+                    f"{student.get_full_name() or student.username} has consecutive low scores "
+                    f"({rolling_avg:.0f}% rolling avg). Review before any track change."
+                ),
+                category=NotificationCategory.REQUEST,
+                event_type="tier.downgrade_review",
+                action_url="/tier-requests",
+                target_type="tier_request",
+                target_id=downgrade_request_id,
+            )
     else:
         if subject_tier.eligible_for_upgrade and current_tier < 10:
             status_code = "ELIGIBLE_UPGRADE"
@@ -743,6 +769,16 @@ def apply_tier_request_decision(
                 "request_type": req.request_type,
             },
         )
+        notify_user(
+            student,
+            title=f"Track Request Approved — {req.subject}",
+            message=f"Congratulations! Your {req.subject} track is now {get_proficiency_label(chosen_tier)}.",
+            category=NotificationCategory.TRACK,
+            event_type="tier_request.approved",
+            action_url="/my-levels",
+            target_type="tier_request",
+            target_id=req.id,
+        )
         return req
 
     if decision_upper == "REJECT":
@@ -800,6 +836,17 @@ def apply_tier_request_decision(
                 "cooldown_days": days,
                 "request_type": req.request_type,
             },
+        )
+        cd_text = f" You can submit a new request in {days} day(s)." if days > 0 else ""
+        notify_user(
+            student,
+            title=f"Track Request Not Approved — {req.subject}",
+            message=(comment.strip() or f"Your teacher declined the {req.subject} request for now.") + cd_text,
+            category=NotificationCategory.TRACK,
+            event_type="tier_request.rejected",
+            action_url="/my-levels",
+            target_type="tier_request",
+            target_id=req.id,
         )
         return req
 

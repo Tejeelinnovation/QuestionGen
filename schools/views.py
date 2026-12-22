@@ -14,6 +14,8 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from core.audit import log_action
+from core.models import NotificationCategory
+from core.notifications import notify_user
 from users.permissions import HasCapability
 from .models import ClassSection, ClassSubjectTeacher, School
 from .services.bulk_importer import BulkImporter
@@ -532,6 +534,16 @@ class ClassSectionViewSet(viewsets.ModelViewSet):
                     "subject": mapping.subject,
                     "teacher_id": mapping.teacher_id,
                 },
+            )
+            notify_user(
+                mapping.teacher,
+                title=f"Assigned: {mapping.subject} — {class_section.name}",
+                message=f"School Admin assigned you to teach {mapping.subject} for {class_section.name}.",
+                category=NotificationCategory.ASSIGNMENT,
+                event_type="class.subject_teacher_assigned",
+                action_url="/dashboard/teacher",
+                target_type="class_section",
+                target_id=class_section.id,
             )
             return Response(ClassSubjectTeacherSerializer(mapping).data, status=status.HTTP_201_CREATED)
 

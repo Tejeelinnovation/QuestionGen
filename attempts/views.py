@@ -27,6 +27,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.audit import log_action
+from core.models import NotificationCategory
+from core.notifications import notify_user
 from core.throttles import ExamSubmitRateThrottle
 from papers.models import Delivery, DeliveryMode
 from .models import Answer, Attempt, AttemptStatus
@@ -371,6 +373,40 @@ class AttemptSubmitView(APIView):
                     "status": attempt.status,
                 },
             )
+            delivery_owner = attempt.delivery.created_by
+            paper_title = getattr(attempt.delivery.paper_version.paper, "title", "Exam")
+            is_challenge = attempt.delivery.tier_requests.exists()
+            stu_name = request.user.get_full_name() or request.user.username
+            if delivery_owner:
+                notify_user(
+                    delivery_owner,
+                    title=(
+                        f"Challenge Exam Submitted: {paper_title}"
+                        if is_challenge
+                        else f"Exam Submitted: {paper_title}"
+                    ),
+                    message=(
+                        f"{stu_name} submitted their "
+                        f"{'level-upgrade challenge exam' if is_challenge else 'exam'}. "
+                        f"{'Ready for grading.' if has_pending else f'Auto-scored {float(attempt.score)}/{float(attempt.max_score)}.'}"
+                    ),
+                    category=NotificationCategory.EXAM,
+                    event_type="attempt.submitted_challenge" if is_challenge else "attempt.submitted",
+                    action_url=f"/attempts/{attempt.id}/grade",
+                    target_type="attempt",
+                    target_id=attempt.id,
+                )
+            if attempt.status == AttemptStatus.EVALUATED:
+                notify_user(
+                    attempt.student,
+                    title=f"Result Ready: {paper_title}",
+                    message=f"You scored {float(attempt.score)}/{float(attempt.max_score)}.",
+                    category=NotificationCategory.RESULT,
+                    event_type="attempt.evaluated",
+                    action_url=f"/attempts/{attempt.id}/result",
+                    target_type="attempt",
+                    target_id=attempt.id,
+                )
 
         serializer = AttemptSubmitResponseSerializer(attempt)
         return Response(serializer.data, status=status.HTTP_200_OK)
@@ -745,6 +781,18 @@ class AttemptAnswerGradeView(APIView):
                     "attempt_score": float(attempt.score),
                 },
             )
+            if attempt.status == AttemptStatus.EVALUATED:
+                p_title = getattr(attempt.delivery.paper_version.paper, "title", "Exam")
+                notify_user(
+                    attempt.student,
+                    title=f"Exam Graded: {p_title}",
+                    message=f"Final score: {float(attempt.score)}/{float(attempt.max_score)}. Tap to view your result.",
+                    category=NotificationCategory.RESULT,
+                    event_type="attempt.evaluated",
+                    action_url=f"/attempts/{attempt.id}/result",
+                    target_type="attempt",
+                    target_id=attempt.id,
+                )
 
         return Response(
             {
@@ -855,6 +903,19 @@ class AttemptProctoringWarningView(APIView):
                 "auto_submitted": auto_submitted,
             },
         )
+        if attempt.warning_count >= 2 and attempt.delivery.created_by:
+            stu_lbl = attempt.student.get_full_name() or attempt.student.username
+            p_lbl = getattr(attempt.delivery.paper_version.paper, "title", "Exam")
+            notify_user(
+                attempt.delivery.created_by,
+                title=f"Proctoring Alert: {stu_lbl}",
+                message=f"{attempt.warning_count} warnings recorded during {p_lbl}{' (auto-submitted)' if auto_submitted else ''}.",
+                category=NotificationCategory.INTEGRITY,
+                event_type="exam.proctoring_warning",
+                action_url=f"/deliveries/{attempt.delivery_id}/results",
+                target_type="delivery",
+                target_id=attempt.delivery_id,
+            )
 
         return Response(
             {

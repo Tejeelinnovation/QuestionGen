@@ -2,6 +2,7 @@ import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthContext';
 import { SHOW_SLM_BENCHMARKS_UI } from '../../constants/features';
+import { NotificationBell } from '../../components/notifications/NotificationBell';
 
 export const DesktopLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   const { user, hasCapability } = useAuth();
@@ -98,8 +99,9 @@ export const DesktopLayout: React.FC<{ children?: React.ReactNode }> = ({ childr
             )}
           </div>
 
-          {/* Single Profile Nav Entry Point (Locked to static indicator during exam) */}
+          {/* Notifications & Profile Entry Point (Locked during exam) */}
           <div className="flex items-center gap-3">
+            {user && !isAttemptMode && <NotificationBell />}
             {user && (
               isAttemptMode ? (
                 <div

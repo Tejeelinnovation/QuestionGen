@@ -44,6 +44,8 @@ from content.models import (
 )
 from content_ingestion.storage.drive_client import GoogleDriveClient
 from core.audit import log_action
+from core.models import NotificationCategory
+from core.notifications import notify_user
 from papers.models import (
     Delivery,
     DeliveryMode,
@@ -675,6 +677,16 @@ class CustomEvaluationPaperCreateView(APIView):
             )
             delivery_obj.assigned_students.add(student)
             delivery_id = delivery_obj.id
+            notify_user(
+                student,
+                title=f"New Evaluation Exam: {paper.title}",
+                message=f"Your teacher assigned a customized {subject or 'evaluation'} exam ({float(total_marks)} marks).",
+                category=NotificationCategory.EXAM,
+                event_type="delivery.assigned",
+                action_url=f"/deliveries/{delivery_obj.id}/attempt",
+                target_type="delivery",
+                target_id=delivery_obj.id,
+            )
 
         # 5. Optional attachment to TierRequest
         tier_request_id: int | None = None
