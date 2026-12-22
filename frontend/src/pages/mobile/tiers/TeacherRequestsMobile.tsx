@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Check, ClipboardPlus, X, XCircle } from 'lucide-react';
 import { FRIENDLY_TIERS } from '../../../api/tierRequests';
+import { CustomSelect } from '../../../components/ui/custom-select';
 import { useTeacherRequests } from '../../tiers/useTeacherRequests';
 
 export const TeacherRequestsMobile: React.FC = () => {
@@ -87,9 +88,12 @@ export const TeacherRequestsMobile: React.FC = () => {
           </Link>
           {(selected.status === 'PENDING' || selected.status === 'IN_EVALUATION') && (
             <div className="space-y-3 border-t border-border pt-4">
-              <select value={targetTier} onChange={(e) => setTargetTier(Number(e.target.value))} className="w-full px-3 py-3 rounded-card border border-border bg-bg/40 text-sm">
-                {FRIENDLY_TIERS.map((t) => <option key={t.tier} value={t.tier}>Tier {t.tier} — {t.label}</option>)}
-              </select>
+              <CustomSelect
+                value={targetTier}
+                onChange={(val) => setTargetTier(Number(val))}
+                options={FRIENDLY_TIERS.map((t) => ({ value: String(t.tier), label: `Tier ${t.tier} — ${t.label}` }))}
+                triggerClassName="px-3 py-3 text-sm bg-bg/40 min-h-[46px]"
+              />
               <input type="number" min={0} max={365} value={cooldownDays} onChange={(e) => setCooldownDays(Math.max(0, Number(e.target.value)))} placeholder="Cooldown days" className="w-full px-3 py-3 rounded-card border border-border bg-bg/40 text-sm" />
               <textarea rows={3} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Feedback comment" className="w-full px-3 py-3 rounded-card border border-border bg-bg/40 text-sm" />
               <button type="button" disabled={submitting} onClick={async () => { if (await approve(selected.id, targetTier, comment)) setSheetOpen(false); }} className="w-full min-h-[44px] rounded-pill bg-forest text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer">

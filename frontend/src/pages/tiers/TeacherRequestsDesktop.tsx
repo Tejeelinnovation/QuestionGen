@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Check, ClipboardPlus, Clock, FileText, XCircle } from 'lucide-react';
 import { FRIENDLY_TIERS, type TierRequest } from '../../api/tierRequests';
+import { CustomSelect } from '../../components/ui/custom-select';
 import { getStaggerDelay, MOTION } from '../../lib/motion';
 import { useTeacherRequests } from './useTeacherRequests';
 
@@ -231,17 +232,17 @@ export const TeacherRequestsDesktop: React.FC = () => {
                   <div className="grid grid-cols-2 gap-4">
                     <label className="block text-xs font-semibold uppercase tracking-wider text-ink/60">
                       New Tier (if approving — any tier)
-                      <select
-                        value={targetTier}
-                        onChange={(e) => setTargetTier(Number(e.target.value))}
-                        className="mt-1 w-full px-3 py-2.5 rounded-card border border-border bg-bg/40 text-sm text-ink"
-                      >
-                        {FRIENDLY_TIERS.map((t) => (
-                          <option key={t.tier} value={t.tier}>
-                            Tier {t.tier} — {t.label}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="mt-1">
+                        <CustomSelect
+                          value={targetTier}
+                          onChange={(val) => setTargetTier(Number(val))}
+                          options={FRIENDLY_TIERS.map((t) => ({
+                            value: String(t.tier),
+                            label: `Tier ${t.tier} — ${t.label}`,
+                          }))}
+                          triggerClassName="px-3 py-2.5 text-sm bg-bg/40"
+                        />
+                      </div>
                     </label>
                     <label className="block text-xs font-semibold uppercase tracking-wider text-ink/60">
                       Cooldown Days (if rejecting)

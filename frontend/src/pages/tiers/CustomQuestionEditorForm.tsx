@@ -5,6 +5,7 @@ import {
   type CustomQuestionDraft,
   type UploadedDiagramResponse,
 } from '../../api/tierRequests';
+import { CustomSelect } from '../../components/ui/custom-select';
 
 interface Props {
   uploadingImage: boolean;
@@ -82,15 +83,14 @@ export const CustomQuestionEditorForm: React.FC<Props> = ({
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <label className="block text-xs font-semibold uppercase tracking-wider text-ink/60">
           Format
-          <select
-            value={questionType}
-            onChange={(e) => setQuestionType(e.target.value)}
-            className="mt-1 w-full px-3 py-2.5 rounded-card border border-border bg-bg/40 text-sm text-ink"
-          >
-            {CUSTOM_QUESTION_FORMATS.map((f) => (
-              <option key={f.value} value={f.value}>{f.label}</option>
-            ))}
-          </select>
+          <div className="mt-1">
+            <CustomSelect
+              value={questionType}
+              onChange={setQuestionType}
+              options={CUSTOM_QUESTION_FORMATS}
+              triggerClassName="px-3 py-2.5 text-sm bg-bg/40"
+            />
+          </div>
         </label>
         <label className="block text-xs font-semibold uppercase tracking-wider text-ink/60">
           Marks
@@ -105,15 +105,19 @@ export const CustomQuestionEditorForm: React.FC<Props> = ({
         </label>
         <label className="block text-xs font-semibold uppercase tracking-wider text-ink/60">
           Difficulty
-          <select
-            value={difficulty}
-            onChange={(e) => setDifficulty(e.target.value as 'EASY' | 'MEDIUM' | 'HARD')}
-            className="mt-1 w-full px-3 py-2.5 rounded-card border border-border bg-bg/40 text-sm text-ink"
-          >
-            <option value="EASY">Easy</option>
-            <option value="MEDIUM">Medium</option>
-            <option value="HARD">Hard</option>
-          </select>
+          <div className="mt-1">
+            <CustomSelect
+              value={difficulty}
+              onChange={(val) => setDifficulty(val as 'EASY' | 'MEDIUM' | 'HARD')}
+              searchable={false}
+              options={[
+                { value: 'EASY', label: 'Easy' },
+                { value: 'MEDIUM', label: 'Medium' },
+                { value: 'HARD', label: 'Hard' },
+              ]}
+              triggerClassName="px-3 py-2.5 text-sm bg-bg/40"
+            />
+          </div>
         </label>
       </div>
 

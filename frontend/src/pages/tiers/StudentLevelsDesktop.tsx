@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Award, ArrowUpRight, Clock, Send, Sparkles, X } from 'lucide-react';
 import { FRIENDLY_TIERS } from '../../api/tierRequests';
+import { CustomSelect } from '../../components/ui/custom-select';
 import { getStaggerDelay, MOTION } from '../../lib/motion';
 import { useStudentLevels } from './useStudentLevels';
 
@@ -13,6 +14,7 @@ export const StudentLevelsDesktop: React.FC = () => {
     submitting,
     error,
     notice,
+    setError,
     requestUpgrade,
     requestChallenge,
     cancelRequest,
@@ -38,6 +40,7 @@ export const StudentLevelsDesktop: React.FC = () => {
       setChallengeAttemptId('');
     }
     setChallengeNote('');
+    setError(null);
     setChallengeOpen(true);
   };
 
@@ -98,7 +101,7 @@ export const StudentLevelsDesktop: React.FC = () => {
         </button>
       </div>
 
-      {error && (
+      {error && !challengeOpen && (
         <div className="p-4 rounded-card border border-ember/40 bg-ember/10 text-ember text-sm font-medium">
           {error}
         </div>
@@ -276,12 +279,17 @@ export const StudentLevelsDesktop: React.FC = () => {
               <h3 className="font-heading text-xl font-bold">Challenge a Higher Track</h3>
               <button
                 type="button"
-                onClick={() => setChallengeOpen(false)}
+                onClick={() => { setError(null); setChallengeOpen(false); }}
                 className="p-1.5 rounded-pill hover:bg-bg cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
+            {error && (
+              <div className="p-3 rounded-card border border-ember/40 bg-ember/10 text-ember text-xs font-medium">
+                {error}
+              </div>
+            )}
             {eligibleSubjects.length === 0 ? (
               <div className="p-4 rounded-card bg-bg/60 border border-border text-sm text-ink/70 space-y-1">
                 <p className="font-semibold text-ink">No eligible exams completed yet</p>
@@ -293,51 +301,52 @@ export const StudentLevelsDesktop: React.FC = () => {
               <div className="space-y-3">
                 <label className="block text-xs font-semibold uppercase tracking-wider text-ink/60">
                   Subject
-                  <select
-                    required
-                    value={challengeSubject}
-                    onChange={(e) => handleSubjectChange(e.target.value)}
-                    className="mt-1 w-full px-3.5 py-2.5 rounded-card border border-border bg-bg/40 text-sm text-ink focus:outline-none focus:border-forest"
-                  >
-                    {eligibleSubjects.map((s) => (
-                      <option key={s.subject_key} value={s.subject}>
-                        {s.subject}{s.assigned_teacher_name ? ` — ${s.assigned_teacher_name}` : ''}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="mt-1">
+                    <CustomSelect
+                      required
+                      value={challengeSubject}
+                      onChange={handleSubjectChange}
+                      options={eligibleSubjects.map((s) => ({
+                        value: s.subject,
+                        label: s.assigned_teacher_name ? `${s.subject} — ${s.assigned_teacher_name}` : s.subject,
+                      }))}
+                      triggerClassName="px-3.5 py-2.5 text-sm bg-bg/40"
+                    />
+                  </div>
                 </label>
 
                 {selectedEligible && (
                   <label className="block text-xs font-semibold uppercase tracking-wider text-ink/60">
                     Based on Completed Exam
-                    <select
-                      required
-                      value={challengeAttemptId}
-                      onChange={(e) => setChallengeAttemptId(e.target.value ? Number(e.target.value) : '')}
-                      className="mt-1 w-full px-3.5 py-2.5 rounded-card border border-border bg-bg/40 text-sm text-ink focus:outline-none focus:border-forest"
-                    >
-                      {selectedEligible.completed_exams.map((ex) => (
-                        <option key={ex.attempt_id} value={ex.attempt_id}>
-                          {ex.paper_title} ({ex.version_label}) — {ex.status === 'EVALUATED' && ex.score !== null ? `${ex.score}/${ex.max_score}` : 'Submitted'}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="mt-1">
+                      <CustomSelect
+                        required
+                        value={challengeAttemptId}
+                        onChange={(val) => setChallengeAttemptId(val ? Number(val) : '')}
+                        options={selectedEligible.completed_exams.map((ex) => ({
+                          value: String(ex.attempt_id),
+                          label: `${ex.paper_title} (${ex.version_label}) — ${ex.status === 'EVALUATED' && ex.score !== null ? `${ex.score}/${ex.max_score}` : 'Submitted'}`,
+                        }))}
+                        triggerClassName="px-3.5 py-2.5 text-sm bg-bg/40"
+                      />
+                    </div>
                   </label>
                 )}
 
                 <label className="block text-xs font-semibold uppercase tracking-wider text-ink/60">
                   Target Track
-                  <select
-                    value={challengeLabel}
-                    onChange={(e) => setChallengeLabel(e.target.value)}
-                    className="mt-1 w-full px-3.5 py-2.5 rounded-card border border-border bg-bg/40 text-sm text-ink focus:outline-none focus:border-forest"
-                  >
-                    {availableTargets.map((t) => (
-                      <option key={t.tier} value={t.label}>
-                        {t.label} — {t.description}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="mt-1">
+                    <CustomSelect
+                      value={challengeLabel}
+                      onChange={setChallengeLabel}
+                      searchable={false}
+                      options={availableTargets.map((t) => ({
+                        value: t.label,
+                        label: `${t.label} — ${t.description}`,
+                      }))}
+                      triggerClassName="px-3.5 py-2.5 text-sm bg-bg/40"
+                    />
+                  </div>
                 </label>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-ink/60">
                   Message for your teacher (optional)
@@ -354,7 +363,7 @@ export const StudentLevelsDesktop: React.FC = () => {
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setChallengeOpen(false)}
+                onClick={() => { setError(null); setChallengeOpen(false); }}
                 className="px-4 py-2 rounded-pill border border-border text-sm font-semibold cursor-pointer"
               >
                 {eligibleSubjects.length === 0 ? 'Close' : 'Cancel'}

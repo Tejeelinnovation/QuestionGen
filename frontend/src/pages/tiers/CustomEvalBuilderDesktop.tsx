@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CheckCircle2, Layers, PlusCircle, Send, Trash2 } from 'lucide-react';
 import { FRIENDLY_TIERS } from '../../api/tierRequests';
+import { CustomSelect } from '../../components/ui/custom-select';
 import { CustomQuestionEditorForm } from './CustomQuestionEditorForm';
 import { useCustomEvalBuilder } from './useCustomEvalBuilder';
 
@@ -72,10 +73,17 @@ export const CustomEvalBuilderDesktop: React.FC = () => {
               </label>
               <label className="block text-xs font-semibold uppercase tracking-wider text-ink/60">
                 Target Tier
-                <select value={b.targetTier} onChange={(e) => b.setTargetTier(e.target.value ? Number(e.target.value) : '')} className="mt-1 w-full px-2 py-2.5 rounded-card border border-border bg-bg/40 text-sm text-ink">
-                  <option value="">Mixed</option>
-                  {FRIENDLY_TIERS.map((t) => <option key={t.tier} value={t.tier}>T{t.tier} {t.label}</option>)}
-                </select>
+                <div className="mt-1">
+                  <CustomSelect
+                    value={b.targetTier}
+                    onChange={(val) => b.setTargetTier(val ? Number(val) : '')}
+                    options={[
+                      { value: '', label: 'Mixed' },
+                      ...FRIENDLY_TIERS.map((t) => ({ value: String(t.tier), label: `T${t.tier} ${t.label}` })),
+                    ]}
+                    triggerClassName="px-2.5 py-2.5 text-sm bg-bg/40"
+                  />
+                </div>
               </label>
             </div>
           </div>
@@ -94,17 +102,28 @@ export const CustomEvalBuilderDesktop: React.FC = () => {
             <div className="bg-surface border border-border rounded-card p-5 space-y-4">
               <div className="grid grid-cols-3 gap-3">
                 <input value={b.filterSearch} onChange={(e) => b.setFilterSearch(e.target.value)} placeholder="Search question text..." className="px-3 py-2 rounded-card border border-border bg-bg/40 text-sm" />
-                <select value={b.filterTier} onChange={(e) => b.setFilterTier(e.target.value ? Number(e.target.value) : '')} className="px-3 py-2 rounded-card border border-border bg-bg/40 text-sm">
-                  <option value="">All Tiers</option>
-                  {FRIENDLY_TIERS.map((t) => <option key={t.tier} value={t.tier}>Tier {t.tier} — {t.label}</option>)}
-                </select>
-                <select value={b.filterType} onChange={(e) => b.setFilterType(e.target.value)} className="px-3 py-2 rounded-card border border-border bg-bg/40 text-sm">
-                  <option value="">All Formats</option>
-                  <option value="MCQ">MCQ</option>
-                  <option value="SHORT_ANSWER">Short Answer</option>
-                  <option value="LONG_ANSWER">Long Answer</option>
-                  <option value="DIAGRAM_BASED">Diagram Based</option>
-                </select>
+                <CustomSelect
+                  value={b.filterTier}
+                  onChange={(val) => b.setFilterTier(val ? Number(val) : '')}
+                  options={[
+                    { value: '', label: 'All Tiers' },
+                    ...FRIENDLY_TIERS.map((t) => ({ value: String(t.tier), label: `Tier ${t.tier} — ${t.label}` })),
+                  ]}
+                  triggerClassName="px-3 py-2 text-sm bg-bg/40"
+                />
+                <CustomSelect
+                  value={b.filterType}
+                  onChange={b.setFilterType}
+                  searchable={false}
+                  options={[
+                    { value: '', label: 'All Formats' },
+                    { value: 'MCQ', label: 'MCQ' },
+                    { value: 'SHORT_ANSWER', label: 'Short Answer' },
+                    { value: 'LONG_ANSWER', label: 'Long Answer' },
+                    { value: 'DIAGRAM_BASED', label: 'Diagram Based' },
+                  ]}
+                  triggerClassName="px-3 py-2 text-sm bg-bg/40"
+                />
               </div>
               {b.loadingBank ? (
                 <div className="py-10 text-center text-sm text-ink/50">Loading questions across all tiers...</div>

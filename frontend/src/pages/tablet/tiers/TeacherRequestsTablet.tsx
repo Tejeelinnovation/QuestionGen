@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Check, ClipboardPlus, X, XCircle } from 'lucide-react';
 import { FRIENDLY_TIERS } from '../../../api/tierRequests';
+import { CustomSelect } from '../../../components/ui/custom-select';
 import { useTeacherRequests } from '../../tiers/useTeacherRequests';
 
 export const TeacherRequestsTablet: React.FC = () => {
@@ -88,9 +89,12 @@ export const TeacherRequestsTablet: React.FC = () => {
             </Link>
             {(selected.status === 'PENDING' || selected.status === 'IN_EVALUATION') && (
               <div className="space-y-4 border-t border-border pt-4">
-                <select value={targetTier} onChange={(e) => setTargetTier(Number(e.target.value))} className="w-full px-3 py-3 rounded-card border border-border bg-bg/40 text-sm">
-                  {FRIENDLY_TIERS.map((t) => <option key={t.tier} value={t.tier}>Tier {t.tier} — {t.label}</option>)}
-                </select>
+                <CustomSelect
+                  value={targetTier}
+                  onChange={(val) => setTargetTier(Number(val))}
+                  options={FRIENDLY_TIERS.map((t) => ({ value: String(t.tier), label: `Tier ${t.tier} — ${t.label}` }))}
+                  triggerClassName="px-3 py-3 text-sm bg-bg/40 min-h-[46px]"
+                />
                 <input type="number" min={0} max={365} value={cooldownDays} onChange={(e) => setCooldownDays(Math.max(0, Number(e.target.value)))} placeholder="Cooldown days" className="w-full px-3 py-3 rounded-card border border-border bg-bg/40 text-sm" />
                 <textarea rows={3} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Comment" className="w-full px-3 py-3 rounded-card border border-border bg-bg/40 text-sm" />
                 <div className="flex flex-col gap-2">

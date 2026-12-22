@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CheckCircle2, Send, Trash2 } from 'lucide-react';
 import { FRIENDLY_TIERS } from '../../../api/tierRequests';
+import { CustomSelect } from '../../../components/ui/custom-select';
 import { CustomQuestionEditorForm } from '../../tiers/CustomQuestionEditorForm';
 import { useCustomEvalBuilder } from '../../tiers/useCustomEvalBuilder';
 
@@ -39,10 +40,15 @@ export const CustomEvalBuilderTablet: React.FC = () => {
         <div className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
             <input value={b.filterSearch} onChange={(e) => b.setFilterSearch(e.target.value)} placeholder="Search..." className="px-3 py-2.5 rounded-card border border-border bg-surface text-sm" />
-            <select value={b.filterTier} onChange={(e) => b.setFilterTier(e.target.value ? Number(e.target.value) : '')} className="px-3 py-2.5 rounded-card border border-border bg-surface text-sm">
-              <option value="">All Tiers</option>
-              {FRIENDLY_TIERS.map((t) => <option key={t.tier} value={t.tier}>T{t.tier} {t.label}</option>)}
-            </select>
+            <CustomSelect
+              value={b.filterTier}
+              onChange={(val) => b.setFilterTier(val ? Number(val) : '')}
+              options={[
+                { value: '', label: 'All Tiers' },
+                ...FRIENDLY_TIERS.map((t) => ({ value: String(t.tier), label: `T${t.tier} ${t.label}` })),
+              ]}
+              triggerClassName="px-3 py-2.5 text-sm bg-surface min-h-[44px]"
+            />
           </div>
           <div className="grid grid-cols-2 gap-3">
             {b.bankResults.map((item, idx) => {

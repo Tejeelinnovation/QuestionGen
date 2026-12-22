@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowUpRight, Clock, Send, Sparkles, X } from 'lucide-react';
 import { FRIENDLY_TIERS } from '../../../api/tierRequests';
+import { CustomSelect } from '../../../components/ui/custom-select';
 import { getStaggerDelay, MOTION } from '../../../lib/motion';
 import { useStudentLevels } from '../../tiers/useStudentLevels';
 
@@ -13,6 +14,7 @@ export const StudentLevelsTablet: React.FC = () => {
     submitting,
     error,
     notice,
+    setError,
     requestUpgrade,
     requestChallenge,
     cancelRequest,
@@ -38,6 +40,7 @@ export const StudentLevelsTablet: React.FC = () => {
       setAttemptId('');
     }
     setNote('');
+    setError(null);
     setDrawerOpen(true);
   };
 
@@ -62,7 +65,7 @@ export const StudentLevelsTablet: React.FC = () => {
         </button>
       </div>
 
-      {error && <div className="p-3.5 rounded-card bg-ember/10 text-ember text-sm">{error}</div>}
+      {error && !drawerOpen && <div className="p-3.5 rounded-card bg-ember/10 text-ember text-sm">{error}</div>}
       {notice && <div className="p-3.5 rounded-card bg-forest/10 text-forest text-sm">{notice}</div>}
 
       {loading ? (
@@ -158,21 +161,25 @@ export const StudentLevelsTablet: React.FC = () => {
           >
             <div className="flex items-center justify-between">
               <h3 className="font-heading text-xl font-bold">Challenge Higher Track</h3>
-              <button type="button" onClick={() => setDrawerOpen(false)} className="p-2 rounded-pill hover:bg-bg cursor-pointer">
+              <button type="button" onClick={() => { setError(null); setDrawerOpen(false); }} className="p-2 rounded-pill hover:bg-bg cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
+            {error && (
+              <div className="p-3 rounded-card border border-ember/40 bg-ember/10 text-ember text-xs font-medium">
+                {error}
+              </div>
+            )}
             {eligibleSubjects.length === 0 ? (
               <div className="p-4 rounded-card bg-bg/60 border border-border text-sm text-ink/70">
                 Complete an assigned exam first to request a higher track for a subject.
               </div>
             ) : (
               <>
-                <select
+                <CustomSelect
                   required
                   value={subject}
-                  onChange={(e) => {
-                    const val = e.target.value;
+                  onChange={(val) => {
                     setSubject(val);
                     const match = eligibleSubjects.find((s) => s.subject === val);
                     setAttemptId(match?.completed_exams[0]?.attempt_id ?? '');
@@ -181,37 +188,31 @@ export const StudentLevelsTablet: React.FC = () => {
                       setTargetLabel(next?.label ?? 'Excellent');
                     }
                   }}
-                  className="w-full px-4 py-3 rounded-card border border-border bg-bg/40 text-sm"
-                >
-                  {eligibleSubjects.map((s) => (
-                    <option key={s.subject_key} value={s.subject}>
-                      {s.subject}{s.assigned_teacher_name ? ` — ${s.assigned_teacher_name}` : ''}
-                    </option>
-                  ))}
-                </select>
+                  options={eligibleSubjects.map((s) => ({
+                    value: s.subject,
+                    label: s.assigned_teacher_name ? `${s.subject} — ${s.assigned_teacher_name}` : s.subject,
+                  }))}
+                  triggerClassName="px-4 py-3 text-sm bg-bg/40 min-h-[46px]"
+                />
                 {selectedEligible && (
-                  <select
+                  <CustomSelect
                     required
                     value={attemptId}
-                    onChange={(e) => setAttemptId(e.target.value ? Number(e.target.value) : '')}
-                    className="w-full px-4 py-3 rounded-card border border-border bg-bg/40 text-sm"
-                  >
-                    {selectedEligible.completed_exams.map((ex) => (
-                      <option key={ex.attempt_id} value={ex.attempt_id}>
-                        {ex.paper_title} ({ex.version_label})
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setAttemptId(val ? Number(val) : '')}
+                    options={selectedEligible.completed_exams.map((ex) => ({
+                      value: String(ex.attempt_id),
+                      label: `${ex.paper_title} (${ex.version_label})`,
+                    }))}
+                    triggerClassName="px-4 py-3 text-sm bg-bg/40 min-h-[46px]"
+                  />
                 )}
-                <select
+                <CustomSelect
                   value={targetLabel}
-                  onChange={(e) => setTargetLabel(e.target.value)}
-                  className="w-full px-4 py-3 rounded-card border border-border bg-bg/40 text-sm"
-                >
-                  {options.map((t) => (
-                    <option key={t.tier} value={t.label}>{t.label}</option>
-                  ))}
-                </select>
+                  onChange={setTargetLabel}
+                  searchable={false}
+                  options={options.map((t) => ({ value: t.label, label: t.label }))}
+                  triggerClassName="px-4 py-3 text-sm bg-bg/40 min-h-[46px]"
+                />
                 <textarea
                   rows={3}
                   value={note}
