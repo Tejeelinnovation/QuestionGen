@@ -6,6 +6,7 @@ import { PyqBatchUploadModal } from '../../pyq/components/PyqBatchUploadModal';
 import { PyqAnalyzeModal } from '../../pyq/components/PyqAnalyzeModal';
 import { PyqPaperDetailModal } from '../../pyq/components/PyqPaperDetailModal';
 import { SkeletonPage } from '../../../components/ui/skeleton';
+import { CustomSelect } from '../../../components/ui/custom-select';
 
 export const PyqInsightsPageTablet: React.FC = () => {
   const ws = usePyqWorkspace();
@@ -152,22 +153,24 @@ export const PyqInsightsPageTablet: React.FC = () => {
                 className="w-full pl-8 pr-3 py-2 rounded-card bg-surface border border-border text-xs"
               />
             </div>
-            <select
+            <CustomSelect
               value={ws.boardFilter}
-              onChange={(e) => ws.setBoardFilter(e.target.value)}
-              className="px-3 py-2 rounded-card bg-surface border border-border text-xs"
-            >
-              <option value="ALL">All Boards</option>
-              {ws.distinctBoards.map((b) => <option key={b} value={b}>{b}</option>)}
-            </select>
-            <select
+              onChange={ws.setBoardFilter}
+              triggerClassName="px-3 py-2 text-xs"
+              options={[
+                { value: 'ALL', label: 'All Boards' },
+                ...ws.distinctBoards.map((b) => ({ value: b, label: b })),
+              ]}
+            />
+            <CustomSelect
               value={ws.standardFilter}
-              onChange={(e) => ws.setStandardFilter(e.target.value)}
-              className="px-3 py-2 rounded-card bg-surface border border-border text-xs"
-            >
-              <option value="ALL">All Levels</option>
-              {ws.distinctStandards.map((s) => <option key={s} value={s}>{s}</option>)}
-            </select>
+              onChange={ws.setStandardFilter}
+              triggerClassName="px-3 py-2 text-xs"
+              options={[
+                { value: 'ALL', label: 'All Levels' },
+                ...ws.distinctStandards.map((s) => ({ value: s, label: s })),
+              ]}
+            />
           </div>
 
           <div className="grid grid-cols-2 gap-3">

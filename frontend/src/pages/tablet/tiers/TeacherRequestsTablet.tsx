@@ -6,7 +6,7 @@ import { CustomSelect } from '../../../components/ui/custom-select';
 import { useTeacherRequests } from '../../tiers/useTeacherRequests';
 
 export const TeacherRequestsTablet: React.FC = () => {
-  const { requests, selected, setSelectedId, statusFilter, setStatusFilter, loading, submitting, error, notice, approve, reject } = useTeacherRequests();
+  const { requests, selected, setSelectedId, statusFilter, setStatusFilter, loading, submitting, approve, reject } = useTeacherRequests();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [targetTier, setTargetTier] = useState(3);
   const [cooldownDays, setCooldownDays] = useState(7);
@@ -44,8 +44,6 @@ export const TeacherRequestsTablet: React.FC = () => {
         ))}
       </div>
 
-      {error && <div className="p-3 rounded-card bg-ember/10 text-ember text-sm">{error}</div>}
-      {notice && <div className="p-3 rounded-card bg-forest/10 text-forest text-sm">{notice}</div>}
 
       {loading ? (
         <div className="grid grid-cols-2 gap-4">{[1, 2].map((i) => <div key={i} className="h-28 rounded-card bg-surface border border-border animate-pulse" />)}</div>

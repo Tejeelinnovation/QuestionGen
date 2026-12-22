@@ -10,8 +10,10 @@ import {
   type TierRequest,
 } from '../../api/tierRequests';
 import { extractApiErrorMessage as getErrorMessage } from '../../utils/errorUtils';
+import { useToast } from '../../context/ToastContext';
 
 export function useStudentLevels() {
+  const toast = useToast();
   const [subjectTiers, setSubjectTiers] = useState<StudentSubjectTier[]>([]);
   const [eligibleSubjects, setEligibleSubjects] = useState<EligibleRequestSubject[]>([]);
   const [requests, setRequests] = useState<TierRequest[]>([]);
@@ -33,11 +35,13 @@ export function useStudentLevels() {
       setEligibleSubjects(eligibleData);
       setRequests(reqData);
     } catch (err) {
-      setError(getErrorMessage(err, 'Could not load your progress tracks.'));
+      const msg = getErrorMessage(err, 'Could not load your progress tracks.');
+      setError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [toast]);
 
   useEffect(() => {
     void load();
@@ -55,17 +59,21 @@ export function useStudentLevels() {
           source_attempt_id: sourceAttemptId,
           student_note: note,
         });
-        setNotice(`Upgrade request sent to your teacher for ${subject}.`);
+        const msg = `Upgrade request sent to your teacher for ${subject}.`;
+        setNotice(msg);
+        toast.success(msg);
         await load();
         return true;
       } catch (err) {
-        setError(getErrorMessage(err, 'Could not send upgrade request.'));
+        const msg = getErrorMessage(err, 'Could not send upgrade request.');
+        setError(msg);
+        toast.error(msg);
         return false;
       } finally {
         setSubmitting(false);
       }
     },
-    [load],
+    [load, toast],
   );
 
   const requestChallenge = useCallback(
@@ -81,17 +89,21 @@ export function useStudentLevels() {
           source_attempt_id: sourceAttemptId,
           student_note: note,
         });
-        setNotice(`Challenge request for ${requestedLabel} (${subject}) sent to your teacher.`);
+        const msg = `Challenge request for ${requestedLabel} (${subject}) sent to your teacher.`;
+        setNotice(msg);
+        toast.success(msg);
         await load();
         return true;
       } catch (err) {
-        setError(getErrorMessage(err, 'Could not submit challenge request.'));
+        const msg = getErrorMessage(err, 'Could not submit challenge request.');
+        setError(msg);
+        toast.error(msg);
         return false;
       } finally {
         setSubmitting(false);
       }
     },
-    [load],
+    [load, toast],
   );
 
   const cancelRequest = useCallback(
@@ -102,14 +114,17 @@ export function useStudentLevels() {
       try {
         await cancelTierRequest(id);
         setNotice('Request cancelled.');
+        toast.success('Request cancelled.');
         await load();
       } catch (err) {
-        setError(getErrorMessage(err, 'Could not cancel request.'));
+        const msg = getErrorMessage(err, 'Could not cancel request.');
+        setError(msg);
+        toast.error(msg);
       } finally {
         setSubmitting(false);
       }
     },
-    [load],
+    [load, toast],
   );
 
   return {

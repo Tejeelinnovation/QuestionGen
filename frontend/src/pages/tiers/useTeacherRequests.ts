@@ -5,8 +5,10 @@ import {
   type TierRequest,
 } from '../../api/tierRequests';
 import { extractApiErrorMessage as getErrorMessage } from '../../utils/errorUtils';
+import { useToast } from '../../context/ToastContext';
 
 export function useTeacherRequests() {
+  const toast = useToast();
   const [requests, setRequests] = useState<TierRequest[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>('OPEN');
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -31,11 +33,13 @@ export function useTeacherRequests() {
         prev && filtered.some((r) => r.id === prev) ? prev : filtered[0]?.id ?? null,
       );
     } catch (err) {
-      setError(getErrorMessage(err, 'Could not load tier requests.'));
+      const msg = getErrorMessage(err, 'Could not load tier requests.');
+      setError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
-  }, [statusFilter]);
+  }, [statusFilter, toast]);
 
   useEffect(() => {
     void load();
@@ -54,17 +58,21 @@ export function useTeacherRequests() {
           target_tier: targetTier,
           comment,
         });
-        setNotice(`Approved! ${updated.student_name} is now ${updated.decision_label} in ${updated.subject}.`);
+        const msg = `Approved! ${updated.student_name} is now ${updated.decision_label} in ${updated.subject}.`;
+        setNotice(msg);
+        toast.success(msg);
         await load();
         return true;
       } catch (err) {
-        setError(getErrorMessage(err, 'Could not approve request.'));
+        const msg = getErrorMessage(err, 'Could not approve request.');
+        setError(msg);
+        toast.error(msg);
         return false;
       } finally {
         setSubmitting(false);
       }
     },
-    [load],
+    [load, toast],
   );
 
   const reject = useCallback(
@@ -78,21 +86,24 @@ export function useTeacherRequests() {
           cooldown_days: cooldownDays,
           comment,
         });
-        setNotice(
+        const msg =
           cooldownDays > 0
             ? `Rejected ${updated.student_name}'s request (${cooldownDays}-day cooldown applied).`
-            : `Rejected ${updated.student_name}'s request.`,
-        );
+            : `Rejected ${updated.student_name}'s request.`;
+        setNotice(msg);
+        toast.success(msg);
         await load();
         return true;
       } catch (err) {
-        setError(getErrorMessage(err, 'Could not reject request.'));
+        const msg = getErrorMessage(err, 'Could not reject request.');
+        setError(msg);
+        toast.error(msg);
         return false;
       } finally {
         setSubmitting(false);
       }
     },
-    [load],
+    [load, toast],
   );
 
   return {

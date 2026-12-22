@@ -6,6 +6,7 @@ import type { DeliveryResultsRoster, DeliveryRosterAttempt } from '../../../type
 import { getStaggerDelay, MOTION } from '../../../lib/motion';
 import { ChevronRight, ArrowLeft, FileSpreadsheet } from 'lucide-react';
 import { SkeletonRoster, Skeleton } from '../../../components/ui/skeleton';
+import { CustomSelect } from '../../../components/ui/custom-select';
 
 export const ResultsRosterPageMobile: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -137,17 +138,20 @@ export const ResultsRosterPageMobile: React.FC = () => {
 
       {/* ── Mobile Export Gradebook Card ── */}
       <div className="p-3.5 rounded-card bg-surface border border-border shadow-xs space-y-2.5">
-        <div className="flex items-center justify-between text-xs">
-          <span className="font-heading font-bold text-ink">Classroom Gradebook</span>
-          <select
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="font-heading font-bold text-ink shrink-0">Classroom Gradebook</span>
+          <CustomSelect
             value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as any)}
-            className="text-[11px] font-heading font-semibold bg-surface-muted border border-border rounded-pill px-2.5 py-1 text-ink focus:outline-none cursor-pointer"
-          >
-            <option value="roll_number">By Roll No.</option>
-            <option value="name">By Name (A-Z)</option>
-            <option value="score">By Score (Rank)</option>
-          </select>
+            onChange={(val) => setSortBy(val as any)}
+            searchable={false}
+            className="w-[155px]"
+            triggerClassName="text-[11px] font-heading font-semibold bg-surface-muted rounded-pill px-2.5 py-1.5"
+            options={[
+              { value: 'roll_number', label: 'By Roll No.' },
+              { value: 'name', label: 'By Name (A-Z)' },
+              { value: 'score', label: 'By Score (Rank)' },
+            ]}
+          />
         </div>
         <button
           onClick={handleExportGradebook}

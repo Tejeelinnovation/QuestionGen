@@ -8,8 +8,10 @@ import {
   type CustomQuestionDraft,
 } from '../../api/tierRequests';
 import { extractApiErrorMessage as getErrorMessage } from '../../utils/errorUtils';
+import { useToast } from '../../context/ToastContext';
 
 export function useCustomEvalBuilder() {
+  const toast = useToast();
   const [searchParams] = useSearchParams();
   const requestIdParam = searchParams.get('requestId');
   const studentIdParam = searchParams.get('studentId');
@@ -65,11 +67,13 @@ export function useCustomEvalBuilder() {
       });
       setBankResults(items);
     } catch (err) {
-      setError(getErrorMessage(err, 'Could not load questions across tiers.'));
+      const msg = getErrorMessage(err, 'Could not load questions across tiers.');
+      setError(msg);
+      toast.error(msg);
     } finally {
       setLoadingBank(false);
     }
-  }, [subject, filterTier, filterType, filterSearch]);
+  }, [subject, filterTier, filterType, filterSearch, toast]);
 
   useEffect(() => {
     void loadBank();
@@ -107,13 +111,15 @@ export function useCustomEvalBuilder() {
       try {
         return await uploadCustomDiagram(file, subject || 'General');
       } catch (err) {
-        setError(getErrorMessage(err, 'Diagram upload failed.'));
+        const msg = getErrorMessage(err, 'Diagram upload failed.');
+        setError(msg);
+        toast.error(msg);
         return null;
       } finally {
         setUploadingImage(false);
       }
     },
-    [subject],
+    [subject, toast],
   );
 
   const totalMarks = useMemo(() => {
@@ -126,11 +132,15 @@ export function useCustomEvalBuilder() {
 
   const publish = useCallback(async () => {
     if (!title.trim()) {
-      setError('Please enter a paper title.');
+      const msg = 'Please enter a paper title.';
+      setError(msg);
+      toast.error(msg);
       return null;
     }
     if (totalCount === 0) {
-      setError('Select at least one bank question or add a custom question.');
+      const msg = 'Select at least one bank question or add a custom question.';
+      setError(msg);
+      toast.error(msg);
       return null;
     }
     setSubmitting(true);
@@ -149,9 +159,16 @@ export function useCustomEvalBuilder() {
         tier_request_id: tierRequestId,
       });
       setCreatedResult(res);
+      toast.success(
+        res.delivery_id
+          ? 'Custom evaluation paper created and sent to student!'
+          : 'Custom evaluation paper created!',
+      );
       return res;
     } catch (err) {
-      setError(getErrorMessage(err, 'Could not create custom evaluation paper.'));
+      const msg = getErrorMessage(err, 'Could not create custom evaluation paper.');
+      setError(msg);
+      toast.error(msg);
       return null;
     } finally {
       setSubmitting(false);

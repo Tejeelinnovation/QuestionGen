@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { CustomSelect } from '../../components/ui/custom-select';
 import {
   Sparkles,
   UploadCloud,
@@ -132,27 +133,25 @@ const PyqInsightsPageDesktop: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-2 gap-2">
-              <select
+              <CustomSelect
                 value={ws.boardFilter}
-                onChange={(e) => ws.setBoardFilter(e.target.value)}
-                className="px-2.5 py-1.5 rounded-card bg-bg border border-border text-xs focus:border-forest focus:outline-none"
-              >
-                <option value="ALL">All Boards</option>
-                {ws.distinctBoards.map((b) => (
-                  <option key={b} value={b}>{b}</option>
-                ))}
-              </select>
+                onChange={ws.setBoardFilter}
+                triggerClassName="px-2.5 py-1.5 bg-bg text-xs"
+                options={[
+                  { value: 'ALL', label: 'All Boards' },
+                  ...ws.distinctBoards.map((b) => ({ value: b, label: b })),
+                ]}
+              />
 
-              <select
+              <CustomSelect
                 value={ws.standardFilter}
-                onChange={(e) => ws.setStandardFilter(e.target.value)}
-                className="px-2.5 py-1.5 rounded-card bg-bg border border-border text-xs focus:border-forest focus:outline-none"
-              >
-                <option value="ALL">All Levels</option>
-                {ws.distinctStandards.map((s) => (
-                  <option key={s} value={s}>{s}</option>
-                ))}
-              </select>
+                onChange={ws.setStandardFilter}
+                triggerClassName="px-2.5 py-1.5 bg-bg text-xs"
+                options={[
+                  { value: 'ALL', label: 'All Levels' },
+                  ...ws.distinctStandards.map((s) => ({ value: s, label: s })),
+                ]}
+              />
             </div>
           </div>
 

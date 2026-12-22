@@ -6,6 +6,7 @@ import { usersApi } from '../../../api/users';
 import type { Paper, User, Delivery } from '../../../types';
 import { getStaggerDelay, MOTION } from '../../../lib/motion';
 import { CreateUserDrawer } from '../../../components/users/CreateUserDrawer';
+import { CustomSelect } from '../../../components/ui/custom-select';
 import { UpdateUserModal } from '../../../components/users/UpdateUserModal';
 import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
 import { BulkTierToolbar } from '../../../components/users/BulkTierToolbar';
@@ -373,32 +374,33 @@ export const TeacherDashboardMobile: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-2 gap-2">
-              <select
+              <CustomSelect
                 value={papersSubjectFilter}
-                onChange={(e) => {
-                  setPapersSubjectFilter(e.target.value);
+                onChange={(val) => {
+                  setPapersSubjectFilter(val);
                   setPapersPage(1);
                 }}
-                className="w-full px-2 py-1.5 rounded-pill bg-surface-muted/50 border border-border text-xs focus:border-forest focus:outline-none min-h-[38px]"
-              >
-                <option value="ALL">All Subjects</option>
-                {distinctPaperSubjects.map((sub) => (
-                  <option key={sub} value={sub}>{sub}</option>
-                ))}
-              </select>
+                triggerClassName="px-2.5 py-1.5 rounded-pill bg-surface-muted/50 text-xs min-h-[38px]"
+                options={[
+                  { value: 'ALL', label: 'All Subjects' },
+                  ...distinctPaperSubjects.map((sub) => ({ value: sub, label: sub })),
+                ]}
+              />
 
-              <select
+              <CustomSelect
                 value={papersSortOrder}
-                onChange={(e) => {
-                  setPapersSortOrder(e.target.value as any);
+                onChange={(val) => {
+                  setPapersSortOrder(val as any);
                   setPapersPage(1);
                 }}
-                className="w-full px-2 py-1.5 rounded-pill bg-surface-muted/50 border border-border text-xs focus:border-forest focus:outline-none min-h-[38px]"
-              >
-                <option value="NEWEST">Newest First</option>
-                <option value="OLDEST">Oldest First</option>
-                <option value="TITLE">Title (A-Z)</option>
-              </select>
+                searchable={false}
+                triggerClassName="px-2.5 py-1.5 rounded-pill bg-surface-muted/50 text-xs min-h-[38px]"
+                options={[
+                  { value: 'NEWEST', label: 'Newest First' },
+                  { value: 'OLDEST', label: 'Oldest First' },
+                  { value: 'TITLE', label: 'Title (A-Z)' },
+                ]}
+              />
             </div>
 
             {hasActivePapersFilter && (

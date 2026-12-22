@@ -6,6 +6,7 @@ import type { DeliveryResultsRoster } from '../../../types';
 import { getStaggerDelay, MOTION } from '../../../lib/motion';
 import { FileSpreadsheet } from 'lucide-react';
 import { SkeletonRoster, Skeleton } from '../../../components/ui/skeleton';
+import { CustomSelect } from '../../../components/ui/custom-select';
 
 export const ResultsRosterPageTablet: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -121,17 +122,20 @@ export const ResultsRosterPageTablet: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2.5">
           {/* Sort By Selector */}
-          <div className="flex items-center text-xs border border-border rounded-pill px-3 py-2 bg-surface text-ink/80 shadow-xs min-h-[44px]">
-            <span className="text-[11px] font-heading font-medium text-ink/50 mr-1.5">Order by:</span>
-            <select
+          <div className="flex items-center gap-1.5 text-xs text-ink/80">
+            <span className="text-[11px] font-heading font-medium text-ink/50 whitespace-nowrap">Order by:</span>
+            <CustomSelect
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
-              className="bg-transparent text-ink font-heading font-semibold text-xs focus:outline-none cursor-pointer"
-            >
-              <option value="roll_number">Roll No.</option>
-              <option value="name">Name</option>
-              <option value="score">Rank (Score)</option>
-            </select>
+              onChange={(val) => setSortBy(val as any)}
+              searchable={false}
+              className="w-[150px]"
+              triggerClassName="rounded-pill px-3 py-2 font-heading font-semibold text-xs shadow-xs min-h-[44px]"
+              options={[
+                { value: 'roll_number', label: 'Roll No.' },
+                { value: 'name', label: 'Name' },
+                { value: 'score', label: 'Rank (Score)' },
+              ]}
+            />
           </div>
 
           {/* Export Gradebook (.xlsx) Button */}

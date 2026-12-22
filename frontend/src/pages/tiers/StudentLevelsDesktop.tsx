@@ -12,8 +12,6 @@ export const StudentLevelsDesktop: React.FC = () => {
     requests,
     loading,
     submitting,
-    error,
-    notice,
     setError,
     requestUpgrade,
     requestChallenge,
@@ -101,16 +99,6 @@ export const StudentLevelsDesktop: React.FC = () => {
         </button>
       </div>
 
-      {error && !challengeOpen && (
-        <div className="p-4 rounded-card border border-ember/40 bg-ember/10 text-ember text-sm font-medium">
-          {error}
-        </div>
-      )}
-      {notice && (
-        <div className="p-4 rounded-card border border-forest/30 bg-forest/10 text-forest text-sm font-medium">
-          {notice}
-        </div>
-      )}
 
       {loading ? (
         <div className="grid grid-cols-3 gap-5">
@@ -285,11 +273,6 @@ export const StudentLevelsDesktop: React.FC = () => {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            {error && (
-              <div className="p-3 rounded-card border border-ember/40 bg-ember/10 text-ember text-xs font-medium">
-                {error}
-              </div>
-            )}
             {eligibleSubjects.length === 0 ? (
               <div className="p-4 rounded-card bg-bg/60 border border-border text-sm text-ink/70 space-y-1">
                 <p className="font-semibold text-ink">No eligible exams completed yet</p>

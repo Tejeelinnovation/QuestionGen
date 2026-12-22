@@ -77,8 +77,8 @@ const SchoolAdminDashboardDesktop: React.FC = () => {
   const [targetProfile, setTargetProfile] = useState<'teacher' | 'deo' | 'validator' | 'deo_validator'>('teacher');
   const [primarySubject, setPrimarySubject] = useState('');
   const [isCreating, setIsCreating] = useState(false);
-  const [formSuccess, setFormSuccess] = useState<string | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [, setFormSuccess] = useState<string | null>(null);
+  const [, setFormError] = useState<string | null>(null);
 
   const fetchUsers = async () => {
     setIsLoading(true);
@@ -494,17 +494,6 @@ const SchoolAdminDashboardDesktop: React.FC = () => {
                 </p>
               </div>
 
-              {formSuccess && (
-                <div className="rounded-card border border-forest/30 bg-forest/10 text-forest p-3.5 text-xs font-medium">
-                  {formSuccess}
-                </div>
-              )}
-
-              {formError && (
-                <div className="rounded-card border border-ember/30 bg-ember/10 text-ember p-3.5 text-xs font-medium">
-                  {formError}
-                </div>
-              )}
 
               <form onSubmit={handleCreateTeacher} className="space-y-4 font-body">
                 {/* Role Profile Selector (Task 8 - only shown when validation workflow is enabled) */}

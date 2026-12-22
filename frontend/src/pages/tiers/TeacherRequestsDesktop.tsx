@@ -24,8 +24,6 @@ export const TeacherRequestsDesktop: React.FC = () => {
     setStatusFilter,
     loading,
     submitting,
-    error,
-    notice,
     approve,
     reject,
   } = useTeacherRequests();
@@ -83,8 +81,6 @@ export const TeacherRequestsDesktop: React.FC = () => {
         ))}
       </div>
 
-      {error && <div className="p-4 rounded-card bg-ember/10 border border-ember/30 text-ember text-sm">{error}</div>}
-      {notice && <div className="p-4 rounded-card bg-forest/10 border border-forest/30 text-forest text-sm">{notice}</div>}
 
       <div className="grid grid-cols-12 gap-6 items-start">
         {/* Left List */}

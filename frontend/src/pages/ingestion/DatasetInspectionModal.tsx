@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { CustomSelect } from '../../components/ui/custom-select';
 import {
   X,
   FileCode,
@@ -513,22 +514,21 @@ export const DatasetInspectionModal: React.FC<DatasetInspectionModalProps> = ({
 
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="text-xs font-heading font-semibold text-ink/70 shrink-0">Page</span>
-                  <select
+                  <CustomSelect
                     value={selectedPageIndex}
-                    onChange={(e) => setSelectedPageIndex(Number(e.target.value))}
+                    onChange={(val) => setSelectedPageIndex(Number(val))}
                     disabled={pages.length === 0}
-                    className="px-2 py-1 rounded-lg border border-border bg-surface text-xs font-heading font-bold text-ink focus:outline-none focus:border-forest max-w-[120px] xs:max-w-[150px] truncate"
-                  >
-                    {pages.length === 0 ? (
-                      <option value={0}>0</option>
-                    ) : (
-                      pages.map((p, idx) => (
-                        <option key={p.id} value={idx}>
-                          {p.page_number} ({p.layout_type.replace('_COLUMN', '')})
-                        </option>
-                      ))
-                    )}
-                  </select>
+                    className="max-w-[150px] min-w-[110px]"
+                    triggerClassName="px-2 py-1 rounded-lg text-xs font-heading font-bold"
+                    options={
+                      pages.length === 0
+                        ? [{ value: '0', label: '0' }]
+                        : pages.map((p, idx) => ({
+                            value: String(idx),
+                            label: `${p.page_number} (${p.layout_type.replace('_COLUMN', '')})`,
+                          }))
+                    }
+                  />
                   <span className="text-xs text-ink/50 shrink-0">of {pages.length}</span>
                 </div>
 

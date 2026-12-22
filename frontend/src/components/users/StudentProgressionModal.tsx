@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { CustomSelect } from '../ui/custom-select';
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -256,18 +257,16 @@ export const StudentProgressionModal: React.FC<StudentProgressionModalProps> = (
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border/60">
-                  <select
-                    aria-label="Manual Tier Selection"
+                  <CustomSelect
                     value={selectedTier}
-                    onChange={(e) => setSelectedTier(Number(e.target.value))}
-                    className="flex-1 min-w-[180px] px-3 py-1.5 rounded-card border border-border bg-surface text-xs text-ink focus:border-forest focus:outline-none min-h-[36px]"
-                  >
-                    {PROFICIENCY_TIERS.map((t) => (
-                      <option key={t.tier} value={t.tier}>
-                        #{t.tier} {t.label} — {t.description}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setSelectedTier(Number(val))}
+                    className="flex-1 min-w-[180px]"
+                    triggerClassName="px-3 py-1.5 text-xs min-h-[36px]"
+                    options={PROFICIENCY_TIERS.map((t) => ({
+                      value: String(t.tier),
+                      label: `#${t.tier} ${t.label} — ${t.description}`,
+                    }))}
+                  />
                   <button
                     type="button"
                     disabled={isSavingTier || selectedTier === (student.proficiency_tier || 1)}

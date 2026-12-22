@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Calendar, ChevronLeft, ChevronRight, Clock, X } from 'lucide-react';
+import { CustomSelect } from './custom-select';
 
 interface ScheduleDateTimePickerProps {
   id?: string;
@@ -370,31 +371,29 @@ export const ScheduleDateTimePicker: React.FC<ScheduleDateTimePickerProps> = ({
           {/* Clean 12-Hour Time Picker */}
           <div className="pt-2.5 border-t border-border/70 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
-              <select
-                aria-label="Hour"
+              <CustomSelect
                 value={activeHour12}
-                onChange={(e) => handleChangeTime(Number(e.target.value), activeMinutes, isPm)}
-                className="px-2 py-1.5 rounded-card border border-border bg-bg text-xs font-mono text-ink focus:border-forest focus:outline-none cursor-pointer"
-              >
-                {Array.from({ length: 12 }, (_, i) => i + 1).map((h) => (
-                  <option key={h} value={h}>
-                    {pad2(h)}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => handleChangeTime(Number(val), activeMinutes, isPm)}
+                searchable={false}
+                className="w-[64px]"
+                triggerClassName="px-2 py-1.5 bg-bg text-xs font-mono"
+                options={Array.from({ length: 12 }, (_, i) => i + 1).map((h) => ({
+                  value: String(h),
+                  label: pad2(h),
+                }))}
+              />
               <span className="font-mono text-ink/50 font-bold">:</span>
-              <select
-                aria-label="Minute"
+              <CustomSelect
                 value={activeMinutes}
-                onChange={(e) => handleChangeTime(activeHour12, Number(e.target.value), isPm)}
-                className="px-2 py-1.5 rounded-card border border-border bg-bg text-xs font-mono text-ink focus:border-forest focus:outline-none cursor-pointer"
-              >
-                {Array.from({ length: 60 }, (_, m) => m).map((m) => (
-                  <option key={m} value={m}>
-                    {pad2(m)}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => handleChangeTime(activeHour12, Number(val), isPm)}
+                searchable={false}
+                className="w-[64px]"
+                triggerClassName="px-2 py-1.5 bg-bg text-xs font-mono"
+                options={Array.from({ length: 60 }, (_, m) => m).map((m) => ({
+                  value: String(m),
+                  label: pad2(m),
+                }))}
+              />
               {!MINUTE_OPTIONS.includes(pad2(activeMinutes)) && null}
             </div>
 

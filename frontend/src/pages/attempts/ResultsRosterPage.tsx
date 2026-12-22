@@ -8,6 +8,7 @@ import { ResultsRosterPageTablet } from '../tablet/attempts/ResultsRosterPageTab
 import { ResultsRosterPageMobile } from '../mobile/attempts/ResultsRosterPageMobile';
 import { getStaggerDelay, MOTION } from '../../lib/motion';
 import { FileSpreadsheet } from 'lucide-react';
+import { CustomSelect } from '../../components/ui/custom-select';
 import { SkeletonTable, Skeleton } from '../../components/ui/skeleton';
 
 const ResultsRosterPageDesktop: React.FC = () => {
@@ -126,18 +127,20 @@ const ResultsRosterPageDesktop: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2.5 self-end md:self-auto">
           {/* Sort By Preference */}
-          <div className="flex items-center text-xs border border-border rounded-pill px-3 py-1.5 bg-surface text-ink/80 shadow-xs">
-            <span className="text-[11px] font-heading font-medium text-ink/50 mr-1.5">Order by:</span>
-            <select
+          <div className="flex items-center gap-1.5 text-xs text-ink/80">
+            <span className="text-[11px] font-heading font-medium text-ink/50 whitespace-nowrap">Order by:</span>
+            <CustomSelect
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
-              className="bg-transparent text-ink font-heading font-semibold text-xs focus:outline-none cursor-pointer"
-              title="Choose sort order for exported Excel gradebook"
-            >
-              <option value="roll_number">Roll No. (1, 2, 3...)</option>
-              <option value="name">Name (A → Z)</option>
-              <option value="score">Rank (Highest Score)</option>
-            </select>
+              onChange={(val) => setSortBy(val as any)}
+              searchable={false}
+              className="w-[180px]"
+              triggerClassName="rounded-pill px-3 py-1.5 font-heading font-semibold text-xs shadow-xs"
+              options={[
+                { value: 'roll_number', label: 'Roll No. (1, 2, 3...)' },
+                { value: 'name', label: 'Name (A → Z)' },
+                { value: 'score', label: 'Rank (Highest Score)' },
+              ]}
+            />
           </div>
 
           {/* Export Gradebook (.xlsx) Button */}

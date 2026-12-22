@@ -12,8 +12,6 @@ export const StudentLevelsTablet: React.FC = () => {
     requests,
     loading,
     submitting,
-    error,
-    notice,
     setError,
     requestUpgrade,
     requestChallenge,
@@ -65,8 +63,6 @@ export const StudentLevelsTablet: React.FC = () => {
         </button>
       </div>
 
-      {error && !drawerOpen && <div className="p-3.5 rounded-card bg-ember/10 text-ember text-sm">{error}</div>}
-      {notice && <div className="p-3.5 rounded-card bg-forest/10 text-forest text-sm">{notice}</div>}
 
       {loading ? (
         <div className="grid grid-cols-2 gap-4">
@@ -165,11 +161,6 @@ export const StudentLevelsTablet: React.FC = () => {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            {error && (
-              <div className="p-3 rounded-card border border-ember/40 bg-ember/10 text-ember text-xs font-medium">
-                {error}
-              </div>
-            )}
             {eligibleSubjects.length === 0 ? (
               <div className="p-4 rounded-card bg-bg/60 border border-border text-sm text-ink/70">
                 Complete an assigned exam first to request a higher track for a subject.

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../../auth/AuthContext';
+import { useToast } from '../../../context/ToastContext';
 import { usersApi } from '../../../api/users';
 import { papersApi } from '../../../api/papers';
 import type { User, Delivery, School } from '../../../types';
@@ -18,7 +19,6 @@ import { SchoolPyqPolicyPanel } from '../../../components/schools/SchoolPyqPolic
 import {
   Building2,
   UserPlus,
-  CheckCircle2,
   Edit2,
   Users,
   GraduationCap,
@@ -41,6 +41,7 @@ import {
 type ActiveTab = 'teachers' | 'students' | 'classes' | 'deliveries';
 
 export const SchoolAdminDashboardMobile: React.FC = () => {
+  const toast = useToast();
   const { user: currentUser } = useAuth();
   const [users, setUsers] = useState<User[]>([]);
   const [deliveries, setDeliveries] = useState<Delivery[]>([]);
@@ -77,8 +78,8 @@ export const SchoolAdminDashboardMobile: React.FC = () => {
   const [mobileNumber, setMobileNumber] = useState('');
   const [primarySubject, setPrimarySubject] = useState('');
   const [isCreating, setIsCreating] = useState(false);
-  const [formSuccess, setFormSuccess] = useState<string | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [, setFormSuccess] = useState<string | null>(null);
+  const [, setFormError] = useState<string | null>(null);
 
   const fetchUsers = async () => {
     setIsLoading(true);
@@ -127,14 +128,18 @@ export const SchoolAdminDashboardMobile: React.FC = () => {
     setFormSuccess(null);
 
     if (!username.trim() || !password.trim() || !email.trim() || !mobileNumber.trim()) {
-      setFormError('Username, password, email, and mobile number are required.');
+      const msg = 'Username, password, email, and mobile number are required.';
+      setFormError(msg);
+      toast.warning(msg);
       return;
     }
 
     const digitsOnly = mobileNumber.replace(/\D/g, '');
     const cleanDigits = digitsOnly.startsWith('91') && digitsOnly.length === 12 ? digitsOnly.slice(2) : digitsOnly;
     if (cleanDigits.length !== 10) {
-      setFormError('Please enter a valid 10-digit mobile number (+91).');
+      const msg = 'Please enter a valid 10-digit mobile number (+91).';
+      setFormError(msg);
+      toast.warning(msg);
       return;
     }
 
@@ -160,7 +165,9 @@ export const SchoolAdminDashboardMobile: React.FC = () => {
           ? 'DEO & Validator'
           : 'Teacher';
 
-      setFormSuccess(`${roleDisplay} "${newUser.username}" added successfully.`);
+      const okMsg = `${roleDisplay} "${newUser.username}" added successfully.`;
+      setFormSuccess(okMsg);
+      toast.success(okMsg);
       setUsername('');
       setPassword('');
       setFirstName('');
@@ -178,6 +185,7 @@ export const SchoolAdminDashboardMobile: React.FC = () => {
         err.response?.data?.password?.[0] ||
         'Failed to create account.';
       setFormError(detail);
+      toast.error(detail);
     } finally {
       setIsCreating(false);
     }
@@ -339,11 +347,6 @@ export const SchoolAdminDashboardMobile: React.FC = () => {
                 <span className="pill pill-ember text-[10px]">Staff Role</span>
               </div>
 
-              {formError && (
-                <div className="rounded-card border border-ember/30 bg-ember/10 text-ember p-2.5 text-xs">
-                  {formError}
-                </div>
-              )}
 
               <form onSubmit={handleCreateTeacher} className="space-y-3 text-xs">
                 {/* Role Profile Selector (Always available to school admin) */}
@@ -512,12 +515,6 @@ export const SchoolAdminDashboardMobile: React.FC = () => {
             </div>
           )}
 
-          {formSuccess && (
-            <div className="rounded-card border border-forest/30 bg-forest/10 text-forest p-3 text-xs font-medium flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4" />
-              {formSuccess}
-            </div>
-          )}
 
           {/* Faculty Role Filter Chips */}
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar text-xs">

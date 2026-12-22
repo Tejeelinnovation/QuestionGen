@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../../auth/AuthContext';
+import { useToast } from '../../../context/ToastContext';
 import { usersApi } from '../../../api/users';
 import { papersApi } from '../../../api/papers';
 import { getStaggerDelay, MOTION } from '../../../lib/motion';
@@ -38,6 +39,7 @@ import {
 type ActiveTab = 'teachers' | 'students' | 'classes' | 'deliveries';
 
 export const SchoolAdminDashboardTablet: React.FC = () => {
+  const toast = useToast();
   const { user: currentUser } = useAuth();
   const [users, setUsers] = useState<User[]>([]);
   const [deliveries, setDeliveries] = useState<Delivery[]>([]);
@@ -72,8 +74,8 @@ export const SchoolAdminDashboardTablet: React.FC = () => {
   const [mobileNumber, setMobileNumber] = useState('');
   const [primarySubject, setPrimarySubject] = useState('');
   const [isCreating, setIsCreating] = useState(false);
-  const [formSuccess, setFormSuccess] = useState<string | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [, setFormSuccess] = useState<string | null>(null);
+  const [, setFormError] = useState<string | null>(null);
 
   const fetchUsers = async () => {
     setIsLoading(true);
@@ -122,19 +124,25 @@ export const SchoolAdminDashboardTablet: React.FC = () => {
     setFormSuccess(null);
 
     if (!username.trim() || !password.trim()) {
-      setFormError('Username and password are required.');
+      const msg = 'Username and password are required.';
+      setFormError(msg);
+      toast.warning(msg);
       return;
     }
 
     if (!email.trim()) {
-      setFormError('Email address is compulsory.');
+      const msg = 'Email address is compulsory.';
+      setFormError(msg);
+      toast.warning(msg);
       return;
     }
 
     const mobDigits = mobileNumber.replace(/\D/g, '');
     const isTenDigits = mobDigits.length === 10 || (mobDigits.length === 12 && mobDigits.startsWith('91'));
     if (!mobileNumber.trim() || !isTenDigits) {
-      setFormError('A valid 10-digit Indian mobile number (+91) is compulsory.');
+      const msg = 'A valid 10-digit Indian mobile number (+91) is compulsory.';
+      setFormError(msg);
+      toast.warning(msg);
       return;
     }
 
@@ -160,7 +168,9 @@ export const SchoolAdminDashboardTablet: React.FC = () => {
           ? 'DEO & Validator'
           : 'Teacher';
 
-      setFormSuccess(`${roleDisplay} "${newUser.username}" created successfully.`);
+      const okMsg = `${roleDisplay} "${newUser.username}" created successfully.`;
+      setFormSuccess(okMsg);
+      toast.success(okMsg);
       setUsername('');
       setPassword('');
       setFirstName('');
@@ -176,6 +186,7 @@ export const SchoolAdminDashboardTablet: React.FC = () => {
         JSON.stringify(err.response?.data) ||
         'Failed to create account.';
       setFormError(detail);
+      toast.error(detail);
     } finally {
       setIsCreating(false);
     }
@@ -328,17 +339,6 @@ export const SchoolAdminDashboardTablet: React.FC = () => {
               <span>{schoolData?.validation_workflow_enabled ? 'Register New Faculty' : 'Register New Teacher'}</span>
             </h3>
 
-            {formSuccess && (
-              <div className="p-3 rounded-card bg-forest/10 border border-forest/30 text-forest text-xs font-medium">
-                {formSuccess}
-              </div>
-            )}
-
-            {formError && (
-              <div className="p-3 rounded-card bg-ember/10 border border-ember/30 text-ember text-xs font-medium">
-                {formError}
-              </div>
-            )}
 
             <form onSubmit={handleCreateTeacher} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {schoolData?.validation_workflow_enabled && (

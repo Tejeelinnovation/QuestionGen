@@ -12,8 +12,6 @@ export const StudentLevelsMobile: React.FC = () => {
     requests,
     loading,
     submitting,
-    error,
-    notice,
     setError,
     requestUpgrade,
     requestChallenge,
@@ -63,8 +61,6 @@ export const StudentLevelsMobile: React.FC = () => {
         </button>
       </div>
 
-      {error && !sheetOpen && <div className="p-3 rounded-card bg-ember/10 text-ember text-xs">{error}</div>}
-      {notice && <div className="p-3 rounded-card bg-forest/10 text-forest text-xs">{notice}</div>}
 
       {loading ? (
         <div className="space-y-3">
@@ -161,11 +157,6 @@ export const StudentLevelsMobile: React.FC = () => {
               <X className="w-5 h-5" />
             </button>
           </div>
-          {error && (
-            <div className="p-3 rounded-card border border-ember/40 bg-ember/10 text-ember text-xs font-medium">
-              {error}
-            </div>
-          )}
           <form
             onSubmit={async (e) => {
               e.preventDefault();

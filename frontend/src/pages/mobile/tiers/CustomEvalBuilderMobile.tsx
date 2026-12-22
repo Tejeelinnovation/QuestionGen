@@ -25,7 +25,6 @@ export const CustomEvalBuilderMobile: React.FC = () => {
         <h1 className="font-heading text-xl font-bold">Custom Eval</h1>
         <span className="text-xs font-mono font-bold text-forest">{b.totalCount}Q · {b.totalMarks}m</span>
       </div>
-      {b.error && <div className="p-3 rounded-card bg-ember/10 text-ember text-xs">{b.error}</div>}
       <div className="flex gap-1.5">
         {(['BANK', 'CUSTOM', 'REVIEW'] as const).map((t) => (
           <button key={t} type="button" onClick={() => setTab(t)} className={`flex-1 min-h-[38px] rounded-pill text-[11px] font-semibold cursor-pointer ${tab === t ? 'bg-ink text-white' : 'bg-surface border border-border text-ink/70'}`}>

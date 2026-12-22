@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import { UploadCloud, FileText, CheckCircle2, AlertCircle, X, Sparkles } from 'lucide-react';
 import { createIngestionJob, type IngestionJobDetail } from '../../api/ingestion';
 import { SearchableSelect } from '../../components/ui/searchable-select';
+import { CustomSelect } from '../../components/ui/custom-select';
 import {
   ACADEMIC_LEVEL_OPTIONS,
   ALL_EDUCATION_BOARDS,
@@ -216,20 +217,22 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
               <label className="block text-xs font-heading font-semibold text-ink/80 mb-1">
                 Document Type
               </label>
-              <select
+              <CustomSelect
                 value={documentKind}
-                onChange={(e) => setDocumentKind(e.target.value)}
-                className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-surface text-ink focus:outline-none focus:border-forest"
-              >
-                <option value="AUTO">✨ Auto-Detect (Recommended)</option>
-                <option value="TEXTBOOK">Textbook (Full Book / Digital)</option>
-                <option value="SINGLE_CHAPTER">Single Chapter</option>
-                <option value="WORKSHEET_OR_EXAM">Worksheet or Exam Paper</option>
-                <option value="NOTES">Notes / Handwritten (OCR Track)</option>
-                <option value="NEWSPAPER">Newspaper</option>
-                <option value="MAGAZINE">Magazine</option>
-                <option value="OTHER">Other Material</option>
-              </select>
+                onChange={setDocumentKind}
+                searchable={false}
+                triggerClassName="px-3 py-2 text-xs rounded-xl"
+                options={[
+                  { value: 'AUTO', label: '✨ Auto-Detect (Recommended)' },
+                  { value: 'TEXTBOOK', label: 'Textbook (Full Book / Digital)' },
+                  { value: 'SINGLE_CHAPTER', label: 'Single Chapter' },
+                  { value: 'WORKSHEET_OR_EXAM', label: 'Worksheet or Exam Paper' },
+                  { value: 'NOTES', label: 'Notes / Handwritten (OCR Track)' },
+                  { value: 'NEWSPAPER', label: 'Newspaper' },
+                  { value: 'MAGAZINE', label: 'Magazine' },
+                  { value: 'OTHER', label: 'Other Material' },
+                ]}
+              />
             </div>
 
             <div>

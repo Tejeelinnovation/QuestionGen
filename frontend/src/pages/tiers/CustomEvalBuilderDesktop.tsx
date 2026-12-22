@@ -51,7 +51,6 @@ export const CustomEvalBuilderDesktop: React.FC = () => {
         </Link>
       </div>
 
-      {b.error && <div className="p-4 rounded-card bg-ember/10 border border-ember/30 text-ember text-sm">{b.error}</div>}
 
       <div className="grid grid-cols-12 gap-6 items-start">
         {/* Left Workspace */}

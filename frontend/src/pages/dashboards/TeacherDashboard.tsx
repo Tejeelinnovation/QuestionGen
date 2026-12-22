@@ -8,6 +8,7 @@ import { TeacherDashboardMobile } from '../mobile/dashboards/TeacherDashboardMob
 import { useAuth } from '../../auth/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { CreateUserDrawer } from '../../components/users/CreateUserDrawer';
+import { CustomSelect } from '../../components/ui/custom-select';
 import { UpdateUserModal } from '../../components/users/UpdateUserModal';
 import { ProficiencyBadge } from '../../components/users/ProficiencyBadge';
 import { BulkTierToolbar } from '../../components/users/BulkTierToolbar';
@@ -372,35 +373,38 @@ const TeacherDashboardDesktop: React.FC = () => {
 
             <div className="flex items-center gap-1.5">
               <span className="text-ink/60 text-[11px] font-medium">Subject:</span>
-              <select
+              <CustomSelect
                 value={papersSubjectFilter}
-                onChange={(e) => {
-                  setPapersSubjectFilter(e.target.value);
+                onChange={(val) => {
+                  setPapersSubjectFilter(val);
                   setPapersPage(1);
                 }}
-                className="px-2.5 py-1.5 rounded-pill bg-surface-muted/50 border border-border text-xs focus:border-forest focus:outline-none font-medium text-ink cursor-pointer"
-              >
-                <option value="ALL">All Subjects</option>
-                {distinctPaperSubjects.map((sub) => (
-                  <option key={sub} value={sub}>{sub}</option>
-                ))}
-              </select>
+                className="w-[155px]"
+                triggerClassName="px-2.5 py-1.5 rounded-pill bg-surface-muted/50 text-xs font-medium"
+                options={[
+                  { value: 'ALL', label: 'All Subjects' },
+                  ...distinctPaperSubjects.map((sub) => ({ value: sub, label: sub })),
+                ]}
+              />
             </div>
 
             <div className="flex items-center gap-1.5">
               <span className="text-ink/60 text-[11px] font-medium">Sort:</span>
-              <select
+              <CustomSelect
                 value={papersSortOrder}
-                onChange={(e) => {
-                  setPapersSortOrder(e.target.value as any);
+                onChange={(val) => {
+                  setPapersSortOrder(val as any);
                   setPapersPage(1);
                 }}
-                className="px-2.5 py-1.5 rounded-pill bg-surface-muted/50 border border-border text-xs focus:border-forest focus:outline-none font-medium text-ink cursor-pointer"
-              >
-                <option value="NEWEST">Newest First</option>
-                <option value="OLDEST">Oldest First</option>
-                <option value="TITLE">Title (A-Z)</option>
-              </select>
+                searchable={false}
+                className="w-[135px]"
+                triggerClassName="px-2.5 py-1.5 rounded-pill bg-surface-muted/50 text-xs font-medium"
+                options={[
+                  { value: 'NEWEST', label: 'Newest First' },
+                  { value: 'OLDEST', label: 'Oldest First' },
+                  { value: 'TITLE', label: 'Title (A-Z)' },
+                ]}
+              />
             </div>
 
             {hasActivePapersFilter && (
