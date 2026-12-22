@@ -11,6 +11,8 @@ import {
   UploadCloud,
   Cpu,
   Sparkles,
+  Award,
+  Inbox,
 } from 'lucide-react';
 
 export const MobileLayout: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
@@ -79,6 +81,13 @@ export const MobileLayout: React.FC<{ children?: React.ReactNode }> = ({ childre
             path: '/papers/new',
             isActive: location.pathname === '/papers/new',
           },
+          {
+            id: 'tier-requests',
+            label: 'Requests',
+            icon: Inbox,
+            path: '/tier-requests',
+            isActive: location.pathname.startsWith('/tier-requests') || location.pathname.startsWith('/papers/custom-eval'),
+          },
         ]
       : []),
     ...(isStudent
@@ -89,6 +98,13 @@ export const MobileLayout: React.FC<{ children?: React.ReactNode }> = ({ childre
             icon: BookOpen,
             path: '/dashboard/student',
             isActive: location.pathname.startsWith('/dashboard/student') || location.pathname.includes('/attempt'),
+          },
+          {
+            id: 'my-levels',
+            label: 'Tracks',
+            icon: Award,
+            path: '/my-levels',
+            isActive: location.pathname.startsWith('/my-levels'),
           },
         ]
       : []),

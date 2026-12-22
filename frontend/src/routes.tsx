@@ -47,6 +47,9 @@ const DemoLaunchPage = React.lazy(() => import('./pages/auth/DemoLaunchPage').th
 const DatasetIngestionPage = React.lazy(() => import('./pages/ingestion/DatasetIngestionPage').then(m => ({ default: m.DatasetIngestionPage })));
 const BenchmarkResultsPage = React.lazy(() => import('./pages/benchmarks/BenchmarkResultsPage').then(m => ({ default: m.BenchmarkResultsPage })));
 const PyqInsightsPage = React.lazy(() => import('./pages/pyq/PyqInsightsPage').then(m => ({ default: m.PyqInsightsPage })));
+const StudentLevelsPage = React.lazy(() => import('./pages/tiers/StudentLevelsPage').then(m => ({ default: m.StudentLevelsPage })));
+const TeacherRequestsPage = React.lazy(() => import('./pages/tiers/TeacherRequestsPage').then(m => ({ default: m.TeacherRequestsPage })));
+const CustomEvalBuilderPage = React.lazy(() => import('./pages/tiers/CustomEvalBuilderPage').then(m => ({ default: m.CustomEvalBuilderPage })));
 
 /**
  * Root index redirector: resolves the starting dashboard based on the user's
@@ -284,6 +287,30 @@ export const routes: RouteObject[] = [
         element: (
           <RequireCapability anyOf={['VIEW_PYQ_INSIGHTS', 'MANAGE_PYQ_PAPERS', 'CREATE_SCHOOL']}>
             <PyqInsightsPage />
+          </RequireCapability>
+        ),
+      },
+      {
+        path: 'my-levels',
+        element: (
+          <RequireCapability capability="ATTEMPT_TEST">
+            <StudentLevelsPage />
+          </RequireCapability>
+        ),
+      },
+      {
+        path: 'tier-requests',
+        element: (
+          <RequireCapability anyOf={['CREATE_PAPER', 'ASSIGN_TEST', 'VIEW_SCHOOL_WIDE_CONTROLS', 'CREATE_SCHOOL']}>
+            <TeacherRequestsPage />
+          </RequireCapability>
+        ),
+      },
+      {
+        path: 'papers/custom-eval',
+        element: (
+          <RequireCapability anyOf={['CREATE_PAPER', 'ASSIGN_TEST', 'VIEW_SCHOOL_WIDE_CONTROLS', 'CREATE_SCHOOL']}>
+            <CustomEvalBuilderPage />
           </RequireCapability>
         ),
       },

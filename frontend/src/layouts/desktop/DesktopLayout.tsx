@@ -18,10 +18,21 @@ export const DesktopLayout: React.FC<{ children?: React.ReactNode }> = ({ childr
     (Boolean(user?.school_pyq_analysis_enabled) &&
       (hasCapability('VIEW_PYQ_INSIGHTS') || hasCapability('MANAGE_PYQ_PAPERS')));
 
+  const isStudentOnly =
+    hasCapability('ATTEMPT_TEST') && !canCreatePaper && !isSuperAdmin && !hasCapability('VIEW_SCHOOL_WIDE_CONTROLS');
+  const canReviewTierRequests =
+    hasCapability('CREATE_PAPER') || hasCapability('ASSIGN_TEST') || hasCapability('VIEW_SCHOOL_WIDE_CONTROLS') || isSuperAdmin;
+
   const navItems = [
     { label: 'Dashboard', path: '/' },
+    ...(isStudentOnly
+      ? [{ label: 'My Tracks', path: '/my-levels' }]
+      : []),
     ...(canCreatePaper
       ? [{ label: '+ Create Paper', path: '/papers/new' }]
+      : []),
+    ...(canReviewTierRequests
+      ? [{ label: 'Track Requests', path: '/tier-requests' }]
       : []),
     ...(canUploadMaterial
       ? [{ label: isSuperAdmin ? 'Dataset Ingestion' : 'Upload Material', path: '/dataset-ingestion' }]
