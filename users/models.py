@@ -319,6 +319,7 @@ class TierChangeDirection(models.TextChoices):
     UP = "UP", _("Friendly Challenge Upgrade")
     DOWN = "DOWN", _("Protected Support Adjustment")
     TEACHER_MANUAL = "TEACHER_MANUAL", _("Teacher / Admin Override")
+    REQUEST_APPROVED = "REQUEST_APPROVED", _("Approved Tier Request")
 
 
 class TierProgressionLog(TimestampedModel):
@@ -373,6 +374,12 @@ class TierProgressionLog(TimestampedModel):
         blank=True,
     )
     streak_count = models.PositiveSmallIntegerField(default=0)
+    subject = models.CharField(
+        max_length=120,
+        blank=True,
+        default="",
+        help_text="Academic subject this tier transition applies to (blank for legacy overall changes).",
+    )
 
     class Meta:
         ordering = ["-created_at", "-id"]
@@ -386,7 +393,223 @@ class TierProgressionLog(TimestampedModel):
         ]
 
     def __str__(self) -> str:
+        prefix = f"[{self.subject}] " if self.subject else ""
         return (
-            f"{self.student.username}: {get_proficiency_label(self.from_tier)}"
+            f"{prefix}{self.student.username}: {get_proficiency_label(self.from_tier)}"
             f" -> {get_proficiency_label(self.to_tier)} ({self.direction})"
+        )
+
+
+class TierRequestType(models.TextChoices):
+    UPGRADE_ELIGIBLE = "UPGRADE_ELIGIBLE", _("Eligible Upgrade Request")
+    DOWNGRADE_REVIEW = "DOWNGRADE_REVIEW", _("Downgrade Review Request")
+    HIGHER_TIER_CHALLENGE = "HIGHER_TIER_CHALLENGE", _("Higher-Tier Challenge Request")
+
+
+class TierRequestStatus(models.TextChoices):
+    PENDING = "PENDING", _("Pending Review")
+    IN_EVALUATION = "IN_EVALUATION", _("In Evaluation")
+    APPROVED = "APPROVED", _("Approved")
+    REJECTED = "REJECTED", _("Rejected")
+    CANCELLED = "CANCELLED", _("Cancelled")
+
+
+class StudentSubjectTier(TimestampedModel):
+    """
+    Per-subject proficiency tier and approval-based progression state for a student.
+    Replaces automatic global upgrades/downgrades with subject-scoped eligibility tracking.
+    """
+
+    student = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="subject_tiers",
+    )
+    subject = models.CharField(
+        max_length=120,
+        help_text="Display name of the subject (e.g. 'Mathematics', 'Physics').",
+    )
+    subject_key = models.CharField(
+        max_length=120,
+        db_index=True,
+        help_text="Normalized lowercase key used for deduplication and teacher routing.",
+    )
+    proficiency_tier = models.PositiveSmallIntegerField(
+        default=DEFAULT_PROFICIENCY_TIER,
+        validators=[MinValueValidator(1), MaxValueValidator(10)],
+        help_text="Current tier (1-10) for this student in this subject.",
+    )
+    tier_locked = models.BooleanField(
+        default=False,
+        help_text="When True, progression eligibility evaluation is paused for this subject.",
+    )
+    tier_streak_up = models.PositiveSmallIntegerField(default=0)
+    tier_streak_down = models.PositiveSmallIntegerField(default=0)
+    tier_exams_since_change = models.PositiveSmallIntegerField(default=0)
+    tier_support_flag = models.BooleanField(default=False)
+
+    # Approval-based eligibility flags (set by evaluation engine, never auto-mutated)
+    eligible_for_upgrade = models.BooleanField(default=False)
+    eligible_upgrade_reason = models.TextField(blank=True, default="")
+    eligible_for_downgrade = models.BooleanField(default=False)
+    eligible_downgrade_reason = models.TextField(blank=True, default="")
+    last_trigger_attempt = models.ForeignKey(
+        "attempts.Attempt",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="triggered_subject_tiers",
+    )
+    cooldown_until = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="If set in the future, student cannot submit new tier requests for this subject until then.",
+    )
+    tier_last_changed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["subject"]
+        unique_together = [("student", "subject_key")]
+        verbose_name = "Student Subject Tier"
+        verbose_name_plural = "Student Subject Tiers"
+        indexes = [
+            models.Index(
+                fields=["student", "subject_key"],
+                name="subj_tier_student_key_idx",
+            ),
+        ]
+
+    @property
+    def proficiency_label(self) -> str:
+        return get_proficiency_label(self.proficiency_tier)
+
+    def __str__(self) -> str:
+        return f"{self.student.username} — {self.subject}: {self.proficiency_label}"
+
+
+class TierRequest(TimestampedModel):
+    """
+    Tracks a student's upgrade eligibility request, a system-flagged downgrade review,
+    or a student-initiated higher-tier challenge request for a specific subject.
+    """
+
+    student = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="tier_requests",
+    )
+    school = models.ForeignKey(
+        "schools.School",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="tier_requests",
+    )
+    class_section = models.ForeignKey(
+        "schools.ClassSection",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="tier_requests",
+    )
+    subject = models.CharField(max_length=120)
+    subject_key = models.CharField(max_length=120, db_index=True)
+    request_type = models.CharField(
+        max_length=32,
+        choices=TierRequestType.choices,
+        db_index=True,
+    )
+    status = models.CharField(
+        max_length=24,
+        choices=TierRequestStatus.choices,
+        default=TierRequestStatus.PENDING,
+        db_index=True,
+    )
+    current_tier = models.PositiveSmallIntegerField(
+        validators=[MinValueValidator(1), MaxValueValidator(10)],
+    )
+    requested_tier = models.PositiveSmallIntegerField(
+        validators=[MinValueValidator(1), MaxValueValidator(10)],
+    )
+    assigned_teacher = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="assigned_tier_requests",
+        help_text="Specific teacher resolved for this student's class and subject.",
+    )
+    routing_source = models.CharField(
+        max_length=40,
+        blank=True,
+        default="",
+        help_text="How assigned_teacher was resolved: CLASS_SUBJECT_TEACHER | EXAM_CONDUCTOR | CLASS_TEACHER | SCHOOL_ADMIN | UNASSIGNED",
+    )
+    student_note = models.TextField(blank=True, default="")
+    eligibility_snapshot = models.JSONField(default=dict, blank=True)
+
+    teacher_decision_tier = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(1), MaxValueValidator(10)],
+        help_text="Exact tier applied when approved (teacher chooses any tier 1..10).",
+    )
+    teacher_comment = models.TextField(blank=True, default="")
+    decided_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="decided_tier_requests",
+    )
+    decided_at = models.DateTimeField(null=True, blank=True)
+    cooldown_days = models.PositiveIntegerField(
+        default=0,
+        help_text="Custom cooldown period (in days) imposed when rejecting a request.",
+    )
+    cooldown_until = models.DateTimeField(null=True, blank=True)
+    evaluation_deliveries = models.ManyToManyField(
+        "papers.Delivery",
+        blank=True,
+        related_name="tier_requests",
+        help_text="Challenge or custom follow-up exams assigned to evaluate this request.",
+    )
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        verbose_name = "Tier Request"
+        verbose_name_plural = "Tier Requests"
+        indexes = [
+            models.Index(
+                fields=["assigned_teacher", "status"],
+                name="tier_req_teacher_status_idx",
+            ),
+            models.Index(
+                fields=["student", "subject_key", "status"],
+                name="tier_req_stu_subj_status_idx",
+            ),
+            models.Index(
+                fields=["school", "status"],
+                name="tier_req_school_status_idx",
+            ),
+        ]
+
+    @property
+    def current_label(self) -> str:
+        return get_proficiency_label(self.current_tier)
+
+    @property
+    def requested_label(self) -> str:
+        return get_proficiency_label(self.requested_tier)
+
+    @property
+    def decision_label(self) -> str | None:
+        if self.teacher_decision_tier is None:
+            return None
+        return get_proficiency_label(self.teacher_decision_tier)
+
+    def __str__(self) -> str:
+        return (
+            f"TierRequest #{self.pk} ({self.student.username}, {self.subject}, "
+            f"{self.request_type}, {self.status})"
         )

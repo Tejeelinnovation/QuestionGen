@@ -1344,38 +1344,37 @@ class TierProgressionEngineTests(TestCase):
         return att, outcome
 
     def test_single_high_exam_never_upgrades_requires_three_streak(self):
-        from users.models import TierProgressionLog, TierChangeDirection
+        from users.models import StudentSubjectTier
 
-        # Exam 1: 95% -> builds streak (1/3), stays Starter (1)
+        # Exam 1: 95% -> builds per-subject streak (1/3), stays Starter (1)
         att1, out1 = self._record_evaluated_attempt(idx=1, score=95, version_tier=1)
-        self.assertEqual(self.student.proficiency_tier, 1)
-        self.assertEqual(self.student.tier_streak_up, 1)
+        subj = StudentSubjectTier.objects.get(student=self.student, subject_key="mathematics")
+        self.assertEqual(subj.proficiency_tier, 1)
+        self.assertEqual(subj.tier_streak_up, 1)
+        self.assertFalse(subj.eligible_for_upgrade)
         self.assertEqual(out1["status"], "STREAK_BUILDING")
 
         # Calling twice on same attempt is strictly idempotent
         from .progression import evaluate_student_progression
         evaluate_student_progression(att1)
-        self.student.refresh_from_db()
-        self.assertEqual(self.student.tier_streak_up, 1)
+        subj.refresh_from_db()
+        self.assertEqual(subj.tier_streak_up, 1)
 
         # Exam 2: 88% -> 2/3, still Starter (1)
         _, out2 = self._record_evaluated_attempt(idx=2, score=88, version_tier=1)
-        self.assertEqual(self.student.proficiency_tier, 1)
-        self.assertEqual(self.student.tier_streak_up, 2)
+        subj.refresh_from_db()
+        self.assertEqual(subj.proficiency_tier, 1)
+        self.assertEqual(subj.tier_streak_up, 2)
+        self.assertFalse(subj.eligible_for_upgrade)
         self.assertEqual(out2["status"], "STREAK_BUILDING")
 
-        # Exam 3: 84% -> unlocks Explorer (2) with reset counters and log
+        # Exam 3: 84% -> becomes ELIGIBLE_UPGRADE (NO auto-upgrade; awaits request + teacher approval)
         _, out3 = self._record_evaluated_attempt(idx=3, score=84, version_tier=1)
-        self.assertEqual(self.student.proficiency_tier, 2)
-        self.assertEqual(self.student.tier_streak_up, 0)
-        self.assertEqual(self.student.tier_exams_since_change, 0)
-        self.assertEqual(out3["status"], "UPGRADED")
-        self.assertEqual(out3["direction"], TierChangeDirection.UP)
-
-        log = TierProgressionLog.objects.filter(student=self.student).first()
-        self.assertIsNotNone(log)
-        self.assertEqual(log.from_tier, 1)
-        self.assertEqual(log.to_tier, 2)
+        subj.refresh_from_db()
+        self.assertEqual(subj.proficiency_tier, 1)
+        self.assertTrue(subj.eligible_for_upgrade)
+        self.assertEqual(out3["status"], "ELIGIBLE_UPGRADE")
+        self.assertIsNone(out3["direction"])
 
     def test_proctoring_violations_and_lower_tier_exams_block_upgrade(self):
         self.student.proficiency_tier = 3
@@ -1393,7 +1392,7 @@ class TierProgressionEngineTests(TestCase):
         self.assertEqual(out_proc["status"], "PROCTORING_HOLD")
 
     def test_protected_slow_downgrade_requires_five_consecutive_low_exams(self):
-        from users.models import TierProgressionLog, TierChangeDirection
+        from users.models import StudentSubjectTier, TierRequest, TierRequestType
 
         self.student.proficiency_tier = 4
         self.student.save(update_fields=["proficiency_tier"])
@@ -1401,26 +1400,33 @@ class TierProgressionEngineTests(TestCase):
         # 3 low exams (< 40%) -> only raises support buffer, tier stays 4
         for i in range(1, 4):
             _, out = self._record_evaluated_attempt(idx=20 + i, score=30, version_tier=4)
-            self.assertEqual(self.student.proficiency_tier, 4)
+            self.assertEqual(out["to_tier"], 4)
 
-        self.assertTrue(self.student.tier_support_flag)
+        subj = StudentSubjectTier.objects.get(student=self.student, subject_key="mathematics")
+        self.assertTrue(subj.tier_support_flag)
         self.assertEqual(out["status"], "SUPPORT_BUFFER")
 
         # 4th low exam -> still protected at tier 4
         self._record_evaluated_attempt(idx=24, score=28, version_tier=4)
-        self.assertEqual(self.student.proficiency_tier, 4)
+        subj.refresh_from_db()
+        self.assertEqual(subj.proficiency_tier, 4)
 
-        # 5th consecutive low exam (< 40% and rolling avg < 42%) -> steps down smoothly by 1 to tier 3
+        # 5th consecutive low exam (< 40% and rolling avg < 42%) -> flags teacher review (NO auto-downgrade)
         _, out5 = self._record_evaluated_attempt(idx=25, score=35, version_tier=4)
-        self.assertEqual(self.student.proficiency_tier, 3)
-        self.assertEqual(self.student.tier_streak_down, 0)
-        self.assertFalse(self.student.tier_support_flag)
-        self.assertEqual(out5["status"], "ADJUSTED_DOWN")
-        self.assertEqual(out5["direction"], TierChangeDirection.DOWN)
+        subj.refresh_from_db()
+        self.assertEqual(subj.proficiency_tier, 4)
+        self.assertTrue(subj.eligible_for_downgrade)
+        self.assertEqual(out5["status"], "DOWNGRADE_REVIEW_READY")
+        self.assertIsNone(out5["direction"])
 
-        log = TierProgressionLog.objects.filter(student=self.student).first()
-        self.assertEqual(log.from_tier, 4)
-        self.assertEqual(log.to_tier, 3)
+        req = TierRequest.objects.filter(
+            student=self.student,
+            subject_key="mathematics",
+            request_type=TierRequestType.DOWNGRADE_REVIEW,
+        ).first()
+        self.assertIsNotNone(req)
+        self.assertEqual(req.current_tier, 4)
+        self.assertEqual(req.requested_tier, 3)
 
     def test_teacher_lock_and_manual_change_resets_streaks(self):
         from .progression import record_manual_tier_change
@@ -1592,7 +1598,7 @@ class TierProgressionApiIntegrationTests(APITestCase):
         self.student.refresh_from_db()
         self.assertEqual(self.student.proficiency_tier, 1)
 
-        # Teacher grades answer with 9/10 (90%) -> triggers EVALUATED & Friendly Challenge upgrade to Explorer (2)
+        # Teacher grades answer with 9/10 (90%) -> triggers EVALUATED & ELIGIBLE_UPGRADE (no auto-upgrade)
         self.client.force_authenticate(user=self.teacher)
         grade_res = self.client.post(
             f"/api/attempts/{att3_id}/answers/501/grade/",
@@ -1601,17 +1607,16 @@ class TierProgressionApiIntegrationTests(APITestCase):
         )
         self.assertEqual(grade_res.status_code, status.HTTP_200_OK)
         self.assertEqual(grade_res.data["attempt_status"], AttemptStatus.EVALUATED)
-        self.assertEqual(grade_res.data["progression_outcome"]["status"], "UPGRADED")
-        self.assertEqual(grade_res.data["progression_outcome"]["to_tier"], 2)
+        self.assertEqual(grade_res.data["progression_outcome"]["status"], "ELIGIBLE_UPGRADE")
+        self.assertTrue(grade_res.data["progression_outcome"]["eligible_for_upgrade"])
+        self.assertEqual(grade_res.data["progression_outcome"]["to_tier"], 1)
 
         self.student.refresh_from_db()
-        self.assertEqual(self.student.proficiency_tier, 2)
+        self.assertEqual(self.student.proficiency_tier, 1)
 
         # Teacher inspects progression-history & toggles lock; cross-school teacher gets 404/403
         hist_res = self.client.get(f"/api/users/{self.student.id}/progression-history/")
         self.assertEqual(hist_res.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(hist_res.data["logs"]), 1)
-        self.assertEqual(hist_res.data["logs"][0]["to_tier"], 2)
         self.assertEqual(len(hist_res.data["recent_attempts"]), 3)
 
         lock_res = self.client.post(f"/api/users/{self.student.id}/toggle-tier-lock/", {}, format="json")

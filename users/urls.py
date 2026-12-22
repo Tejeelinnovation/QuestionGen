@@ -18,6 +18,15 @@ User management endpoints:
 from django.urls import path
 from rest_framework_simplejwt.views import TokenRefreshView
 
+from .tier_requests_api import (
+    StudentSubjectTierListView,
+    SubjectTierAssignView,
+    TierRequestAttachDeliveryView,
+    TierRequestCancelView,
+    TierRequestDecideView,
+    TierRequestDetailView,
+    TierRequestListCreateView,
+)
 from .views import (
     ChangePasswordView,
     DemoTicketConsumeView,
@@ -59,6 +68,13 @@ users_urlpatterns = [
     path("stats/", user_stats, name="user-stats"),
     path("tiers/", user_tiers, name="user-tiers"),
     path("bulk-tier/", user_bulk_tier, name="user-bulk-tier"),
+    path("my-subject-tiers/", StudentSubjectTierListView.as_view(), name="my-subject-tiers"),
+    path("subject-tiers/assign/", SubjectTierAssignView.as_view(), name="subject-tier-assign"),
+    path("tier-requests/", TierRequestListCreateView.as_view(), name="tier-request-list-create"),
+    path("tier-requests/<int:pk>/", TierRequestDetailView.as_view(), name="tier-request-detail"),
+    path("tier-requests/<int:pk>/decide/", TierRequestDecideView.as_view(), name="tier-request-decide"),
+    path("tier-requests/<int:pk>/attach-delivery/", TierRequestAttachDeliveryView.as_view(), name="tier-request-attach-delivery"),
+    path("tier-requests/<int:pk>/cancel/", TierRequestCancelView.as_view(), name="tier-request-cancel"),
     path("<int:pk>/", user_detail, name="user-detail"),
     path("<int:pk>/toggle-tier-lock/", user_toggle_tier_lock, name="user-toggle-tier-lock"),
     path("<int:pk>/progression-history/", user_progression_history, name="user-progression-history"),
