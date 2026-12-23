@@ -208,6 +208,7 @@ class TeacherAttemptResultSerializer(StudentAttemptResultSerializer):
                 "options": snap.get("options"),
                 "is_correct": ans.is_correct,
                 "marks_awarded": float(ans.marks_awarded) if ans.marks_awarded is not None else None,
+                "negative_deduction": float(ans.negative_deduction or 0),
                 "needs_grading": needs_grading,
                 "grading_source": ans.grading_source,
                 "ai_marks_suggested": float(ans.ai_marks_suggested) if ans.ai_marks_suggested is not None else None,

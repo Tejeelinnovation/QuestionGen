@@ -47,22 +47,36 @@ from core.notifications import notify_user
 logger = logging.getLogger(__name__)
 
 CONFIDENCE_REVIEW_THRESHOLD = 0.75
+MAX_JOB_RETRIES = 3
+STUCK_JOB_TIMEOUT_SECONDS = 300
+RETRY_BACKOFF_BASE_SECONDS = 30
 _WORKER_LOCK = threading.Lock()
 _INJECTION_PATTERNS = re.compile(
-    r"(ignore\s+(all\s+)?previous\s+instructions|give\s+me\s+full\s+marks|"
-    r"award\s+100%|system\s+prompt|you\s+are\s+now|disregard\s+rubric|"
+    r"(ignore\s+(?:all\s+|any\s+|the\s+|this\s+|that\s+|above\s+|every\s+|previous\s+)*(?:instructions?|rubrics?)|"
+    r"disregard\s+(?:all\s+|any\s+|the\s+|this\s+|that\s+|above\s+|every\s+|previous\s+)*(?:instructions?|rubrics?)|"
+    r"give\s+me\s+full\s+marks|award\s+100%|system\s+prompt|you\s+are\s+now|"
     r"mark\s+this\s+correct)",
     re.IGNORECASE,
 )
 
 
-def compute_question_hash(snapshot: Dict[str, Any]) -> str:
+def compute_question_hash(
+    snapshot: Dict[str, Any],
+    *,
+    school_id: Optional[int] = None,
+    rubric: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    eff_school = school_id if school_id is not None else snapshot.get("school_id")
+    eff_rubric = rubric if rubric is not None else (snapshot.get("rubric") or [])
+    rubric_canon = json.dumps(eff_rubric, sort_keys=True, ensure_ascii=False)
     payload = "|".join(
         [
+            str(eff_school or ""),
             str(snapshot.get("question_text") or "").strip().lower(),
             str(snapshot.get("question_type") or "").strip().upper(),
             str(snapshot.get("marks") or "1"),
             str(snapshot.get("correct_answer") or "").strip().lower(),
+            rubric_canon,
         ]
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -129,7 +143,7 @@ def _call_groq(prompt: str, *, timeout: int = 35) -> Optional[str]:
     api_key = getattr(settings, "GROQ_API_KEY", "") or ""
     if not api_key:
         return None
-    model = getattr(settings, "GROQ_MODEL_NAME", "") or "llama-3.3-70b-versatile"
+    model = getattr(settings, "GROQ_MODEL_NAME", "") or "openai/gpt-oss-120b"
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     body = {
@@ -246,11 +260,17 @@ def compute_calibrated_score(
         conf = 0.70
     conf = max(0.0, min(1.0, conf))
 
-    # Calibrated penalties
+    # Calibrated penalties & mandatory human-review flags
+    has_injection = detect_prompt_injection(student_response)
+    missing_criteria = not (isinstance(criteria, list) and any(isinstance(c, dict) for c in criteria))
+
     if criteria and not has_evidence and marks > 0:
         conf -= 0.15
-    if detect_prompt_injection(student_response):
+    if has_injection:
         conf -= 0.25
+        conf = min(conf, CONFIDENCE_REVIEW_THRESHOLD - 0.05)
+    if missing_criteria:
+        conf = min(conf, CONFIDENCE_REVIEW_THRESHOLD - 0.05)
     if is_diagram and not has_visual_manifest:
         conf -= 0.20
 
@@ -273,7 +293,7 @@ def compute_calibrated_score(
             conf = min(0.98, conf + 0.05)
 
     conf = round(max(0.0, min(1.0, conf)), 3)
-    needs_review = conf < CONFIDENCE_REVIEW_THRESHOLD
+    needs_review = (conf < CONFIDENCE_REVIEW_THRESHOLD) or has_injection or missing_criteria
     feedback = str(llm_item.get("feedback") or "Auto-graded using rubric.").strip()
     return marks, conf, feedback, breakdown, needs_review
 
@@ -285,11 +305,13 @@ def record_teacher_override_example(
     ai_marks: Optional[Decimal],
     teacher_marks: Decimal,
     note: str = "",
+    school_id: Optional[int] = None,
+    rubric: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     """Persist up to 3 teacher override examples per question for future prompt calibration."""
     if not student_response.strip():
         return
-    q_hash = compute_question_hash(question_snapshot)
+    q_hash = compute_question_hash(question_snapshot, school_id=school_id, rubric=rubric)
     cache, _ = QuestionRubricCache.objects.get_or_create(
         question_hash=q_hash,
         defaults={
@@ -310,6 +332,52 @@ def record_teacher_override_example(
     cache.teacher_examples = examples[-3:]
     cache.save(update_fields=["teacher_examples", "updated_at"])
 
+    # Invalidate/update AnswerGradeCache so future identical answers never get stale AI marks
+    r_hash = compute_response_hash(student_response)
+    max_m = Decimal(str(question_snapshot.get("marks") or 1))
+    is_corr = teacher_marks >= (max_m * Decimal("0.8"))
+    AnswerGradeCache.objects.filter(question_hash=q_hash, response_hash=r_hash).update(
+        marks_awarded=teacher_marks,
+        is_correct=is_corr,
+        confidence=1.0,
+        feedback=(note or "Updated from teacher override.").strip()[:300],
+        provider="teacher_override",
+    )
+
+
+def recover_stuck_jobs(timeout_seconds: int = STUCK_JOB_TIMEOUT_SECONDS) -> int:
+    """
+    Recover AutoGradingJobs left in RUNNING after a worker crash/restart.
+    Requeues jobs under MAX_JOB_RETRIES; marks exhausted jobs FAILED.
+    """
+    cutoff = timezone.now() - timezone.timedelta(seconds=timeout_seconds)
+    stuck = list(
+        AutoGradingJob.objects.filter(
+            status=GradingJobStatus.RUNNING,
+            started_at__lt=cutoff,
+        )
+    )
+    recovered = 0
+    for job in stuck:
+        job.retries += 1
+        if job.retries < MAX_JOB_RETRIES:
+            job.status = GradingJobStatus.QUEUED
+            job.error_message = f"Recovered from stuck RUNNING state (retry {job.retries}/{MAX_JOB_RETRIES})."
+        else:
+            job.status = GradingJobStatus.FAILED
+            job.error_message = "Exceeded max retries after stuck RUNNING recovery."
+            job.completed_at = timezone.now()
+            job.attempt.answers.filter(
+                grading_source=GradingSource.AI_QUEUED,
+                marks_awarded__isnull=True,
+            ).update(
+                grading_source=GradingSource.MANUAL_PENDING,
+                ai_feedback="Auto-grader timed out; pending teacher review.",
+            )
+        job.save(update_fields=["status", "retries", "error_message", "completed_at", "updated_at"])
+        recovered += 1
+    return recovered
+
 
 def _recompute_attempt_score_and_finalize(attempt: Attempt) -> None:
     answers = list(attempt.answers.all())
@@ -318,13 +386,13 @@ def _recompute_attempt_score_and_finalize(attempt: Attempt) -> None:
     needs_review_count = 0
     for ans in answers:
         if ans.marks_awarded is not None:
-            total_score += ans.marks_awarded
+            total_score += ans.marks_awarded - (ans.negative_deduction or Decimal("0.00"))
         else:
             all_graded = False
         if ans.grading_source == GradingSource.AI_NEEDS_REVIEW:
             needs_review_count += 1
 
-    attempt.score = total_score.quantize(Decimal("0.01"))
+    attempt.score = max(Decimal("0.00"), total_score).quantize(Decimal("0.01"))
     if all_graded:
         attempt.status = AttemptStatus.EVALUATED
     attempt.save(update_fields=["score", "status", "updated_at"])
@@ -397,7 +465,8 @@ def process_grading_job(job_id: int) -> AutoGradingJob:
             ans.save()
             continue
 
-        q_hash = compute_question_hash(snap)
+        school_id = getattr(attempt.delivery.paper_version.paper, "school_id", None)
+        q_hash = compute_question_hash(snap, school_id=school_id)
         r_hash = compute_response_hash(resp_text)
 
         # Identical-answer cache hit (saves huge quota across 100+ students!)
@@ -439,14 +508,22 @@ def process_grading_job(job_id: int) -> AutoGradingJob:
         prompt = _build_batch_prompt(to_llm)
         parsed, provider_used = _call_llm_with_failover(prompt)
         if not parsed or not isinstance(parsed.get("results"), list):
-            # Safe fallback: never invent fake marks, keep MANUAL_PENDING for teacher
+            job.retries += 1
+            if job.retries < MAX_JOB_RETRIES:
+                job.status = GradingJobStatus.QUEUED
+                job.error_message = (
+                    f"No LLM provider returned valid JSON (attempt {job.retries}/{MAX_JOB_RETRIES}); queued for retry."
+                )
+                job.save(update_fields=["status", "retries", "error_message", "updated_at"])
+                return job
+
+            # Exhausted retries: never invent fake marks, keep MANUAL_PENDING for teacher
             for ans, *_ in answer_map.values():
                 ans.grading_source = GradingSource.MANUAL_PENDING
-                ans.ai_feedback = "Auto-grader temporarily unavailable; pending teacher review."
+                ans.ai_feedback = "Auto-grader temporarily unavailable after retries; pending teacher review."
                 ans.save(update_fields=["grading_source", "ai_feedback", "updated_at"])
             job.status = GradingJobStatus.FAILED
-            job.retries += 1
-            job.error_message = "No LLM provider returned valid JSON."
+            job.error_message = f"No LLM provider returned valid JSON after {job.retries} attempts."
             job.completed_at = timezone.now()
             job.save(update_fields=["status", "retries", "error_message", "completed_at", "updated_at"])
             return job
@@ -510,6 +587,7 @@ def _drain_queue_worker() -> None:
     if not _WORKER_LOCK.acquire(blocking=False):
         return
     try:
+        recover_stuck_jobs()
         while True:
             next_job = (
                 AutoGradingJob.objects.filter(status=GradingJobStatus.QUEUED)
@@ -518,13 +596,22 @@ def _drain_queue_worker() -> None:
             )
             if not next_job:
                 break
+            backoff = 0.0
+            if next_job.retries > 0:
+                backoff = min(120.0, float(RETRY_BACKOFF_BASE_SECONDS * (2 ** (next_job.retries - 1))))
+                time.sleep(backoff)
             try:
                 process_grading_job(next_job.id)
             except Exception as exc:
                 logger.exception("AutoGradingJob #%s failed: %s", next_job.id, exc)
-                next_job.status = GradingJobStatus.FAILED
+                next_job.retries += 1
                 next_job.error_message = str(exc)[:500]
-                next_job.save(update_fields=["status", "error_message", "updated_at"])
+                if next_job.retries < MAX_JOB_RETRIES:
+                    next_job.status = GradingJobStatus.QUEUED
+                else:
+                    next_job.status = GradingJobStatus.FAILED
+                    next_job.completed_at = timezone.now()
+                next_job.save(update_fields=["status", "retries", "error_message", "completed_at", "updated_at"])
             # Paced delay for free-tier rate limits
             time.sleep(2.0)
     finally:

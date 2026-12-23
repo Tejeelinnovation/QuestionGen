@@ -163,7 +163,13 @@ class Answer(TimestampedModel):
         decimal_places=2,
         null=True,
         blank=True,
-        help_text="Marks awarded for this answer.",
+        help_text="Marks awarded for this answer (non-negative; deductions stored separately).",
+    )
+    negative_deduction = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=0,
+        help_text="Positive penalty deducted from the attempt total for wrong objective answers.",
     )
     grading_source = models.CharField(
         max_length=24,

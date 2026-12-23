@@ -89,6 +89,16 @@ _UNIT_MAP: Dict[str, Tuple[float, str]] = {
     "l": (1.0, "volume"),
     "litre": (1.0, "volume"),
     "liter": (1.0, "volume"),
+    "m/s^2": (1.0, "acceleration"),
+    "m/s²": (1.0, "acceleration"),
+    "m/s2": (1.0, "acceleration"),
+    "m/s": (1.0, "speed"),
+    "km/h": (1.0 / 3.6, "speed"),
+    "km/hr": (1.0 / 3.6, "speed"),
+    "n": (1.0, "force"),
+    "j": (1.0, "energy"),
+    "w": (1.0, "power"),
+    "pa": (1.0, "pressure"),
 }
 
 _OBJECTIVE_TYPES = {
@@ -157,7 +167,11 @@ def _normalize_math_expr(raw: str) -> str:
     s = s.replace("$$", "").replace("$", "").strip()
     # Remove leading 'x =' style wrapper only if both sides aren't equations
     s = s.replace("²", "^2").replace("³", "^3").replace("×", "*").replace("·", "*").replace("÷", "/")
-    s = s.replace("−", "-").replace("π", "pi").replace("√", "sqrt")
+    s = s.replace("−", "-").replace("π", "pi")
+    # Convert √(expr) / √number / √var -> sqrt(...)
+    s = re.sub(r"√\s*\(([^()]+)\)", r"sqrt(\1)", s)
+    s = re.sub(r"√\s*(\d+(?:\.\d+)?|[a-zA-Z]+)", r"sqrt(\1)", s)
+    s = s.replace("√", "sqrt")
     s = s.replace("\\times", "*").replace("\\cdot", "*").replace("\\div", "/").replace("\\pi", "pi")
     s = s.replace("\\left", "").replace("\\right", "")
     # Convert \frac{a}{b} -> ((a)/(b)) iteratively for non-nested forms
@@ -307,7 +321,8 @@ class ExamEvaluationEngine:
     """
 
     NUMERICAL_REGEX = re.compile(r"[-+]?(?:\d*\.\d+|\d+)")
-    NUM_WITH_UNIT_REGEX = re.compile(r"^\s*([-+]?(?:\d*\.\d+|\d+))\s*([a-zA-Z°/]+)?\s*$")
+    NUM_WITH_UNIT_REGEX = re.compile(r"^\s*([-+]?(?:\d*\.\d+|\d+))\s*([a-zA-Z°/%²\^0-9]+)?\s*$")
+    MCQ_KEY_REGEX = re.compile(r"^[\(\[]?\s*([A-Za-z])\s*[\)\].:]?$")
 
     def __init__(
         self,
@@ -436,6 +451,13 @@ class ExamEvaluationEngine:
 
         student_norm = student_response.strip().upper()
         correct_norm = correct_raw.upper()
+
+        m_stu = self.MCQ_KEY_REGEX.match(student_response.strip())
+        if m_stu:
+            student_norm = m_stu.group(1).upper()
+        m_cor = self.MCQ_KEY_REGEX.match(correct_raw)
+        if m_cor:
+            correct_norm = m_cor.group(1).upper()
 
         if student_norm == correct_norm:
             return GradingResult(
@@ -601,69 +623,94 @@ class ExamEvaluationEngine:
         student_str: str,
         max_marks: Decimal,
     ) -> Optional[GradingResult]:
-        # First attempt unit-aware exact parse (e.g., "100 cm" vs "1 m")
+        """
+        Strict full-answer numerical matcher: ONLY matches when BOTH expected and
+        student answers are a single numeric value with an optional unit/percent.
+        Never picks the first number out of prose or chemical equations.
+        Unknown units or mismatched unit presence route to AI/teacher review (None).
+        """
         exp_pair = self._extract_num_and_unit(correct_str)
         stu_pair = self._extract_num_and_unit(student_str)
-        if exp_pair and stu_pair:
-            exp_val, exp_unit = exp_pair
-            stu_val, stu_unit = stu_pair
-            if exp_unit and stu_unit and exp_unit in _UNIT_MAP and stu_unit in _UNIT_MAP:
-                exp_factor, exp_group = _UNIT_MAP[exp_unit]
-                stu_factor, stu_group = _UNIT_MAP[stu_unit]
-                if exp_group == stu_group:
-                    exp_si = exp_val * exp_factor
-                    stu_si = stu_val * stu_factor
-                    if math.isclose(exp_si, stu_si, rel_tol=self.rel_tol, abs_tol=self.abs_tol):
-                        return GradingResult(
-                            is_correct=True,
-                            marks_awarded=round_to_quarter(max_marks),
-                            feedback=f"Correct numerical answer (unit-verified: {stu_val} {stu_unit})",
-                            matched_rule="NUMERICAL_UNIT",
-                            confidence=1.0,
-                            grading_source="AUTO_RULE",
-                        )
-                    return GradingResult(
-                        is_correct=False,
-                        marks_awarded=Decimal("0.00"),
-                        feedback=f"Numerical mismatch after unit conversion. Expected {exp_val} {exp_unit}.",
-                        matched_rule="NUMERICAL_INCORRECT",
-                        confidence=1.0,
-                        grading_source="AUTO_RULE",
-                    )
-
-        correct_matches = self.NUMERICAL_REGEX.findall(correct_str.replace(",", ""))
-        student_matches = self.NUMERICAL_REGEX.findall(student_str.replace(",", ""))
-
-        if not correct_matches or not student_matches:
+        if not exp_pair or not stu_pair:
             return None
 
-        try:
-            expected_val = float(correct_matches[0])
-            actual_val = float(student_matches[0])
-        except (ValueError, IndexError):
-            return None
+        exp_val, exp_unit = exp_pair
+        stu_val, stu_unit = stu_pair
 
-        if math.isclose(expected_val, actual_val, rel_tol=self.rel_tol, abs_tol=self.abs_tol):
+        # Normalize percentage equivalence (e.g. "50%" <-> "0.5")
+        if exp_unit == "%" and stu_unit == "%":
+            is_match = math.isclose(exp_val, stu_val, rel_tol=self.rel_tol, abs_tol=self.abs_tol)
             return GradingResult(
-                is_correct=True,
-                marks_awarded=round_to_quarter(max_marks),
-                feedback=f"Correct numerical solution: {actual_val}",
-                matched_rule="NUMERICAL",
+                is_correct=is_match,
+                marks_awarded=round_to_quarter(max_marks) if is_match else Decimal("0.00"),
+                feedback="Correct percentage answer" if is_match else f"Expected {exp_val}%, got {stu_val}%",
+                matched_rule="NUMERICAL_PERCENT" if is_match else "NUMERICAL_INCORRECT",
+                confidence=1.0,
+                grading_source="AUTO_RULE",
+            )
+        if stu_unit == "%" and exp_unit is None:
+            stu_val = stu_val / 100.0
+            stu_unit = None
+        elif exp_unit == "%" and stu_unit is None:
+            exp_val = exp_val / 100.0
+            exp_unit = None
+
+        # Pure numbers (no units on either side)
+        if not exp_unit and not stu_unit:
+            is_match = math.isclose(exp_val, stu_val, rel_tol=self.rel_tol, abs_tol=self.abs_tol)
+            return GradingResult(
+                is_correct=is_match,
+                marks_awarded=round_to_quarter(max_marks) if is_match else Decimal("0.00"),
+                feedback=f"Correct numerical solution: {stu_val}" if is_match else f"Numerical mismatch. Expected {exp_val}, got {stu_val}",
+                matched_rule="NUMERICAL" if is_match else "NUMERICAL_INCORRECT",
                 confidence=1.0,
                 grading_source="AUTO_RULE",
             )
 
-        if len(student_matches) == 1 and len(correct_matches) == 1:
+        # Normalize superscript squared unit alias for matching
+        def _canon_unit(u: Optional[str]) -> Optional[str]:
+            if not u:
+                return None
+            return u.replace("²", "^2").strip().lower()
+
+        eu = _canon_unit(exp_unit)
+        su = _canon_unit(stu_unit)
+
+        # If either side has an unknown unit or unit is missing on one side -> AI/teacher review
+        if not eu or not su or eu not in _UNIT_MAP or su not in _UNIT_MAP:
+            return None
+
+        exp_factor, exp_group = _UNIT_MAP[eu]
+        stu_factor, stu_group = _UNIT_MAP[su]
+        if exp_group != stu_group:
             return GradingResult(
                 is_correct=False,
                 marks_awarded=Decimal("0.00"),
-                feedback=f"Numerical mismatch. Expected {expected_val}, got {actual_val}",
-                matched_rule="NUMERICAL_INCORRECT",
+                feedback=f"Unit mismatch: expected {exp_group} unit ({exp_unit}), got {stu_group} unit ({stu_unit}).",
+                matched_rule="NUMERICAL_UNIT_MISMATCH",
                 confidence=1.0,
                 grading_source="AUTO_RULE",
             )
 
-        return None
+        exp_si = exp_val * exp_factor
+        stu_si = stu_val * stu_factor
+        if math.isclose(exp_si, stu_si, rel_tol=self.rel_tol, abs_tol=self.abs_tol):
+            return GradingResult(
+                is_correct=True,
+                marks_awarded=round_to_quarter(max_marks),
+                feedback=f"Correct numerical answer (unit-verified: {stu_val} {stu_unit})",
+                matched_rule="NUMERICAL_UNIT",
+                confidence=1.0,
+                grading_source="AUTO_RULE",
+            )
+        return GradingResult(
+            is_correct=False,
+            marks_awarded=Decimal("0.00"),
+            feedback=f"Numerical mismatch after unit conversion. Expected {exp_val} {exp_unit}.",
+            matched_rule="NUMERICAL_INCORRECT",
+            confidence=1.0,
+            grading_source="AUTO_RULE",
+        )
 
     def _try_math_equivalence(
         self,
@@ -694,6 +741,26 @@ class ExamEvaluationEngine:
         *,
         allow_fuzzy: bool = False,
     ) -> Optional[GradingResult]:
+        # Chemical equations / formulas: normalize subscripts & arrows for EXACT match only; never fuzzy-match
+        is_chem_or_formula = bool(re.search(r"->|→|⟶|\+|=", correct_str + student_str)) or bool(
+            re.search(r"[₀-₉]", correct_str + student_str)
+        )
+        if is_chem_or_formula:
+            sub_map = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
+            def _norm_eq(val: str) -> str:
+                s = (val or "").translate(sub_map).replace("→", "->").replace("⟶", "->")
+                return re.sub(r"\s+", "", s).strip().lower()
+            if _norm_eq(correct_str) == _norm_eq(student_str):
+                return GradingResult(
+                    is_correct=True,
+                    marks_awarded=round_to_quarter(max_marks),
+                    feedback="Exact equation/formula match",
+                    matched_rule="EXACT_EQUATION",
+                    confidence=1.0,
+                    grading_source="AUTO_RULE",
+                )
+            return None
+
         norm_correct = _strip_leading_article(_normalize_text(correct_str))
         norm_student = _strip_leading_article(_normalize_text(student_str))
 
@@ -711,7 +778,8 @@ class ExamEvaluationEngine:
                 grading_source="AUTO_RULE",
             )
 
-        if allow_fuzzy and len(norm_correct) >= 5 and len(norm_student) >= 4:
+        # Never fuzzy-match strings containing digits (e.g. formulas/numbers)
+        if allow_fuzzy and not re.search(r"\d", norm_correct + norm_student) and len(norm_correct) >= 5 and len(norm_student) >= 4:
             sim = SequenceMatcher(None, norm_correct, norm_student).ratio()
             if sim >= self.fuzzy_threshold:
                 return GradingResult(

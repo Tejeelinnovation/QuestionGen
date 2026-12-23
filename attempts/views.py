@@ -348,10 +348,15 @@ class AttemptSubmitView(APIView):
                     ans.save()
                     has_pending = True
                 else:
+                    raw_awarded = eval_res.marks_awarded or Decimal("0.00")
                     ans.is_correct = eval_res.is_correct
-                    awarded_dec = max(Decimal("0.00"), eval_res.marks_awarded or Decimal("0.00"))
-                    ans.marks_awarded = awarded_dec
-                    ans.ai_marks_suggested = awarded_dec
+                    if raw_awarded < 0:
+                        ans.marks_awarded = Decimal("0.00")
+                        ans.negative_deduction = abs(raw_awarded).quantize(Decimal("0.01"))
+                    else:
+                        ans.marks_awarded = raw_awarded.quantize(Decimal("0.01"))
+                        ans.negative_deduction = Decimal("0.00")
+                    ans.ai_marks_suggested = ans.marks_awarded
                     ans.ai_confidence = eval_res.confidence
                     ans.ai_feedback = eval_res.feedback
                     ans.grading_source = (
@@ -360,7 +365,7 @@ class AttemptSubmitView(APIView):
                         else GradingSource.AUTO_RULE
                     )
                     ans.save()
-                    running_score += float(eval_res.marks_awarded or 0.0)
+                    running_score += float(ans.marks_awarded) - float(ans.negative_deduction)
 
             attempt.score = max(0.0, running_score)
             attempt.submitted_at = timezone.now()
@@ -592,10 +597,11 @@ class DeliveryResultsView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        attempts_list = list(delivery.attempts.select_related("student").all())
+        attempts_list = list(delivery.attempts.select_related("student").prefetch_related("answers", "grading_jobs").all())
         submitted_count = sum(1 for a in attempts_list if a.status == AttemptStatus.SUBMITTED)
         evaluated_count = sum(1 for a in attempts_list if a.status == AttemptStatus.EVALUATED)
 
+        from .models import GradingJobStatus
         attempt_data = [
             {
                 "attempt_id": a.id,
@@ -605,6 +611,8 @@ class DeliveryResultsView(APIView):
                 "score": float(a.score) if a.score is not None else None,
                 "max_score": float(a.max_score),
                 "submitted_at": a.submitted_at,
+                "ungraded_count": sum(1 for ans in a.answers.all() if ans.marks_awarded is None),
+                "failed_grading_jobs": sum(1 for j in a.grading_jobs.all() if j.status == GradingJobStatus.FAILED),
             }
             for a in attempts_list
         ]
@@ -771,6 +779,7 @@ class AttemptAnswerGradeView(APIView):
             )
             prev_ai_marks = answer.ai_marks_suggested
             answer.marks_awarded = marks_awarded
+            answer.negative_deduction = Decimal("0.00")  # Teacher override replaces any prior deduction
             answer.is_correct = is_correct
             answer.grading_source = GradingSource.TEACHER_VERIFIED
             if was_auto:
@@ -778,21 +787,23 @@ class AttemptAnswerGradeView(APIView):
             answer.save()
 
             if was_auto and (answer.student_response or "").strip():
+                school_id = getattr(attempt.delivery.paper_version.paper, "school_id", None)
                 record_teacher_override_example(
                     question_snapshot=answer.question_snapshot,
                     student_response=answer.student_response,
                     ai_marks=prev_ai_marks,
                     teacher_marks=Decimal(str(marks_awarded)),
+                    school_id=school_id,
                 )
 
-            # Recalculate parent score
+            # Recalculate parent score including remaining negative deductions, clamped >= 0
             graded_answers = attempt.answers.all()
             new_score = sum(
-                float(a.marks_awarded)
+                float(a.marks_awarded) - float(a.negative_deduction or Decimal("0.00"))
                 for a in graded_answers
                 if a.marks_awarded is not None
             )
-            attempt.score = new_score
+            attempt.score = max(0.0, new_score)
 
             # Check if all answers are graded
             all_graded = not graded_answers.filter(marks_awarded__isnull=True).exists()
@@ -904,10 +915,16 @@ class AttemptProctoringWarningView(APIView):
                     ans.save()
                     has_pending = True
                 else:
+                    raw_awarded = eval_res.marks_awarded or Decimal("0.00")
                     ans.is_correct = eval_res.is_correct
-                    ans.marks_awarded = max(Decimal("0.00"), eval_res.marks_awarded or Decimal("0.00"))
+                    if raw_awarded < 0:
+                        ans.marks_awarded = Decimal("0.00")
+                        ans.negative_deduction = abs(raw_awarded).quantize(Decimal("0.01"))
+                    else:
+                        ans.marks_awarded = raw_awarded.quantize(Decimal("0.01"))
+                        ans.negative_deduction = Decimal("0.00")
                     ans.save()
-                    running_score += float(eval_res.marks_awarded or 0.0)
+                    running_score += float(ans.marks_awarded) - float(ans.negative_deduction)
 
             attempt.score = max(0.0, running_score)
             attempt.submitted_at = timezone.now()
@@ -1038,7 +1055,7 @@ class DeliveryBatchEvaluateView(APIView):
                 has_pending = False
                 for ans in att.answers.all():
                     if ans.marks_awarded is not None and ans.is_correct is not None:
-                        running_score += float(ans.marks_awarded)
+                        running_score += float(ans.marks_awarded) - float(ans.negative_deduction or Decimal("0.00"))
                     else:
                         eval_res = engine.evaluate_answer(
                             ans.question_snapshot,
@@ -1048,10 +1065,16 @@ class DeliveryBatchEvaluateView(APIView):
                         if eval_res.is_correct is None:
                             has_pending = True
                         else:
+                            raw_awarded = eval_res.marks_awarded or Decimal("0.00")
                             ans.is_correct = eval_res.is_correct
-                            ans.marks_awarded = max(Decimal("0.00"), eval_res.marks_awarded or Decimal("0.00"))
+                            if raw_awarded < 0:
+                                ans.marks_awarded = Decimal("0.00")
+                                ans.negative_deduction = abs(raw_awarded).quantize(Decimal("0.01"))
+                            else:
+                                ans.marks_awarded = raw_awarded.quantize(Decimal("0.01"))
+                                ans.negative_deduction = Decimal("0.00")
                             ans.save()
-                            running_score += float(eval_res.marks_awarded or 0.0)
+                            running_score += float(ans.marks_awarded) - float(ans.negative_deduction)
 
                 att.score = max(0.0, running_score)
                 att.status = AttemptStatus.SUBMITTED if has_pending else AttemptStatus.EVALUATED

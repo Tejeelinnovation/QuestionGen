@@ -747,7 +747,7 @@ class ExamEvaluationEngineTests(TestCase):
         res = self.engine.evaluate_answer(snap, "9.80 m/s^2")
         self.assertTrue(res.is_correct)
         self.assertEqual(res.marks_awarded, Decimal("3.0"))
-        self.assertEqual(res.matched_rule, "NUMERICAL")
+        self.assertEqual(res.matched_rule, "NUMERICAL_UNIT")
 
     def test_canonical_text_match(self):
         snap = {
