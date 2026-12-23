@@ -318,8 +318,10 @@ class AttemptSubmitView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Auto-grade and finalize
+        # Auto-grade objective layers immediately & queue subjective answers for batched AI grading
+        from .ai_grader import enqueue_auto_grading
         from .evaluator import ExamEvaluationEngine
+        from .models import GradingSource
         engine = ExamEvaluationEngine()
 
         constraints = getattr(attempt.delivery.paper_version, "constraints_used", {}) or {}
@@ -339,15 +341,24 @@ class AttemptSubmitView(APIView):
                 )
 
                 if eval_res.is_correct is None:
-                    # Subjective SHORT/LONG answer -> pending manual review
                     ans.is_correct = None
                     ans.marks_awarded = None
+                    ans.grading_source = GradingSource.AI_QUEUED
+                    ans.ai_feedback = "Queued for automated rubric evaluation."
                     ans.save()
                     has_pending = True
                 else:
                     ans.is_correct = eval_res.is_correct
-                    # Enforce answer_marks_gte_0 DB check constraint
-                    ans.marks_awarded = max(Decimal("0.00"), eval_res.marks_awarded or Decimal("0.00"))
+                    awarded_dec = max(Decimal("0.00"), eval_res.marks_awarded or Decimal("0.00"))
+                    ans.marks_awarded = awarded_dec
+                    ans.ai_marks_suggested = awarded_dec
+                    ans.ai_confidence = eval_res.confidence
+                    ans.ai_feedback = eval_res.feedback
+                    ans.grading_source = (
+                        GradingSource.AUTO_MATH
+                        if eval_res.grading_source == "AUTO_MATH"
+                        else GradingSource.AUTO_RULE
+                    )
                     ans.save()
                     running_score += float(eval_res.marks_awarded or 0.0)
 
@@ -357,6 +368,9 @@ class AttemptSubmitView(APIView):
                 AttemptStatus.SUBMITTED if has_pending else AttemptStatus.EVALUATED
             )
             attempt.save()
+
+            if has_pending:
+                enqueue_auto_grading(attempt)
 
             if attempt.status == AttemptStatus.EVALUATED:
                 outcome = evaluate_student_progression(attempt)
@@ -746,9 +760,30 @@ class AttemptAnswerGradeView(APIView):
             is_correct = marks_awarded > 0
 
         with transaction.atomic():
+            from .ai_grader import record_teacher_override_example
+            from .models import GradingSource
+
+            was_auto = answer.grading_source in (
+                GradingSource.AI_GRADED,
+                GradingSource.AI_NEEDS_REVIEW,
+                GradingSource.AUTO_RULE,
+                GradingSource.AUTO_MATH,
+            )
+            prev_ai_marks = answer.ai_marks_suggested
             answer.marks_awarded = marks_awarded
             answer.is_correct = is_correct
+            answer.grading_source = GradingSource.TEACHER_VERIFIED
+            if was_auto:
+                answer.teacher_overridden = True
             answer.save()
+
+            if was_auto and (answer.student_response or "").strip():
+                record_teacher_override_example(
+                    question_snapshot=answer.question_snapshot,
+                    student_response=answer.student_response,
+                    ai_marks=prev_ai_marks,
+                    teacher_marks=Decimal(str(marks_awarded)),
+                )
 
             # Recalculate parent score
             graded_answers = attempt.answers.all()
@@ -1051,5 +1086,77 @@ class DeliveryBatchEvaluateView(APIView):
                 },
             },
             status=status.HTTP_200_OK,
+        )
+
+
+class AttemptAcceptAIGradesView(APIView):
+    """
+    POST /api/attempts/{id}/accept-ai-grades/
+    One-click teacher confirmation marking all AI-graded answers TEACHER_VERIFIED.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk: int):
+        from .models import GradingSource
+
+        attempt = Attempt.objects.select_related("delivery", "delivery__paper_version__paper").filter(pk=pk).first()
+        if not attempt:
+            return Response({"detail": "Attempt not found."}, status=status.HTTP_404_NOT_FOUND)
+        if not can_teacher_access_delivery_results(request.user, attempt.delivery):
+            return Response({"detail": "Forbidden."}, status=status.HTTP_403_FORBIDDEN)
+
+        updated = attempt.answers.filter(
+            grading_source__in=[GradingSource.AI_GRADED, GradingSource.AI_NEEDS_REVIEW],
+            marks_awarded__isnull=False,
+        ).update(grading_source=GradingSource.TEACHER_VERIFIED)
+        log_action(
+            user=request.user,
+            action="attempt.ai_grades_accepted",
+            target=attempt,
+            metadata={"accepted_count": updated},
+        )
+        return Response({"accepted_count": updated, "attempt_id": attempt.id}, status=status.HTTP_200_OK)
+
+
+class AttemptRerunAIGradeView(APIView):
+    """
+    POST /api/attempts/{id}/rerun-ai-grade/
+    Re-queues subjective answers (unverified) for batched AI grading.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk: int):
+        from .ai_grader import enqueue_auto_grading
+        from .models import GradingSource
+
+        attempt = Attempt.objects.select_related("delivery", "delivery__paper_version__paper").filter(pk=pk).first()
+        if not attempt:
+            return Response({"detail": "Attempt not found."}, status=status.HTTP_404_NOT_FOUND)
+        if not can_teacher_access_delivery_results(request.user, attempt.delivery):
+            return Response({"detail": "Forbidden."}, status=status.HTTP_403_FORBIDDEN)
+
+        requeued = attempt.answers.filter(
+            grading_source__in=[
+                GradingSource.MANUAL_PENDING,
+                GradingSource.AI_NEEDS_REVIEW,
+                GradingSource.AI_GRADED,
+            ],
+            teacher_overridden=False,
+        ).update(
+            grading_source=GradingSource.AI_QUEUED,
+            marks_awarded=None,
+            is_correct=None,
+        )
+        if requeued == 0:
+            return Response({"detail": "No eligible answers to re-grade."}, status=status.HTTP_400_BAD_REQUEST)
+
+        attempt.status = AttemptStatus.SUBMITTED
+        attempt.save(update_fields=["status", "updated_at"])
+        job = enqueue_auto_grading(attempt)
+        return Response(
+            {"job_id": job.id, "requeued_count": requeued, "attempt_id": attempt.id},
+            status=status.HTTP_202_ACCEPTED,
         )
 

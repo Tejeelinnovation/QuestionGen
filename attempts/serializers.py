@@ -165,6 +165,10 @@ class StudentAttemptResultSerializer(serializers.ModelSerializer):
                 "is_correct": None if is_pending else ans.is_correct,
                 "marks_awarded": None if is_pending else (float(ans.marks_awarded) if ans.marks_awarded is not None else None),
                 "pending_manual_review": ans_pending,
+                "grading_source": ans.grading_source,
+                "ai_confidence": ans.ai_confidence,
+                "ai_feedback": "" if is_pending else ans.ai_feedback,
+                "teacher_overridden": ans.teacher_overridden,
             }
             if not is_pending:
                 item["correct_answer"] = snap.get("correct_answer")
@@ -205,6 +209,13 @@ class TeacherAttemptResultSerializer(StudentAttemptResultSerializer):
                 "is_correct": ans.is_correct,
                 "marks_awarded": float(ans.marks_awarded) if ans.marks_awarded is not None else None,
                 "needs_grading": needs_grading,
+                "grading_source": ans.grading_source,
+                "ai_marks_suggested": float(ans.ai_marks_suggested) if ans.ai_marks_suggested is not None else None,
+                "ai_confidence": ans.ai_confidence,
+                "ai_feedback": ans.ai_feedback,
+                "rubric_breakdown": ans.rubric_breakdown or [],
+                "teacher_overridden": ans.teacher_overridden,
+                "needs_review": ans.grading_source == "AI_NEEDS_REVIEW",
             })
         return results
 

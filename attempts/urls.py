@@ -5,9 +5,11 @@ URL configuration for the attempts app.
 from django.urls import path
 
 from .views import (
+    AttemptAcceptAIGradesView,
     AttemptAnswerGradeView,
     AttemptAnswerSaveView,
     AttemptProctoringWarningView,
+    AttemptRerunAIGradeView,
     AttemptResultView,
     AttemptScorecardPdfView,
     AttemptStartResumeView,
@@ -41,4 +43,7 @@ urlpatterns = [
     path("attempts/<int:pk>/download-scorecard/", AttemptScorecardPdfView.as_view(), name="attempt-download-scorecard"),
     # Teacher manual grade: POST /api/attempts/{id}/answers/{question_id}/grade/
     path("attempts/<int:pk>/answers/<int:question_id>/grade/", AttemptAnswerGradeView.as_view(), name="attempt-answer-grade"),
+    # One-click AI grade confirmation & re-run
+    path("attempts/<int:pk>/accept-ai-grades/", AttemptAcceptAIGradesView.as_view(), name="attempt-accept-ai-grades"),
+    path("attempts/<int:pk>/rerun-ai-grade/", AttemptRerunAIGradeView.as_view(), name="attempt-rerun-ai-grade"),
 ]
