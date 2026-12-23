@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { FileDown, Loader2 } from 'lucide-react';
 import { attemptsApi } from '../../api/attempts';
+import { AIGradeMetaBanner } from '../../components/attempts/AIGradeMetaBanner';
 import type { StudentAttemptResult } from '../../types';
 import { useBreakpoint } from '../../hooks/useBreakpoint';
 import { ResultPageTablet } from '../tablet/attempts/ResultPageTablet';
@@ -272,6 +273,13 @@ const ResultPageDesktop: React.FC = () => {
                         )}
                       </div>
                     </div>
+
+                    <AIGradeMetaBanner
+                      studentView
+                      gradingSource={a.grading_source}
+                      aiFeedback={a.ai_feedback}
+                      teacherOverridden={a.teacher_overridden}
+                    />
 
                     {a.correct_answer && (
                       <div className="p-3 rounded-card bg-forest/5 border border-forest/20 text-xs space-y-1">

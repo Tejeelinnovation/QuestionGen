@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { attemptsApi } from '../../api/attempts';
+import { AIGradeMetaBanner } from '../../components/attempts/AIGradeMetaBanner';
 import { useAuth } from '../../auth/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import type { TeacherAttemptDetail, TeacherAttemptAnswerItem } from '../../types';
@@ -334,14 +335,17 @@ const GradeAttemptPageDesktop: React.FC = () => {
           const isObjective = ans.question_type === 'MCQ';
           const isGraded = ans.marks_awarded !== null;
           const isPending = !isGraded;
+          const isLowConfidence = Boolean(ans.needs_review || ans.grading_source === 'AI_NEEDS_REVIEW');
 
           return (
             <div
               key={ans.question_id}
               className={`bg-surface border rounded-card p-6 shadow-card space-y-4 transition-all ${
-                isPending
-                  ? 'border-ember/40 bg-surface'
-                  : 'border-border'
+                isLowConfidence
+                  ? 'border-ember/60 border-l-4 border-l-ember bg-ember/[0.03]'
+                  : isPending
+                    ? 'border-ember/40 bg-surface'
+                    : 'border-border'
               }`}
             >
               {/* Question Header */}
@@ -393,6 +397,16 @@ const GradeAttemptPageDesktop: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              {/* AI / Rule Grading Metadata, Confidence & Expandable Rubric */}
+              <AIGradeMetaBanner
+                gradingSource={ans.grading_source}
+                aiConfidence={ans.ai_confidence}
+                aiMarksSuggested={ans.ai_marks_suggested}
+                aiFeedback={ans.ai_feedback}
+                rubricBreakdown={ans.rubric_breakdown}
+                teacherOverridden={ans.teacher_overridden}
+              />
 
               {/* Compact Reference Solution block */}
               {ans.correct_answer !== undefined && ans.correct_answer !== null && (

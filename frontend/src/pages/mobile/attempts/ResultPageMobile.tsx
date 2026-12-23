@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { attemptsApi } from '../../../api/attempts';
+import { AIGradeMetaBanner } from '../../../components/attempts/AIGradeMetaBanner';
 import type { StudentAttemptResult } from '../../../types';
 import { Clock, ArrowLeft, FileDown, Loader2 } from 'lucide-react';
 import { SkeletonScorecard } from '../../../components/ui/skeleton';
@@ -207,6 +208,13 @@ export const ResultPageMobile: React.FC = () => {
                   {ans.student_response || '(No response provided)'}
                 </p>
               </div>
+
+              <AIGradeMetaBanner
+                studentView
+                gradingSource={ans.grading_source}
+                aiFeedback={ans.ai_feedback}
+                teacherOverridden={ans.teacher_overridden}
+              />
 
               {/* Model Answer (if revealed) */}
               {ans.correct_answer && (

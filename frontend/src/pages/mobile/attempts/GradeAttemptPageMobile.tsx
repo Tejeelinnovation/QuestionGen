@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { attemptsApi } from '../../../api/attempts';
+import { AIGradeMetaBanner } from '../../../components/attempts/AIGradeMetaBanner';
 import { useAuth } from '../../../auth/AuthContext';
 import type { TeacherAttemptDetail } from '../../../types';
 import { ArrowLeft, CheckCircle2, Save, Check, X } from 'lucide-react';
@@ -211,11 +212,16 @@ export const GradeAttemptPageMobile: React.FC = () => {
             error: null,
           };
           const maxMarks = ans.max_marks || 1;
+          const isLowConfidence = Boolean(ans.needs_review || ans.grading_source === 'AI_NEEDS_REVIEW');
 
           return (
             <div
               key={ans.question_id}
-              className="p-4 rounded-card bg-surface border border-border shadow-xs space-y-3"
+              className={`p-4 rounded-card bg-surface border shadow-xs space-y-3 ${
+                isLowConfidence
+                  ? 'border-ember/60 border-l-4 border-l-ember bg-ember/[0.03]'
+                  : 'border-border'
+              }`}
             >
               {/* Question Header */}
               <div className="flex items-center justify-between border-b border-border/50 pb-2 text-xs">
@@ -241,6 +247,16 @@ export const GradeAttemptPageMobile: React.FC = () => {
                   {ans.student_response || '(No response recorded)'}
                 </p>
               </div>
+
+              {/* AI / Rule Grading Metadata, Confidence & Expandable Rubric */}
+              <AIGradeMetaBanner
+                gradingSource={ans.grading_source}
+                aiConfidence={ans.ai_confidence}
+                aiMarksSuggested={ans.ai_marks_suggested}
+                aiFeedback={ans.ai_feedback}
+                rubricBreakdown={ans.rubric_breakdown}
+                teacherOverridden={ans.teacher_overridden}
+              />
 
               {/* Model Answer (if any) */}
               {ans.correct_answer && (

@@ -108,6 +108,26 @@ export const attemptsApi = {
     return response.data;
   },
 
+  acceptAllAIGrades: async (
+    attemptId: number
+  ): Promise<{ accepted_count: number; attempt_id: number }> => {
+    const response = await apiClient.post(
+      `/api/attempts/${attemptId}/accept-ai-grades/`,
+      {}
+    );
+    return response.data;
+  },
+
+  rerunAIGrade: async (
+    attemptId: number
+  ): Promise<{ job_id: number; requeued_count: number; attempt_id: number }> => {
+    const response = await apiClient.post(
+      `/api/attempts/${attemptId}/rerun-ai-grade/`,
+      {}
+    );
+    return response.data;
+  },
+
   logProctoringWarning: async (
     attemptId: number,
     eventType: string,

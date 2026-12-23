@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { FileDown, Loader2 } from 'lucide-react';
 import { attemptsApi } from '../../../api/attempts';
+import { AIGradeMetaBanner } from '../../../components/attempts/AIGradeMetaBanner';
 import { getStaggerDelay } from '../../../lib/motion';
 import { SkeletonScorecard } from '../../../components/ui/skeleton';
 import { TierChallengeProgressCard } from '../../../components/users/TierChallengeProgressCard';
@@ -285,6 +286,13 @@ export const ResultPageTablet: React.FC = () => {
                         )}
                       </div>
                     </div>
+
+                    <AIGradeMetaBanner
+                      studentView
+                      gradingSource={a.grading_source}
+                      aiFeedback={a.ai_feedback}
+                      teacherOverridden={a.teacher_overridden}
+                    />
 
                     {/* Correct solution reference if available */}
                     {a.correct_answer && (

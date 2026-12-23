@@ -693,6 +693,24 @@ export interface AttemptSubmitResponse {
   message: string;
 }
 
+export interface RubricCriterionItem {
+  label: string;
+  points: number;
+  max_points: number;
+  status: string;
+  evidence_quote?: string;
+}
+
+export type GradingSourceType =
+  | 'AUTO_RULE'
+  | 'AUTO_MATH'
+  | 'AI_GRADED'
+  | 'AI_NEEDS_REVIEW'
+  | 'AI_QUEUED'
+  | 'TEACHER_VERIFIED'
+  | 'MANUAL_PENDING'
+  | string;
+
 export interface StudentResultAnswerItem {
   question_id: number;
   question_text: string;
@@ -703,6 +721,10 @@ export interface StudentResultAnswerItem {
   marks_awarded: number | null;
   pending_manual_review: boolean;
   correct_answer?: string;
+  grading_source?: GradingSourceType;
+  ai_confidence?: number | null;
+  ai_feedback?: string;
+  teacher_overridden?: boolean;
 }
 
 export interface StudentAttemptResult {
@@ -787,6 +809,13 @@ export interface TeacherAttemptAnswerItem {
   is_correct: boolean | null;
   marks_awarded: number | null;
   needs_grading?: boolean;
+  grading_source?: GradingSourceType;
+  ai_marks_suggested?: number | null;
+  ai_confidence?: number | null;
+  ai_feedback?: string;
+  rubric_breakdown?: RubricCriterionItem[];
+  teacher_overridden?: boolean;
+  needs_review?: boolean;
 }
 
 export interface TeacherAttemptDetail {
