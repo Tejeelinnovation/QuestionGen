@@ -748,85 +748,87 @@ export const TieredDispatchResultBanner: React.FC<TieredDispatchResultBannerProp
         </div>
       )}
 
-      {/* Per-delivery cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-        {result.deliveries.map((d) => (
-          <div
-            key={d.id}
-            className="rounded-card bg-white/10 border border-white/15 p-3 flex flex-col justify-between gap-2.5"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="font-heading font-bold text-sm text-white">
-                  {formatFriendlyVersionName(d).displayName}
-                </span>
-              </div>
-              {result.mode === 'ONLINE' && (
-                <span className="text-[11px] font-mono text-white/80">
-                  {d.assigned_students_count ?? d.assigned_students.length} student(s)
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {result.mode === 'ONLINE' ? (
-                <Link
-                  to={`/deliveries/${d.id}/results`}
-                  className="px-3 py-1 rounded-pill bg-ember text-white text-[11px] font-heading font-semibold hover:bg-ember/90 transition-colors"
-                >
-                  Results Roster →
-                </Link>
-              ) : (
-                <>
-                  <Link
-                    to={`/papers/${paperId}/versions/${d.paper_version}/print`}
-                    className="px-2.5 py-1 rounded-pill bg-lime text-ink text-[11px] font-heading font-semibold hover:bg-lime/90 inline-flex items-center gap-1"
-                  >
-                    <Printer className="w-3 h-3" />
-                    <span>Print</span>
-                  </Link>
-                  <button
-                    type="button"
-                    disabled={exportingPdfKey !== null}
-                    onClick={() => void handleTriggerSinglePdf(d.paper_version, 'paper')}
-                    className="px-2.5 py-1 rounded-pill bg-surface text-ink text-[11px] font-heading font-semibold hover:bg-bg inline-flex items-center gap-1 cursor-pointer disabled:opacity-55"
-                  >
-                    <FileDown className="w-3 h-3 text-forest" />
-                    <span>Paper .pdf</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={exportingPdfKey !== null}
-                    onClick={() => void handleTriggerSinglePdf(d.paper_version, 'answer-key')}
-                    className="px-2.5 py-1 rounded-pill bg-white/15 text-white text-[11px] font-heading font-semibold hover:bg-white/25 inline-flex items-center gap-1 cursor-pointer disabled:opacity-55"
-                  >
-                    <Download className="w-3 h-3" />
-                    <span>Key .pdf</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={exportingKey === `${d.paper_version}-paper`}
-                    onClick={() => onExportDocx(d.paper_version, 'paper')}
-                    className="px-2.5 py-1 rounded-pill bg-white/10 text-white/90 text-[11px] font-heading font-semibold hover:bg-white/20 inline-flex items-center gap-1 cursor-pointer disabled:opacity-55"
-                  >
-                    <FileText className="w-3 h-3" />
-                    <span>.docx</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={exportingKey === `${d.paper_version}-answer-key`}
-                    onClick={() => onExportDocx(d.paper_version, 'answer-key')}
-                    className="px-2.5 py-1 rounded-pill bg-white/10 text-white/90 text-[11px] font-heading font-semibold hover:bg-white/20 inline-flex items-center gap-1 cursor-pointer disabled:opacity-55"
-                  >
-                    <Download className="w-3 h-3" />
-                    <span>Key .docx</span>
-                  </button>
-                </>
-              )}
-            </div>
+      {/* ONLINE: Single unified Results Roster CTA; PRINT: per-set export cards */}
+      {result.mode === 'ONLINE' ? (
+        <div className="pt-1 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs font-mono text-white/75">
+            {result.deliveries_count} set{result.deliveries_count === 1 ? '' : 's'} grouped under one unified results roster.
           </div>
-        ))}
-      </div>
+          <Link
+            to={
+              result.batch_id
+                ? `/deliveries/batch/${result.batch_id}/results`
+                : `/deliveries/${result.deliveries[0]?.id}/results`
+            }
+            className="px-5 py-2.5 rounded-pill bg-ember text-white text-xs sm:text-sm font-heading font-semibold hover:bg-ember/90 transition-colors shadow-sm inline-flex items-center gap-1.5"
+          >
+            <span>Open Results Roster →</span>
+          </Link>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+          {result.deliveries.map((d) => (
+            <div
+              key={d.id}
+              className="rounded-card bg-white/10 border border-white/15 p-3 flex flex-col justify-between gap-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="font-heading font-bold text-sm text-white">
+                    {formatFriendlyVersionName(d).displayName}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Link
+                  to={`/papers/${paperId}/versions/${d.paper_version}/print`}
+                  className="px-2.5 py-1 rounded-pill bg-lime text-ink text-[11px] font-heading font-semibold hover:bg-lime/90 inline-flex items-center gap-1"
+                >
+                  <Printer className="w-3 h-3" />
+                  <span>Print</span>
+                </Link>
+                <button
+                  type="button"
+                  disabled={exportingPdfKey !== null}
+                  onClick={() => void handleTriggerSinglePdf(d.paper_version, 'paper')}
+                  className="px-2.5 py-1 rounded-pill bg-surface text-ink text-[11px] font-heading font-semibold hover:bg-bg inline-flex items-center gap-1 cursor-pointer disabled:opacity-55"
+                >
+                  <FileDown className="w-3 h-3 text-forest" />
+                  <span>Paper .pdf</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingPdfKey !== null}
+                  onClick={() => void handleTriggerSinglePdf(d.paper_version, 'answer-key')}
+                  className="px-2.5 py-1 rounded-pill bg-white/15 text-white text-[11px] font-heading font-semibold hover:bg-white/25 inline-flex items-center gap-1 cursor-pointer disabled:opacity-55"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>Key .pdf</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingKey === `${d.paper_version}-paper`}
+                  onClick={() => onExportDocx(d.paper_version, 'paper')}
+                  className="px-2.5 py-1 rounded-pill bg-white/10 text-white/90 text-[11px] font-heading font-semibold hover:bg-white/20 inline-flex items-center gap-1 cursor-pointer disabled:opacity-55"
+                >
+                  <FileText className="w-3 h-3" />
+                  <span>.docx</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingKey === `${d.paper_version}-answer-key`}
+                  onClick={() => onExportDocx(d.paper_version, 'answer-key')}
+                  className="px-2.5 py-1 rounded-pill bg-white/10 text-white/90 text-[11px] font-heading font-semibold hover:bg-white/20 inline-flex items-center gap-1 cursor-pointer disabled:opacity-55"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>Key .docx</span>
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 };
