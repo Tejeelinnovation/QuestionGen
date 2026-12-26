@@ -32,6 +32,7 @@ const QBMDashboard = React.lazy(() => import('./pages/dashboards/QBMDashboard').
 const TestAttemptPage = React.lazy(() => import('./pages/attempts/TestAttemptPage').then(m => ({ default: m.TestAttemptPage })));
 const ResultPage = React.lazy(() => import('./pages/attempts/ResultPage').then(m => ({ default: m.ResultPage })));
 const ResultsRosterPage = React.lazy(() => import('./pages/attempts/ResultsRosterPage').then(m => ({ default: m.ResultsRosterPage })));
+const BatchResultsRosterPage = React.lazy(() => import('./pages/attempts/BatchResultsRosterPage').then(m => ({ default: m.BatchResultsRosterPage })));
 const GradeAttemptPage = React.lazy(() => import('./pages/attempts/GradeAttemptPage').then(m => ({ default: m.GradeAttemptPage })));
 const PaperSetupPage = React.lazy(() => import('./pages/papers/PaperSetupPage').then(m => ({ default: m.PaperSetupPage })));
 const PaperConfigurePage = React.lazy(() => import('./pages/papers/PaperConfigurePage').then(m => ({ default: m.PaperConfigurePage })));
@@ -255,6 +256,14 @@ export const routes: RouteObject[] = [
         element: (
           <RequireCapability capability="ATTEMPT_TEST">
             <TestAttemptPage />
+          </RequireCapability>
+        ),
+      },
+      {
+        path: 'deliveries/batch/:batchId/results',
+        element: (
+          <RequireCapability anyOf={['ASSIGN_TEST', 'CREATE_PAPER', 'VIEW_SCHOOL_WIDE_CONTROLS']}>
+            <BatchResultsRosterPage />
           </RequireCapability>
         ),
       },

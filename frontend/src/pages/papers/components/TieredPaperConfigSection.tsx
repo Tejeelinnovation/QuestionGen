@@ -12,6 +12,10 @@ interface TieredPaperConfigSectionProps {
   onChangeTierConfigs: (configs: TierGenerationConfig[]) => void;
   autoFinalize: boolean;
   onChangeAutoFinalize: (val: boolean) => void;
+  randomVersionCount?: number;
+  onChangeRandomVersionCount?: (count: number) => void;
+  randomVersionMethod?: 'shuffle' | 'paraphrased';
+  onChangeRandomVersionMethod?: (method: 'shuffle' | 'paraphrased') => void;
   disabled?: boolean;
   isPdfSource?: boolean;
 }
@@ -25,6 +29,10 @@ export const TieredPaperConfigSection: React.FC<TieredPaperConfigSectionProps> =
   onChangeTierConfigs,
   autoFinalize,
   onChangeAutoFinalize,
+  randomVersionCount = 1,
+  onChangeRandomVersionCount,
+  randomVersionMethod = 'shuffle',
+  onChangeRandomVersionMethod,
   disabled = false,
   isPdfSource = false,
 }) => {
@@ -94,7 +102,7 @@ export const TieredPaperConfigSection: React.FC<TieredPaperConfigSectionProps> =
                 : 'text-ink/70 hover:text-ink'
             }`}
           >
-            Single Paper
+            Random Versions
           </button>
           <button
             type="button"
@@ -113,13 +121,88 @@ export const TieredPaperConfigSection: React.FC<TieredPaperConfigSectionProps> =
       </div>
 
       {!isTieredMode ? (
-        <div className="text-[11px] text-ink/60 flex items-center gap-2 bg-bg/70 border border-border/60 rounded-card px-3 py-2">
-          <Sparkles className="w-3.5 h-3.5 text-forest shrink-0" />
-          <span>
-            Standard mode generates one question paper for manual review. Switch to{' '}
-            <strong className="text-ink">Multi-Tier Sets</strong> to target student proficiency tiers
-            with paraphrased anti-copy sets.
-          </span>
+        <div className="space-y-3 bg-bg/60 border border-border/70 rounded-card p-3.5 sm:p-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="text-xs font-heading font-bold text-ink">
+                How many different versions do you want?
+              </div>
+              <p className="text-[11px] text-ink/60">
+                {randomVersionCount <= 1
+                  ? '1 version creates a single exam for the whole class.'
+                  : `${randomVersionCount} versions (Set A–Set ${String.fromCharCode(64 + Math.min(26, randomVersionCount))}) will be assigned randomly & evenly across students (e.g., ~${Math.ceil(40 / randomVersionCount)} per version in a class of 40).`}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {[1, 2, 4, 6, 8, 10].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => onChangeRandomVersionCount?.(n)}
+                  className={`w-8 h-8 rounded-pill text-xs font-heading font-bold border transition-all cursor-pointer ${
+                    randomVersionCount === n
+                      ? 'bg-forest text-white border-forest'
+                      : 'bg-surface text-ink border-border hover:border-forest/60'
+                  }`}
+                >
+                  {n}
+                </button>
+              ))}
+              <input
+                type="number"
+                min={1}
+                max={26}
+                disabled={disabled}
+                value={randomVersionCount}
+                onChange={(e) => {
+                  const v = Math.max(1, Math.min(26, Number(e.target.value) || 1));
+                  onChangeRandomVersionCount?.(v);
+                }}
+                aria-label="Number of random versions"
+                className="w-16 px-2 py-1.5 rounded-pill border border-border bg-surface text-center text-xs font-mono font-bold text-ink"
+              />
+            </div>
+          </div>
+
+          {randomVersionCount > 1 && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-border/60">
+              <span className="text-[11px] font-heading font-semibold text-ink/75">
+                How should versions differ?
+              </span>
+              <div className="inline-flex rounded-pill bg-surface p-1 border border-border self-start sm:self-auto">
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => onChangeRandomVersionMethod?.('shuffle')}
+                  className={`px-3 py-1 rounded-pill text-[11px] font-heading font-semibold cursor-pointer ${
+                    randomVersionMethod === 'shuffle' ? 'bg-forest text-white' : 'text-ink/70 hover:text-ink'
+                  }`}
+                >
+                  Shuffle Order (Instant)
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => onChangeRandomVersionMethod?.('paraphrased')}
+                  className={`px-3 py-1 rounded-pill text-[11px] font-heading font-semibold cursor-pointer ${
+                    randomVersionMethod === 'paraphrased' ? 'bg-forest text-white' : 'text-ink/70 hover:text-ink'
+                  }`}
+                >
+                  Paraphrased Sets (AI)
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="text-[11px] text-ink/55 flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-forest shrink-0" />
+            <span>
+              {randomVersionMethod === 'shuffle'
+                ? 'Shuffle Order uses 0 extra AI calls — questions and MCQ options are shuffled safely with answers remapped.'
+                : 'Paraphrased Sets uses AI to create distinct paraphrased wording for each set while keeping difficulty matched.'}
+            </span>
+          </div>
         </div>
       ) : (
         <div className="space-y-4">

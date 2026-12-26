@@ -15,7 +15,7 @@ const STEP_META: Record<WorkflowStep, StepMeta> = {
   setup: { stepNumber: 1, totalSteps: 5, label: 'Paper Blueprint' },
   configure: { stepNumber: 2, totalSteps: 5, label: 'Question Criteria' },
   review: { stepNumber: 3, totalSteps: 5, label: 'Review & Reorder' },
-  version: { stepNumber: 4, totalSteps: 5, label: 'Version Finalize' },
+  version: { stepNumber: 4, totalSteps: 5, label: 'Generated Sets' },
   deliver: { stepNumber: 5, totalSteps: 5, label: 'Schedule Delivery' },
   print: { stepNumber: 5, totalSteps: 5, label: 'Print Summary' },
 };

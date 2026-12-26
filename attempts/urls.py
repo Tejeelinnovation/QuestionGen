@@ -4,6 +4,11 @@ URL configuration for the attempts app.
 
 from django.urls import path
 
+from .batch_views import (
+    BatchDeliveryResultsView,
+    BatchGradebookExportView,
+    GroupedDeliveryListView,
+)
 from .views import (
     AttemptAcceptAIGradesView,
     AttemptAnswerGradeView,
@@ -21,6 +26,10 @@ from .views import (
 )
 
 urlpatterns = [
+    # Unified Teacher Results Hub (grouped by exam batch)
+    path("deliveries/grouped/", GroupedDeliveryListView.as_view(), name="delivery-grouped-list"),
+    path("deliveries/batch/<uuid:batch_id>/results/", BatchDeliveryResultsView.as_view(), name="delivery-batch-results"),
+    path("deliveries/batch/<uuid:batch_id>/export-gradebook/", BatchGradebookExportView.as_view(), name="delivery-batch-export-gradebook"),
     # Start or resume attempt: GET /api/deliveries/{id}/start/
     path("deliveries/<int:pk>/start/", AttemptStartResumeView.as_view(), name="delivery-start"),
     # Teacher roster results: GET /api/deliveries/{id}/results/

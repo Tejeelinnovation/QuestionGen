@@ -67,6 +67,8 @@ const PaperConfigurePageDesktop: React.FC = () => {
 
   // Phase 3: Multi-tier + Paraphrased Sets state
   const [isTieredMode, setIsTieredMode] = useState<boolean>(false);
+  const [randomVersionCount, setRandomVersionCount] = useState<number>(1);
+  const [randomVersionMethod, setRandomVersionMethod] = useState<'shuffle' | 'paraphrased'>('shuffle');
   const [tierConfigs, setTierConfigs] = useState<TierGenerationConfig[]>([
     { tier: 2, variant_count: 3 },
     { tier: 5, variant_count: 3 },
@@ -304,7 +306,11 @@ const PaperConfigurePageDesktop: React.FC = () => {
 
       const reviewPayload = {
         questions: candidateQuestions,
-        constraints,
+        constraints: {
+          ...constraints,
+          random_version_count: randomVersionCount,
+          random_version_method: randomVersionMethod,
+        },
       };
       sessionStorage.setItem(`paper_${paperId}_review`, JSON.stringify(reviewPayload));
 
@@ -998,6 +1004,10 @@ const PaperConfigurePageDesktop: React.FC = () => {
           onChangeTierConfigs={setTierConfigs}
           autoFinalize={autoFinalizeTiered}
           onChangeAutoFinalize={setAutoFinalizeTiered}
+          randomVersionCount={randomVersionCount}
+          onChangeRandomVersionCount={setRandomVersionCount}
+          randomVersionMethod={randomVersionMethod}
+          onChangeRandomVersionMethod={setRandomVersionMethod}
           disabled={isSubmitting || isRunningAsync}
           isPdfSource={paper?.specifications?.source_mode === 'pdf'}
         />

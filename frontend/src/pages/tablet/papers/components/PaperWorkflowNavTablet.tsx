@@ -14,7 +14,7 @@ const STEPS: StepDef[] = [
   { key: 'setup', number: '01', label: 'Setup' },
   { key: 'configure', number: '02', label: 'Configure' },
   { key: 'review', number: '03', label: 'Review' },
-  { key: 'version', number: '04', label: 'Version' },
+  { key: 'version', number: '04', label: 'Generated Sets' },
   { key: 'deliver', number: '05', label: 'Deliver' },
   { key: 'print', number: '06', label: 'Print' },
 ];

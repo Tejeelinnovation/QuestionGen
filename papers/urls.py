@@ -9,6 +9,10 @@ from .custom_eval_api import (
     CustomDiagramUploadView,
     CustomEvaluationPaperCreateView,
 )
+from .random_versions_api import (
+    PaperCreateRandomVersionsView,
+    PaperRandomVersionsDeliverView,
+)
 from .views import (
     DeliveryDetailView,
     DeliveryListView,
@@ -76,6 +80,9 @@ urlpatterns = [
     # Phase 4: Class tier-coverage check & tier-locked random dispatch
     path("papers/<int:pk>/tier-coverage/", PaperTierCoverageView.as_view(), name="paper-tier-coverage"),
     path("papers/<int:pk>/deliver-tiered/", PaperTieredDeliverView.as_view(), name="paper-deliver-tiered"),
+    # Mode 2: Random Versions (Shuffle Order + Even Random Class Assignment)
+    path("papers/<int:pk>/create-random-versions/", PaperCreateRandomVersionsView.as_view(), name="paper-create-random-versions"),
+    path("papers/<int:pk>/deliver-random-versions/", PaperRandomVersionsDeliverView.as_view(), name="paper-deliver-random-versions"),
     # Phase 5 + Async Disk-Backed ZIP Print Pack Export & Paper Batch Delivery Summary
     path("papers/<int:pk>/export-tiered-zip/", PaperTieredZipExportView.as_view(), name="paper-export-tiered-zip"),
     path("papers/<int:pk>/export-pack-async/", PaperPackAsyncExportView.as_view(), name="paper-export-pack-async"),

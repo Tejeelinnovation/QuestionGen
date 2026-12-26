@@ -4,6 +4,7 @@ import { useAuth } from '../../../auth/AuthContext';
 import { papersApi } from '../../../api/papers';
 import { usersApi } from '../../../api/users';
 import type { Paper, User, Delivery } from '../../../types';
+import { getDeliveryResultsPath, groupDeliveriesByBatch } from '../../../lib/groupDeliveries';
 import { getStaggerDelay, MOTION } from '../../../lib/motion';
 import { CreateUserDrawer } from '../../../components/users/CreateUserDrawer';
 import { CustomSelect } from '../../../components/ui/custom-select';
@@ -630,16 +631,16 @@ export const TeacherDashboardMobile: React.FC = () => {
             </button>
           </div>
         ) : (
-          paginatedDeliveries.map((d, idx) => (
+          groupDeliveriesByBatch(paginatedDeliveries).map((d, idx) => (
             <div
-              key={d.id}
+              key={d.batch_id ? `batch-${d.batch_id}` : d.id}
               style={getStaggerDelay(idx, true)}
               className={`animate-card-enter p-3.5 rounded-card bg-surface border border-border shadow-xs space-y-2 ${MOTION.touch.card.className}`}
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="space-y-1 min-w-0">
                   <span className="font-heading font-bold text-xs text-ink block truncate">
-                    Delivery #{d.id} • {d.paper_title || 'Assessment'}
+                    {d._groupCount > 1 ? `Batch (${d._groupCount} Sets)` : `Delivery #${d.id}`} • {d.paper_title || 'Assessment'}
                   </span>
                   <div className="text-[11px] text-ink/60 flex flex-wrap items-center gap-1.5">
                     <Clock className="w-3 h-3 text-ink/40" />
@@ -661,10 +662,10 @@ export const TeacherDashboardMobile: React.FC = () => {
                 </div>
                 {d.mode === 'ONLINE' ? (
                   <Link
-                    to={`/deliveries/${d.id}/results`}
+                    to={getDeliveryResultsPath(d)}
                     className="px-2.5 py-1 rounded-pill bg-surface-muted border border-border text-[11px] font-heading font-semibold text-forest hover:bg-forest hover:text-white transition-colors shrink-0"
                   >
-                    Results Roster →
+                    {d.batch_id ? 'Results Hub →' : 'Results Roster →'}
                   </Link>
                 ) : d.paper_id ? (
                   <Link

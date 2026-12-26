@@ -15,6 +15,7 @@ import { BulkTierToolbar } from '../../components/users/BulkTierToolbar';
 import { StudentProgressionStatusChips } from '../../components/users/StudentProgressionStatusChips';
 import { StudentProgressionModal } from '../../components/users/StudentProgressionModal';
 import { canEditUser } from '../../utils/userPermissions';
+import { getDeliveryResultsPath, groupDeliveriesByBatch } from '../../lib/groupDeliveries';
 import { getStaggerDelay, MOTION } from '../../lib/motion';
 import { Plus, Edit2, Trash2, Lock, AlertCircle, CheckCircle2, X, Search, SlidersHorizontal, RotateCcw, TrendingUp, ArrowUpDown } from 'lucide-react';
 import { useTeacherMyClass } from '../../hooks/useTeacherMyClass';
@@ -698,16 +699,16 @@ const TeacherDashboardDesktop: React.FC = () => {
 
           {!isLoadingDeliveries && !deliveriesError && filteredDeliveries.length > 0 && (
             <div className="space-y-3">
-              {paginatedDeliveries.map((d, idx) => (
+              {groupDeliveriesByBatch(paginatedDeliveries).map((d, idx) => (
                 <div
-                  key={d.id}
+                  key={d.batch_id ? `batch-${d.batch_id}` : d.id}
                   style={getStaggerDelay(idx)}
                   className={`animate-card-enter bg-surface border border-border rounded-card p-4 shadow-card flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${MOTION.hoverLift.className} ${MOTION.touch.card.className}`}
                 >
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-xs font-bold text-ink">
-                        Delivery #{d.id}
+                        {d._groupCount > 1 ? `Exam Batch (${d._groupCount} Sets)` : `Delivery #${d.id}`}
                       </span>
                       <span
                         className={`pill text-[10px] ${
@@ -716,10 +717,16 @@ const TeacherDashboardDesktop: React.FC = () => {
                       >
                         {d.mode}
                       </span>
-                      <span className="pill pill-muted text-[10px]">
-                        Ver. {d.version_label}
-                      </span>
-                      {d.proficiency_tier && (
+                      {d._groupCount > 1 ? (
+                        <span className="pill pill-forest text-[10px]">
+                          {d._isTieredGroup ? `${d._groupTrackCount} Tracks` : `${d._groupCount} Random Sets`}
+                        </span>
+                      ) : (
+                        <span className="pill pill-muted text-[10px]">
+                          Ver. {d.version_label}
+                        </span>
+                      )}
+                      {d._groupCount === 1 && d.proficiency_tier && (
                         <ProficiencyBadge
                           tier={d.proficiency_tier}
                           label={d.proficiency_label}
@@ -739,17 +746,17 @@ const TeacherDashboardDesktop: React.FC = () => {
                     </h4>
 
                     <div className="text-[11px] text-ink/60 font-mono">
-                      {d.assigned_students?.length || 0} candidates assigned • Scheduled {new Date(d.created_at).toLocaleDateString()}
+                      {d._groupAssignedTotal} candidates assigned • Scheduled {new Date(d.created_at).toLocaleDateString()}
                     </div>
                   </div>
 
                   <div>
                     {d.mode === 'ONLINE' ? (
                       <Link
-                        to={`/deliveries/${d.id}/results`}
+                        to={getDeliveryResultsPath(d)}
                         className="inline-block px-3.5 py-1.5 rounded-pill bg-ember text-white font-heading font-semibold text-xs hover:bg-ember/90 transition-colors"
                       >
-                        Results Roster →
+                        {d._groupCount > 1 ? 'Unified Results →' : 'Results Roster →'}
                       </Link>
                     ) : d.paper_id ? (
                       <Link

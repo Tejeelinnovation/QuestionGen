@@ -15,7 +15,7 @@ const STEPS: StepDef[] = [
   { key: 'setup', number: '01', label: 'Setup', sublabel: 'Blueprint' },
   { key: 'configure', number: '02', label: 'Configure', sublabel: 'Constraints' },
   { key: 'review', number: '03', label: 'Review', sublabel: 'Candidate Pool' },
-  { key: 'version', number: '04', label: 'Version', sublabel: 'Immutable Snapshot' },
+  { key: 'version', number: '04', label: 'Generated Sets', sublabel: 'Tiers / Random Sets' },
   { key: 'deliver', number: '05', label: 'Deliver', sublabel: 'Assign & Schedule' },
   { key: 'print', number: '06', label: 'Print', sublabel: 'Restrained Layout' },
 ];

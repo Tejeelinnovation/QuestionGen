@@ -15,6 +15,7 @@ import { Plus, Edit2, Trash2, Lock, AlertCircle, CheckCircle2, X, Search, Slider
 import { useTeacherMyClass } from '../../../hooks/useTeacherMyClass';
 import { sortStudentsByMyClass } from '../../../utils/studentSort';
 import type { Paper, User, Delivery } from '../../../types';
+import { getDeliveryResultsPath, groupDeliveriesByBatch } from '../../../lib/groupDeliveries';
 import { getStaggerDelay, MOTION } from '../../../lib/motion';
 import {
   SkeletonPaperGrid,
@@ -666,16 +667,16 @@ export const TeacherDashboardTablet: React.FC = () => {
 
           {!isLoadingDeliveries && !deliveriesError && filteredDeliveries.length > 0 && (
             <div className="space-y-3">
-              {paginatedDeliveries.map((d, idx) => (
+              {groupDeliveriesByBatch(paginatedDeliveries).map((d, idx) => (
                 <div
-                  key={d.id}
+                  key={d.batch_id ? `batch-${d.batch_id}` : d.id}
                   style={getStaggerDelay(idx)}
                   className={`animate-card-enter bg-surface border border-border rounded-card p-4 shadow-card space-y-3 ${MOTION.touch.card.className}`}
                 >
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-xs font-bold text-ink">
-                        #{d.id}
+                        {d._groupCount > 1 ? `Batch (${d._groupCount} Sets)` : `#${d.id}`}
                       </span>
                       <span
                         className={`pill text-[10px] ${
@@ -714,10 +715,10 @@ export const TeacherDashboardTablet: React.FC = () => {
                   <div className="pt-2 border-t border-border flex items-center justify-end">
                     {d.mode === 'ONLINE' ? (
                       <Link
-                        to={`/deliveries/${d.id}/results`}
+                        to={getDeliveryResultsPath(d)}
                         className="px-4 py-2 rounded-pill bg-ember text-white font-heading font-semibold text-xs hover:bg-ember/90 transition-colors min-h-[40px] flex items-center"
                       >
-                        Results Roster →
+                        {d.batch_id ? 'Unified Results →' : 'Results Roster →'}
                       </Link>
                     ) : d.paper_id ? (
                       <Link
