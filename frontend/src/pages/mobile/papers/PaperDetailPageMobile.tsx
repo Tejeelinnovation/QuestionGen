@@ -115,13 +115,15 @@ export const PaperDetailPageMobile: React.FC = () => {
       {/* Action: Configure New Version + Smart Tiered Delivery */}
       {hasCapability('CREATE_PAPER') && (
         <div className="space-y-2">
-          <Link
-            to={`/papers/${paperId}/configure`}
-            className="w-full py-3 px-4 rounded-pill bg-forest text-white font-heading font-semibold text-xs hover:bg-forest/90 active:scale-95 transition-all shadow-xs flex items-center justify-center gap-2 min-h-[48px] cursor-pointer"
-          >
-            <FilePlus className="w-4 h-4" />
-            <span>Configure New Version</span>
-          </Link>
+          {!(paper.versions || []).some((v) => Boolean(v.proficiency_tier)) && (
+            <Link
+              to={`/papers/${paperId}/configure`}
+              className="w-full py-3 px-4 rounded-pill bg-forest text-white font-heading font-semibold text-xs hover:bg-forest/90 active:scale-95 transition-all shadow-xs flex items-center justify-center gap-2 min-h-[48px] cursor-pointer"
+            >
+              <FilePlus className="w-4 h-4" />
+              <span>Configure New Version</span>
+            </Link>
+          )}
           {hasCapability('ASSIGN_TEST') && (paper.versions || []).some((v) => Boolean(v.proficiency_tier)) && (
             <Link
               to={`/papers/${paperId}/deliver-tiered`}
