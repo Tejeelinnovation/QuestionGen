@@ -515,6 +515,16 @@ export interface TierCoverageVersionItem {
   question_count: number;
 }
 
+export interface TierCoverageStudentItem {
+  id: number;
+  username: string;
+  first_name: string;
+  last_name: string;
+  email?: string;
+  roll_number?: string;
+  already_assigned?: boolean;
+}
+
 export interface MatchedTierCoverageItem {
   tier: number;
   label: string;
@@ -524,6 +534,7 @@ export interface MatchedTierCoverageItem {
   finalized_versions_count: number;
   draft_versions_count: number;
   recommended_variant_count: number;
+  students?: TierCoverageStudentItem[];
   versions: TierCoverageVersionItem[];
 }
 
@@ -541,6 +552,7 @@ export interface MissingTierCoverageItem {
     first_name: string;
     last_name: string;
   }>;
+  students?: TierCoverageStudentItem[];
 }
 
 export interface AvailablePaperTierItem {

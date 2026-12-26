@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
   FileDown,
   FileText,
@@ -24,8 +26,65 @@ import { ProficiencyBadge } from '../../../components/users/ProficiencyBadge';
 import { formatFriendlyVersionName } from '../../../utils/versionLabelUtils';
 import type {
   TierCoverageReport,
+  TierCoverageStudentItem,
   TieredDeliveryDispatchResponse,
 } from '../../../types';
+
+const TierStudentList: React.FC<{ students: TierCoverageStudentItem[] }> = ({ students }) => {
+  if (!students || students.length === 0) {
+    return (
+      <div className="mt-2.5 pt-2.5 border-t border-border/60 text-[11px] text-ink/55 italic">
+        No student records available for this tier.
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-2.5 pt-2.5 border-t border-border/60 space-y-1.5 max-h-60 overflow-y-auto pr-1">
+      {students.map((st) => {
+        const displayName =
+          st.first_name || st.last_name
+            ? `${st.first_name} ${st.last_name}`.trim()
+            : st.username;
+        return (
+          <div
+            key={st.id}
+            className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-surface border border-border/60 text-xs"
+          >
+            <div className="min-w-0 flex items-center gap-2.5">
+              <div className="w-6 h-6 rounded-full bg-forest/10 text-forest font-heading font-bold text-[10px] flex items-center justify-center shrink-0">
+                {displayName.slice(0, 2).toUpperCase()}
+              </div>
+              <div className="min-w-0">
+                <div className="font-heading font-semibold text-ink truncate">
+                  {displayName}
+                  {st.roll_number && (
+                    <span className="ml-1.5 text-[10px] font-mono text-ink/50">
+                      #{st.roll_number}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[10px] font-mono text-ink/50 truncate">
+                  @{st.username}
+                  {st.email ? ` • ${st.email}` : ''}
+                </div>
+              </div>
+            </div>
+            <span
+              className={`px-2 py-0.5 rounded-pill text-[10px] font-heading font-semibold shrink-0 ${
+                st.already_assigned
+                  ? 'bg-surface-muted text-ink/60 border border-border'
+                  : 'bg-forest/10 text-forest border border-forest/20'
+              }`}
+            >
+              {st.already_assigned ? 'Already Assigned' : 'Eligible'}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
 
 interface MatchedTiersCardProps {
   mode: 'ONLINE' | 'PRINT';
@@ -49,6 +108,9 @@ export const MatchedTiersCard: React.FC<MatchedTiersCardProps> = ({
   compact = false,
 }) => {
   const rows = mode === 'PRINT' ? coverage.available_paper_tiers : coverage.matched_tiers;
+  const [expandedTiers, setExpandedTiers] = useState<Record<number, boolean>>({});
+  const toggleExpanded = (tier: number) =>
+    setExpandedTiers((prev) => ({ ...prev, [tier]: !prev[tier] }));
 
   return (
     <div className="bg-surface border border-border rounded-card p-4 sm:p-6 shadow-card space-y-4">
@@ -158,6 +220,29 @@ export const MatchedTiersCard: React.FC<MatchedTiersCardProps> = ({
                             <strong className="text-ink">{row.total_students}</strong>
                           </span>
                         )}
+                        {'students' in row && Array.isArray(row.students) && row.students.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              toggleExpanded(row.tier);
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-heading font-semibold text-forest hover:underline cursor-pointer"
+                          >
+                            {expandedTiers[row.tier] ? (
+                              <>
+                                <span>Hide students</span>
+                                <ChevronUp className="w-3.5 h-3.5" />
+                              </>
+                            ) : (
+                              <>
+                                <span>View {row.students.length} students</span>
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              </>
+                            )}
+                          </button>
+                        )}
                       </div>
                     </div>
                   </label>
@@ -202,6 +287,9 @@ export const MatchedTiersCard: React.FC<MatchedTiersCardProps> = ({
                     </div>
                   </div>
                 </div>
+                {expandedTiers[row.tier] && 'students' in row && Array.isArray(row.students) && (
+                  <TierStudentList students={row.students} />
+                )}
               </div>
             );
           })}
@@ -244,6 +332,9 @@ export const MissingTiersGapCard: React.FC<MissingTiersGapCardProps> = ({
 }) => {
   const totalUnits = Math.max(1, activeJob?.total_chunks || 1);
   const doneUnits = Math.min(totalUnits, Math.max(0, activeJob?.completed_chunks || 0));
+  const [expandedMissing, setExpandedMissing] = useState<Record<number, boolean>>({});
+  const toggleMissingExpanded = (tier: number) =>
+    setExpandedMissing((prev) => ({ ...prev, [tier]: !prev[tier] }));
   const { primaryDisplay: quickTimingDisplay } = useLiveProgressTiming({
     jobKey: activeJob?.job_id,
     status: activeJob?.status,
@@ -383,19 +474,40 @@ export const MissingTiersGapCard: React.FC<MissingTiersGapCardProps> = ({
                       </span>
                     </div>
                     {m.student_preview.length > 0 && (
-                      <p className="text-[11px] text-ink/60 truncate">
-                        Students:{' '}
-                        {m.student_preview
-                          .map((s) =>
-                            s.first_name || s.last_name
-                              ? `${s.first_name} ${s.last_name}`.trim()
-                              : s.username
-                          )
-                          .join(', ')}
-                        {m.unassigned_students > m.student_preview.length
-                          ? ` +${m.unassigned_students - m.student_preview.length} more`
-                          : ''}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink/60">
+                        <span className="truncate">
+                          Students:{' '}
+                          {m.student_preview
+                            .map((s) =>
+                              s.first_name || s.last_name
+                                ? `${s.first_name} ${s.last_name}`.trim()
+                                : s.username
+                            )
+                            .join(', ')}
+                          {m.unassigned_students > m.student_preview.length
+                            ? ` +${m.unassigned_students - m.student_preview.length} more`
+                            : ''}
+                        </span>
+                        {(m.students?.length || m.student_preview.length) > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => toggleMissingExpanded(m.tier)}
+                            className="inline-flex items-center gap-1 text-[11px] font-heading font-semibold text-ember hover:underline cursor-pointer shrink-0"
+                          >
+                            {expandedMissing[m.tier] ? (
+                              <>
+                                <span>Hide all</span>
+                                <ChevronUp className="w-3.5 h-3.5" />
+                              </>
+                            ) : (
+                              <>
+                                <span>View all {m.students?.length || m.student_preview.length}</span>
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -446,6 +558,9 @@ export const MissingTiersGapCard: React.FC<MissingTiersGapCardProps> = ({
                   </div>
                 )}
               </div>
+              {expandedMissing[m.tier] && (
+                <TierStudentList students={m.students || m.student_preview} />
+              )}
             </div>
           );
         })}

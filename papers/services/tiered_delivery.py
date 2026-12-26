@@ -202,6 +202,18 @@ def compute_tier_coverage(
                     "finalized_versions_count": len(fin_vers),
                     "draft_versions_count": len(draft_vers),
                     "recommended_variant_count": len(fin_vers),
+                    "students": [
+                        {
+                            "id": s.id,
+                            "username": s.username,
+                            "first_name": s.first_name,
+                            "last_name": s.last_name,
+                            "email": getattr(s, "email", "") or "",
+                            "roll_number": str(getattr(s, "roll_number", "") or ""),
+                            "already_assigned": s.id in already_assigned_ids,
+                        }
+                        for s in students_by_tier[t_num]
+                    ],
                     "versions": [
                         {
                             "id": v.id,
@@ -234,6 +246,18 @@ def compute_tier_coverage(
                             "last_name": s.last_name,
                         }
                         for s in (unassigned_by_tier[t_num] or students_by_tier[t_num])[:6]
+                    ],
+                    "students": [
+                        {
+                            "id": s.id,
+                            "username": s.username,
+                            "first_name": s.first_name,
+                            "last_name": s.last_name,
+                            "email": getattr(s, "email", "") or "",
+                            "roll_number": str(getattr(s, "roll_number", "") or ""),
+                            "already_assigned": s.id in already_assigned_ids,
+                        }
+                        for s in students_by_tier[t_num]
                     ],
                 }
             )
