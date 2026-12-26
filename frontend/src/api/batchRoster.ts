@@ -149,8 +149,20 @@ export const batchRosterApi = {
 
   createRandomVersions: async (
     paperId: number,
-    payload: { source_version_id?: number; count: number; shuffle_options?: boolean; auto_finalize?: boolean }
-  ): Promise<{ paper_id: number; count: number; versions: Array<{ id: number; version_label: string; status: string; total_marks: number }> }> => {
+    payload: {
+      source_version_id?: number;
+      count: number;
+      method?: 'shuffle' | 'paraphrased';
+      shuffle_options?: boolean;
+      auto_finalize?: boolean;
+    }
+  ): Promise<{
+    paper_id: number;
+    method: 'shuffle' | 'paraphrased';
+    paraphrase_fallback?: boolean;
+    count: number;
+    versions: Array<{ id: number; version_label: string; status: string; total_marks: number }>;
+  }> => {
     const res = await apiClient.post(`/api/papers/${paperId}/create-random-versions/`, payload);
     return res.data;
   },

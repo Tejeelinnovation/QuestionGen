@@ -140,6 +140,112 @@ def create_shuffled_versions(
     return created
 
 
+def create_paraphrased_random_versions(
+    *,
+    paper: Paper,
+    source_version: PaperVersion,
+    count: int,
+    auto_finalize: bool = True,
+    shuffle_options: bool = True,
+    seed: Optional[int] = None,
+) -> tuple[List[PaperVersion], bool]:
+    """
+    Create `count` distinct untiered paraphrased versions reusing the existing
+    ParaphraseAndInversionService + VariantPaperBuilder.
+    Falls back cleanly to shuffled versions if the AI paraphraser fails so
+    teachers are never blocked; returns (versions, used_fallback).
+    """
+    safe_count = max(1, min(26, int(count)))
+    if safe_count == 1:
+        if auto_finalize and source_version.status != VersionStatus.FINALIZED:
+            source_version.status = VersionStatus.FINALIZED
+            source_version.save(update_fields=["status", "updated_at"])
+        return [source_version], False
+
+    master_qs = copy.deepcopy(source_version.question_snapshot or [])
+    used_fallback = False
+    bundles: List[Dict[str, Any]] = []
+
+    try:
+        from generation.services.tier_variant_engine import (
+            ParaphraseAndInversionService,
+            VariantPaperBuilder,
+        )
+
+        variants_per_q = ParaphraseAndInversionService.recommended_variants_per_question(
+            safe_count, is_sibling=False
+        )
+        variants_map = ParaphraseAndInversionService.generate_question_variants_map(
+            master_qs,
+            variants_per_question=variants_per_q,
+            paced_delay_sec=0.8,
+        )
+        bundles = VariantPaperBuilder.build_paper_variants(
+            master_qs,
+            variant_count=safe_count,
+            variants_map=variants_map,
+            proficiency_tier=None,
+        )
+    except Exception:
+        used_fallback = True
+        return (
+            create_shuffled_versions(
+                paper=paper,
+                source_version=source_version,
+                count=safe_count,
+                shuffle_options=shuffle_options,
+                auto_finalize=auto_finalize,
+                seed=seed,
+            ),
+            True,
+        )
+
+    if not bundles:
+        return (
+            create_shuffled_versions(
+                paper=paper,
+                source_version=source_version,
+                count=safe_count,
+                shuffle_options=shuffle_options,
+                auto_finalize=auto_finalize,
+                seed=seed,
+            ),
+            True,
+        )
+
+    existing_labels = set(paper.versions.values_list("version_label", flat=True))
+    rng = random.Random(seed)
+    created: List[PaperVersion] = []
+
+    with transaction.atomic():
+        next_idx = 1
+        for bundle in bundles[:safe_count]:
+            while True:
+                label = random_version_label(next_idx)
+                next_idx += 1
+                if label not in existing_labels:
+                    existing_labels.add(label)
+                    break
+
+            qs = bundle.get("questions") or master_qs
+            if shuffle_options:
+                qs = _shuffle_question_snapshot(qs, rng, shuffle_options=True)
+
+            ver = PaperVersion.objects.create(
+                paper=paper,
+                version_label=label,
+                proficiency_tier=None,
+                variant_index=len(created) + 1,
+                total_marks=source_version.total_marks,
+                question_snapshot=qs,
+                constraints_used=dict(source_version.constraints_used or {}, random_version_mode="paraphrased"),
+                status=VersionStatus.FINALIZED if auto_finalize else VersionStatus.DRAFT,
+            )
+            created.append(ver)
+
+    return created, used_fallback
+
+
 def execute_random_versions_delivery(
     *,
     paper: Paper,

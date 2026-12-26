@@ -7,6 +7,7 @@ import { PaperWorkflowNavMobile } from './components/PaperWorkflowNavMobile';
 import { FilePlus, Edit3 } from 'lucide-react';
 import { EditPaperTitleSubjectModal } from '../../papers/components/EditPaperTitleSubjectModal';
 import { TieredVersionsBrowser } from '../../papers/components/TieredVersionsBrowser';
+import { RandomVersionsPanel } from '../../papers/components/RandomVersionsPanel';
 import { BlueprintTierSummary } from '../../../components/papers/BlueprintTierSummary';
 import { SkeletonPaperDetail } from '../../../components/ui/skeleton';
 
@@ -130,6 +131,16 @@ export const PaperDetailPageMobile: React.FC = () => {
             </Link>
           )}
         </div>
+      )}
+
+      {hasCapability('ASSIGN_TEST') && (paper.versions || []).length > 0 && !(paper.versions || []).some((v) => Boolean(v.proficiency_tier)) && (
+        <RandomVersionsPanel
+          paperId={paperId}
+          versions={paper.versions || []}
+          onVersionsCreated={() => {
+            papersApi.getPaper(paperId).then(setPaper).catch(() => {});
+          }}
+        />
       )}
 
       {/* Versions List Feed */}

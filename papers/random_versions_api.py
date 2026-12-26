@@ -12,6 +12,7 @@ from rest_framework.views import APIView
 
 from papers.models import DeliveryMode, Paper, PaperVersion
 from papers.services.random_versions import (
+    create_paraphrased_random_versions,
     create_shuffled_versions,
     execute_random_versions_delivery,
 )
@@ -45,17 +46,32 @@ class PaperCreateRandomVersionsView(APIView):
         count = max(1, min(26, int(request.data.get("count") or 1)))
         shuffle_options = bool(request.data.get("shuffle_options", True))
         auto_finalize = bool(request.data.get("auto_finalize", True))
+        method = str(request.data.get("method") or "shuffle").strip().lower()
+        if method not in ("shuffle", "paraphrased"):
+            method = "shuffle"
 
-        versions = create_shuffled_versions(
-            paper=paper,
-            source_version=source_ver,
-            count=count,
-            shuffle_options=shuffle_options,
-            auto_finalize=auto_finalize,
-        )
+        used_fallback = False
+        if method == "paraphrased":
+            versions, used_fallback = create_paraphrased_random_versions(
+                paper=paper,
+                source_version=source_ver,
+                count=count,
+                shuffle_options=shuffle_options,
+                auto_finalize=auto_finalize,
+            )
+        else:
+            versions = create_shuffled_versions(
+                paper=paper,
+                source_version=source_ver,
+                count=count,
+                shuffle_options=shuffle_options,
+                auto_finalize=auto_finalize,
+            )
         return Response(
             {
                 "paper_id": paper.id,
+                "method": "shuffle" if used_fallback else method,
+                "paraphrase_fallback": used_fallback,
                 "count": len(versions),
                 "versions": [
                     {

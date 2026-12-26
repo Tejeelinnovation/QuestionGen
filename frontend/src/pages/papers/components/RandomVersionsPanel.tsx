@@ -23,6 +23,7 @@ export const RandomVersionsPanel: React.FC<RandomVersionsPanelProps> = ({
   const [classes, setClasses] = useState<Array<{ id: number; name: string }>>([]);
   const [classId, setClassId] = useState<string>('');
   const [count, setCount] = useState<number>(4);
+  const [method, setMethod] = useState<'shuffle' | 'paraphrased'>('shuffle');
   const [shuffleOptions, setShuffleOptions] = useState<boolean>(true);
   const [isBusy, setIsBusy] = useState<boolean>(false);
 
@@ -52,6 +53,7 @@ export const RandomVersionsPanel: React.FC<RandomVersionsPanelProps> = ({
       const created = await batchRosterApi.createRandomVersions(paperId, {
         source_version_id: sourceVersion.id,
         count,
+        method,
         shuffle_options: shuffleOptions,
         auto_finalize: true,
       });
@@ -61,9 +63,15 @@ export const RandomVersionsPanel: React.FC<RandomVersionsPanelProps> = ({
         version_ids: vIds,
         mode: 'ONLINE',
       });
-      toast.success(
-        `Distributed ${delivered.version_count} random versions to ${delivered.total_students_assigned} students.`
-      );
+      if (created.paraphrase_fallback) {
+        toast.warning(
+          `AI paraphrasing unavailable — distributed ${delivered.version_count} shuffled versions instead to ${delivered.total_students_assigned} students.`
+        );
+      } else {
+        toast.success(
+          `Distributed ${delivered.version_count} ${created.method === 'paraphrased' ? 'paraphrased' : 'shuffled'} versions to ${delivered.total_students_assigned} students.`
+        );
+      }
       onVersionsCreated?.();
       navigate(`/deliveries/batch/${delivered.batch_id}/results`);
     } catch (err: any) {
@@ -125,6 +133,30 @@ export const RandomVersionsPanel: React.FC<RandomVersionsPanelProps> = ({
             placeholder="Select class"
             options={classes.map((c) => ({ value: String(c.id), label: c.name }))}
           />
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <label className="text-[10px] font-mono uppercase text-ink/55">Version Style</label>
+        <div className="inline-flex rounded-pill bg-bg p-1 border border-border w-full">
+          <button
+            type="button"
+            onClick={() => setMethod('shuffle')}
+            className={`flex-1 py-1.5 rounded-pill text-[11px] font-heading font-semibold cursor-pointer ${
+              method === 'shuffle' ? 'bg-forest text-white' : 'text-ink/70 hover:text-ink'
+            }`}
+          >
+            Shuffle Order (Instant)
+          </button>
+          <button
+            type="button"
+            onClick={() => setMethod('paraphrased')}
+            className={`flex-1 py-1.5 rounded-pill text-[11px] font-heading font-semibold cursor-pointer ${
+              method === 'paraphrased' ? 'bg-forest text-white' : 'text-ink/70 hover:text-ink'
+            }`}
+          >
+            Paraphrased Sets (AI)
+          </button>
         </div>
       </div>
 
