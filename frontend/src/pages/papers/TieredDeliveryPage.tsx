@@ -24,7 +24,8 @@ const TieredDeliveryPageDesktop: React.FC = () => {
   );
   const paperId = Number(id);
 
-  const ctrl = useTieredDeliveryController(paperId, preselectedClassId || undefined);
+  const initialMode = searchParams.get('mode')?.toUpperCase() === 'PRINT' ? 'PRINT' : 'ONLINE';
+  const ctrl = useTieredDeliveryController(paperId, preselectedClassId || undefined, initialMode);
 
   if (ctrl.isLoadingInitial) {
     return <SkeletonPaperDetail />;

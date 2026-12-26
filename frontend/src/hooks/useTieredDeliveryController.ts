@@ -13,14 +13,24 @@ import type {
   User,
 } from '../types';
 
-export function useTieredDeliveryController(paperId: number, preselectedClassId?: number) {
+export function useTieredDeliveryController(
+  paperId: number,
+  preselectedClassId?: number,
+  initialMode: 'ONLINE' | 'PRINT' = 'ONLINE'
+) {
   const toast = useToast();
 
   const [paper, setPaper] = useState<Paper | null>(null);
   const [classes, setClasses] = useState<ClassSection[]>([]);
   const [students, setStudents] = useState<User[]>([]);
 
-  const [mode, setMode] = useState<'ONLINE' | 'PRINT'>('ONLINE');
+  const [mode, setMode] = useState<'ONLINE' | 'PRINT'>(initialMode);
+
+  useEffect(() => {
+    if (initialMode === 'PRINT' || initialMode === 'ONLINE') {
+      setMode(initialMode);
+    }
+  }, [initialMode]);
   const [assignmentType, setAssignmentType] = useState<'class' | 'individual'>('class');
   const [selectedClassId, setSelectedClassId] = useState<number | ''>('');
   const [selectedStudentIds, setSelectedStudentIds] = useState<number[]>([]);

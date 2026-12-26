@@ -58,8 +58,13 @@ export const PaperWorkflowNav: React.FC<PaperWorkflowNavProps> = ({
       }
       return `/papers/${paperId}/versions/${versionId}/deliver`;
     }
-    if (step.key === 'print' && versionId) {
-      return `/papers/${paperId}/versions/${versionId}/print`;
+    if (step.key === 'print') {
+      if (versionId) {
+        return `/papers/${paperId}/versions/${versionId}/print`;
+      }
+      if (currentStep === 'version' || currentStep === 'deliver' || currentStep === 'print') {
+        return `/papers/${paperId}/deliver-tiered?mode=PRINT`;
+      }
     }
     return null;
   };
