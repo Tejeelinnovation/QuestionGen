@@ -1124,12 +1124,20 @@ class PdfInspectionService:
                 detected_subject, detected_title = cls._detect_subject_and_title(
                     extracted_full_text, filename
                 )
+                from generation.services.language_service import analyze_text_languages
+
+                language_report = analyze_text_languages(
+                    extracted_full_text,
+                    filename_hint=filename,
+                    subject_hint=detected_subject,
+                )
 
                 summary_payload = {
                     "inspection_id": inspection_id,
                     "filename": filename,
                     "detected_title": detected_title,
                     "detected_subject": detected_subject,
+                    "language_report": language_report,
                     "page_count": page_count,
                     "word_count": total_words,
                     "full_text": extracted_full_text,

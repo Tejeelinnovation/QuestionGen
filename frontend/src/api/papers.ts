@@ -64,6 +64,7 @@ export interface SelectQuestionsConstraints {
     count: number;
     question_types?: string[];
   }>;
+  output_language?: string;
 }
 
 export interface CreateVersionInput {
@@ -161,6 +162,9 @@ function buildSelectQuestionsPayload(constraints: SelectQuestionsConstraints): R
   if (constraints.mark_distribution && constraints.mark_distribution.length > 0) {
     payload.mark_distribution = constraints.mark_distribution;
   }
+  if (constraints.output_language) {
+    payload.output_language = constraints.output_language;
+  }
   return payload;
 }
 
@@ -172,6 +176,13 @@ export const papersApi = {
 
   getPaper: async (id: number): Promise<Paper> => {
     const response = await apiClient.get<Paper>(`/api/papers/${id}/`);
+    return response.data;
+  },
+
+  getPaperLanguageReport: async (
+    id: number
+  ): Promise<{ paper_id: number; output_language: string; language_report: import('../types').LanguageReport }> => {
+    const response = await apiClient.get(`/api/papers/${id}/language-report/`);
     return response.data;
   },
 

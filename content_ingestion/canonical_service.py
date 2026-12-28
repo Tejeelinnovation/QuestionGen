@@ -866,11 +866,20 @@ def build_inspection_summary_from_canonical(
         if canonical_doc.title and (not detected_title or detected_title == filename):
             detected_title = canonical_doc.title
 
+    from generation.services.language_service import analyze_text_languages
+
+    language_report = analyze_text_languages(
+        extracted_full_text,
+        filename_hint=filename or (canonical_doc.title if canonical_doc else "document.pdf"),
+        subject_hint=detected_subject,
+    )
+
     return {
         "inspection_id": inspection_id,
         "filename": filename or "document.pdf",
         "detected_title": detected_title,
         "detected_subject": detected_subject,
+        "language_report": language_report,
         "page_count": total_pages,
         "word_count": word_count,
         "full_text": extracted_full_text,

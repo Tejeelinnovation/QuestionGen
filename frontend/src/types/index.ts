@@ -332,11 +332,48 @@ export interface PdfDetectedFigure {
   drive_file_id?: string;
 }
 
+export interface LanguageBreakdownItem {
+  code: string;
+  label: string;
+  native_label: string;
+  script: string;
+  percent: number;
+  confident: boolean;
+}
+
+export interface LanguageAmbiguousGroup {
+  script: string;
+  percent: number;
+  candidates: { code: string; label: string; native_label: string }[];
+  reason: string;
+}
+
+export interface LanguageSelectableOption {
+  code: string;
+  label: string;
+  native_label: string;
+  percent: number;
+  reason: 'most_content' | 'detected' | 'possible_match' | 'always_available' | string;
+  rtl: boolean;
+}
+
+export interface LanguageReport {
+  breakdown: LanguageBreakdownItem[];
+  default_language: string;
+  ambiguous_groups: LanguageAmbiguousGroup[];
+  selectable_options: LanguageSelectableOption[];
+  non_primary_percent: number;
+  translation_heavy: boolean;
+  translation_threshold: number;
+  total_letters_analyzed: number;
+}
+
 export interface PdfInspectionResult {
   inspection_id: string;
   filename: string;
   detected_title?: string;
   detected_subject?: string;
+  language_report?: LanguageReport;
   page_count: number;
   word_count: number;
   figure_count: number;

@@ -7,6 +7,7 @@ import type { Chapter, PdfInspectionResult } from '../../../types';
 import { PaperWorkflowNavTablet } from './components/PaperWorkflowNavTablet';
 import { FigurePickerGallery } from '../../papers/components/FigurePickerGallery';
 import { DetectedSubjectEditor } from '../../papers/components/DetectedSubjectEditor';
+import { LanguageBreakdownCard } from '../../papers/components/LanguageBreakdownCard';
 import { LargePdfPacedNotice } from '../../papers/components/LargePdfPacedNotice';
 import { PdfInspectionProgress } from '../../papers/components/PdfInspectionProgress';
 import { useAsyncPdfInspection } from '../../../hooks/useAsyncPdfInspection';
@@ -231,6 +232,12 @@ export const PaperSetupPageTablet: React.FC = () => {
             detected_title: title.trim(),
             subject_modified: isSubjectCustomized,
             title_modified: true,
+            ...(inspectionResult.language_report
+              ? {
+                  language_report: inspectionResult.language_report,
+                  output_language: inspectionResult.language_report.default_language,
+                }
+              : {}),
           },
         });
 
@@ -503,6 +510,10 @@ export const PaperSetupPageTablet: React.FC = () => {
 
                 {inspectionResult && (
                   <LargePdfPacedNotice pageCount={inspectionResult.page_count} />
+                )}
+
+                {inspectionResult?.language_report && (
+                  <LanguageBreakdownCard report={inspectionResult.language_report} />
                 )}
 
                 {/* Detected Subject & Title Modification Component */}

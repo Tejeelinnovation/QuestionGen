@@ -32,6 +32,7 @@ from .views import (
     PaperPdfAsyncInspectView,
     PaperPdfInspectJobStatusView,
     PaperPdfInspectCancelView,
+    PaperLanguageReportView,
     PaperDiagramAssetView,
     PaperAsyncGenerateView,
     PaperGenerationJobStatusView,
@@ -66,6 +67,8 @@ urlpatterns = [
     path("papers/", PaperListCreateView.as_view(), name="paper-list-create"),
     # Paper detail: GET /api/papers/{id}/
     path("papers/<int:pk>/", PaperDetailView.as_view(), name="paper-detail"),
+    # Language report & Stage 02 selector options: GET /api/papers/{id}/language-report/
+    path("papers/<int:pk>/language-report/", PaperLanguageReportView.as_view(), name="paper-language-report"),
     # Select candidate questions: POST /api/papers/{id}/select-questions/
     path("papers/<int:pk>/select-questions/", PaperSelectQuestionsView.as_view(), name="paper-select-questions"),
     # Paced async generation for large PDFs: POST /api/papers/{id}/generate-async/

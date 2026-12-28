@@ -8,6 +8,8 @@ import { useToast } from '../../../context/ToastContext';
 import { useAsyncPaperGeneration } from '../../../hooks/useAsyncPaperGeneration';
 import { PacedGenerationProgress } from '../../papers/components/PacedGenerationProgress';
 import { TieredPaperConfigSection } from '../../papers/components/TieredPaperConfigSection';
+import { PaperLanguageSelector } from '../../papers/components/PaperLanguageSelector';
+import { usePaperLanguageReport } from '../../../hooks/usePaperLanguageReport';
 import { extractApiErrorMessage } from '../../../utils/errorUtils';
 import { SkeletonPaperDetail } from '../../../components/ui/skeleton';
 import {
@@ -70,6 +72,12 @@ export const PaperConfigurePageTablet: React.FC = () => {
 
   // Phase 3: Multi-tier + Paraphrased Sets state
   const [isTieredMode, setIsTieredMode] = useState<boolean>(false);
+  const {
+    languageReport,
+    outputLanguage,
+    setOutputLanguage,
+    isLoadingLanguage,
+  } = usePaperLanguageReport(paperId || null);
   const [randomVersionCount, setRandomVersionCount] = useState<number>(1);
   const [randomVersionMethod, setRandomVersionMethod] = useState<'shuffle' | 'paraphrased'>('shuffle');
   const [tierConfigs, setTierConfigs] = useState<TierGenerationConfig[]>([
@@ -265,6 +273,7 @@ export const PaperConfigurePageTablet: React.FC = () => {
         quantity: quantity ? Number(quantity) : (activeTiers.length > 0 ? rubricTotalQuestions : undefined),
         subjects: paper?.subjects?.length ? paper.subjects : undefined,
         duration_minutes: Number(durationMinutes) || 60,
+        output_language: outputLanguage || undefined,
         mark_distribution: activeTiers.length > 0
           ? activeTiers.map((t) => ({
               marks: t.marks,
@@ -878,6 +887,14 @@ export const PaperConfigurePageTablet: React.FC = () => {
             </div>
           </div>
         </div>
+
+        <PaperLanguageSelector
+          report={languageReport}
+          selectedLanguage={outputLanguage}
+          onChangeLanguage={setOutputLanguage}
+          loading={isLoadingLanguage}
+          disabled={isSubmitting || isRunningAsync}
+        />
 
         <TieredPaperConfigSection
           isTieredMode={isTieredMode}

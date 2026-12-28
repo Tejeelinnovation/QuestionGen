@@ -431,6 +431,7 @@ class PaperSelectQuestionsView(APIView):
         req_serializer = SelectQuestionsRequestSerializer(data=request.data)
         req_serializer.is_valid(raise_exception=True)
         data = req_serializer.validated_data
+        _persist_paper_output_language(paper, data.get("output_language"))
 
         # Multimodal Fast Path for Teacher-Uploaded PDF
         if paper.specifications and paper.specifications.get("source_mode") == "pdf":
@@ -1718,6 +1719,8 @@ class PaperAsyncGenerateView(APIView):
             serialize_generation_job,
         )
 
+        _persist_paper_output_language(paper, req_serializer.validated_data.get("output_language"))
+
         job = AsyncPaperGenerationRunner.start_job(
             paper=paper,
             user=request.user,
@@ -1813,6 +1816,8 @@ class PaperTieredAsyncGenerateView(APIView):
         serializer = TieredGenerateRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         v_data = serializer.validated_data
+        constraints_payload = dict(v_data.get("constraints") or {})
+        _persist_paper_output_language(paper, constraints_payload.get("output_language"))
 
         from papers.services.async_generator import serialize_generation_job
         from papers.services.tiered_generation import AsyncTieredGenerationRunner
@@ -1821,7 +1826,7 @@ class PaperTieredAsyncGenerateView(APIView):
             paper=paper,
             user=request.user,
             tier_configs=v_data["tier_configs"],
-            constraints_data=v_data.get("constraints") or {},
+            constraints_data=constraints_payload,
             auto_finalize=v_data.get("auto_finalize", True),
         )
         return Response(serialize_generation_job(job), status=status.HTTP_202_ACCEPTED)
@@ -2428,6 +2433,96 @@ class PaperDeliverySummaryView(APIView):
                 "paper_id": paper.id,
                 "total_deliveries": len(deliveries),
                 "batches": batches,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+def _persist_paper_output_language(paper, raw_lang) -> str | None:
+    """Normalize and persist teacher's selected output language in paper.specifications."""
+    if not raw_lang or not str(raw_lang).strip():
+        return None
+    from generation.services.language_service import normalize_language_code
+
+    code = normalize_language_code(raw_lang, default="en")
+    specs = dict(paper.specifications or {})
+    if specs.get("output_language") != code:
+        specs["output_language"] = code
+        paper.specifications = specs
+        paper.save(update_fields=["specifications", "updated_at"])
+    return code
+
+
+class PaperLanguageReportView(APIView):
+    """
+    GET /api/papers/{id}/language-report/
+
+    Returns the detected language breakdown & Stage 02 selector options for BOTH
+    PDF-backed papers and Curriculum Bank papers (zero LLM calls).
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        paper = get_scoped_papers(request.user).filter(pk=pk).first()
+        if not paper:
+            return Response({"detail": "Paper not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        from generation.services.language_service import analyze_text_languages
+
+        specs = paper.specifications or {}
+        existing_report = specs.get("language_report")
+        output_lang = specs.get("output_language")
+
+        if isinstance(existing_report, dict) and existing_report.get("breakdown"):
+            return Response(
+                {
+                    "paper_id": paper.id,
+                    "output_language": output_lang or existing_report.get("default_language", "en"),
+                    "language_report": existing_report,
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        filename_hint = str(specs.get("pdf_filename") or paper.title or "")
+        subject_hint = ", ".join(str(s) for s in (paper.subjects or []) if s)
+        sample_text = ""
+
+        if specs.get("source_mode") == "pdf":
+            sample_text = str(specs.get("extracted_text") or "").strip()
+            if not sample_text and specs.get("inspection_id"):
+                try:
+                    from papers.services.pdf_harvester import PdfInspectionService
+
+                    cached = PdfInspectionService.get_inspection_data(str(specs["inspection_id"]))
+                    if cached:
+                        sample_text = str(cached.get("full_text") or "").strip()
+                except Exception:
+                    pass
+        else:
+            from content.models import Question
+
+            qs = Question.objects.all()
+            chapter_ids = list(specs.get("chapter_ids") or [])
+            if paper.chapter_id and paper.chapter_id not in chapter_ids:
+                chapter_ids.append(paper.chapter_id)
+            if chapter_ids:
+                qs = qs.filter(topic__chapter_id__in=chapter_ids)
+            elif paper.subjects:
+                qs = qs.filter(topic__chapter__book__subject__in=list(paper.subjects))
+            texts = list(qs.values_list("question_text", flat=True)[:120])
+            sample_text = "\n".join(str(t) for t in texts if t)
+
+        report = analyze_text_languages(
+            sample_text,
+            filename_hint=filename_hint,
+            subject_hint=subject_hint,
+        )
+        return Response(
+            {
+                "paper_id": paper.id,
+                "output_language": output_lang or report.get("default_language", "en"),
+                "language_report": report,
             },
             status=status.HTTP_200_OK,
         )

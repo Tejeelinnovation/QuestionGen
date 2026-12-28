@@ -12,6 +12,8 @@ import { PaperConfigurePageTablet } from '../tablet/papers/PaperConfigurePageTab
 import { PaperConfigurePageMobile } from '../mobile/papers/PaperConfigurePageMobile';
 import { PacedGenerationProgress } from './components/PacedGenerationProgress';
 import { TieredPaperConfigSection } from './components/TieredPaperConfigSection';
+import { PaperLanguageSelector } from './components/PaperLanguageSelector';
+import { usePaperLanguageReport } from '../../hooks/usePaperLanguageReport';
 import { SkeletonPaperDetail } from '../../components/ui/skeleton';
 import { MOTION } from '../../lib/motion';
 import { Clock, CheckCircle2, Plus, Trash2, Sliders, Loader2, Edit3 } from 'lucide-react';
@@ -67,6 +69,12 @@ const PaperConfigurePageDesktop: React.FC = () => {
 
   // Phase 3: Multi-tier + Paraphrased Sets state
   const [isTieredMode, setIsTieredMode] = useState<boolean>(false);
+  const {
+    languageReport,
+    outputLanguage,
+    setOutputLanguage,
+    isLoadingLanguage,
+  } = usePaperLanguageReport(paperId || null);
   const [randomVersionCount, setRandomVersionCount] = useState<number>(1);
   const [randomVersionMethod, setRandomVersionMethod] = useState<'shuffle' | 'paraphrased'>('shuffle');
   const [tierConfigs, setTierConfigs] = useState<TierGenerationConfig[]>([
@@ -270,6 +278,7 @@ const PaperConfigurePageDesktop: React.FC = () => {
         quantity: quantity ? Number(quantity) : (activeTiers.length > 0 ? rubricTotalQuestions : undefined),
         subjects: paper?.subjects?.length ? paper.subjects : undefined,
         duration_minutes: Number(durationMinutes) || 60,
+        output_language: outputLanguage || undefined,
         mark_distribution: activeTiers.length > 0
           ? activeTiers.map((t) => ({
               marks: t.marks,
@@ -995,6 +1004,15 @@ const PaperConfigurePageDesktop: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {/* ── SECTION: Question Paper Language Selector ── */}
+        <PaperLanguageSelector
+          report={languageReport}
+          selectedLanguage={outputLanguage}
+          onChangeLanguage={setOutputLanguage}
+          loading={isLoadingLanguage}
+          disabled={isSubmitting || isRunningAsync}
+        />
 
         {/* ── SECTION: Multi-Tier & Paraphrased Sets Config ── */}
         <TieredPaperConfigSection

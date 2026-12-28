@@ -6,6 +6,7 @@ import type { Chapter, PdfInspectionResult } from '../../types';
 import { PaperWorkflowNav } from './components/PaperWorkflowNav';
 import { FigurePickerGallery } from './components/FigurePickerGallery';
 import { DetectedSubjectEditor } from './components/DetectedSubjectEditor';
+import { LanguageBreakdownCard } from './components/LanguageBreakdownCard';
 import { LargePdfPacedNotice } from './components/LargePdfPacedNotice';
 import { PdfInspectionProgress } from './components/PdfInspectionProgress';
 import { useAsyncPdfInspection } from '../../hooks/useAsyncPdfInspection';
@@ -241,6 +242,12 @@ const PaperSetupPageDesktop: React.FC = () => {
             detected_title: title.trim(),
             subject_modified: isSubjectCustomized,
             title_modified: true,
+            ...(inspectionResult.language_report
+              ? {
+                  language_report: inspectionResult.language_report,
+                  output_language: inspectionResult.language_report.default_language,
+                }
+              : {}),
           },
         });
 
@@ -523,6 +530,10 @@ const PaperSetupPageDesktop: React.FC = () => {
 
                     {inspectionResult && (
                       <LargePdfPacedNotice pageCount={inspectionResult.page_count} />
+                    )}
+
+                    {inspectionResult?.language_report && (
+                      <LanguageBreakdownCard report={inspectionResult.language_report} />
                     )}
 
                     {/* Detected Subject & Title Modification Component */}

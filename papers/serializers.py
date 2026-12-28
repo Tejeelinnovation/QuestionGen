@@ -241,6 +241,13 @@ class SelectQuestionsRequestSerializer(serializers.Serializer):
         allow_null=True,
         help_text="Custom rubric tiers: [{'marks': 1, 'count': 5, 'question_types': ['MCQ']}, ...]",
     )
+    output_language = serializers.CharField(
+        required=False,
+        allow_null=True,
+        allow_blank=True,
+        max_length=32,
+        help_text="Primary paper language code (e.g. 'gu', 'hi', 'sa', 'mr', 'ur', 'en').",
+    )
 
 
 class TierConfigItemSerializer(serializers.Serializer):
