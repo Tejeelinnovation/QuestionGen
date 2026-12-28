@@ -7,8 +7,11 @@ import {
   AttemptQuestionPrompt,
   SolutionKeyReference,
 } from '../../components/attempts/AttemptQuestionContent';
+import { SectionTabsBar } from '../../components/attempts/SectionTabsBar';
+import { QuestionPalette } from '../../components/attempts/QuestionPalette';
 import { MathText } from '../../components/ui/MathText';
 import { isRtlText } from '../../utils/academicText';
+import { useStudentResultSections } from '../../hooks/useStudentResultSections';
 import type { StudentAttemptResult } from '../../types';
 import { useBreakpoint } from '../../hooks/useBreakpoint';
 import { ResultPageTablet } from '../tablet/attempts/ResultPageTablet';
@@ -25,6 +28,8 @@ const ResultPageDesktop: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isDownloading, setIsDownloading] = useState(false);
+
+  const nav = useStudentResultSections(result);
 
   const handleDownloadScorecard = async () => {
     if (!attemptId || isDownloading) return;
@@ -54,14 +59,10 @@ const ResultPageDesktop: React.FC = () => {
       }
     };
 
-    if (attemptId) {
-      fetchResult();
-    }
+    if (attemptId) fetchResult();
   }, [attemptId]);
 
-  if (isLoading) {
-    return <SkeletonScorecard />;
-  }
+  if (isLoading) return <SkeletonScorecard />;
 
   if (errorMessage || !result) {
     return (
@@ -71,10 +72,7 @@ const ResultPageDesktop: React.FC = () => {
             {errorMessage}
           </div>
         )}
-        <Link
-          to="/dashboard/student"
-          className="text-xs font-heading font-semibold text-forest hover:underline"
-        >
+        <Link to="/dashboard/student" className="text-xs font-heading font-semibold text-forest hover:underline">
           ← Return to Student Portal
         </Link>
       </div>
@@ -84,12 +82,10 @@ const ResultPageDesktop: React.FC = () => {
   const isEvaluated = result.status === 'EVALUATED';
   const scoreNum = Number(result.score) || 0;
   const maxScoreNum = Number(result.max_score) || 0;
-  const percentage =
-    maxScoreNum > 0 ? ((scoreNum / maxScoreNum) * 100).toFixed(1) : '0.0';
+  const percentage = maxScoreNum > 0 ? ((scoreNum / maxScoreNum) * 100).toFixed(1) : '0.0';
 
   return (
-    <div className="max-w-3xl mx-auto pb-16 font-body space-y-8">
-      {/* ── HEADER NAVIGATION ── */}
+    <div className="max-w-6xl mx-auto pb-16 font-body space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-3 border-b border-border pb-4">
         <div className="space-y-1">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-pill bg-surface border border-border text-xs font-semibold text-forest">
@@ -112,29 +108,23 @@ const ResultPageDesktop: React.FC = () => {
         </Link>
       </div>
 
-      {/* ── MAIN CONTENT: EVALUATED VS UNDER EVALUATION ── */}
       {!isEvaluated ? (
-        <div className="bg-surface border border-amber-500/30 rounded-card p-8 shadow-card text-center space-y-5 animate-card-enter">
-          <div className="w-16 h-16 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 mx-auto flex items-center justify-center text-3xl">
+        <div className="bg-surface border border-amber-500/30 rounded-card p-8 shadow-card text-center space-y-5 animate-card-enter max-w-3xl mx-auto">
+          <div className="w-16 h-16 rounded-full bg-amber-500/10 text-amber-600 mx-auto flex items-center justify-center text-3xl">
             ⏳
           </div>
           <div className="space-y-2 max-w-lg mx-auto">
-            <span className="pill pill-ember text-xs font-semibold">
-              Evaluation In Progress
-            </span>
-            <h2 className="font-heading font-bold text-2xl text-ink">
-              Assessment Submitted Successfully
-            </h2>
+            <span className="pill pill-ember text-xs font-semibold">Evaluation In Progress</span>
+            <h2 className="font-heading font-bold text-2xl text-ink">Assessment Submitted Successfully</h2>
             <p className="text-xs sm:text-sm text-ink/70 leading-relaxed">
               Your responses have been securely recorded and submitted to your teacher.
-              To ensure fair grading across all questions, your scores and official solutions will be unlocked once your teacher finishes marking.
+              Scores and official solutions will be unlocked once evaluation completes.
             </p>
           </div>
-
-          <div className="pt-4 border-t border-border flex justify-center gap-3">
+          <div className="pt-4 border-t border-border flex justify-center">
             <Link
               to="/dashboard/student"
-              className="px-6 py-2.5 rounded-pill bg-forest text-white font-heading font-semibold text-xs hover:bg-forest/90 transition-all shadow-sm"
+              className="px-6 py-2.5 rounded-pill bg-forest text-white font-heading font-semibold text-xs hover:bg-forest/90 shadow-sm"
             >
               Back to Student Portal
             </Link>
@@ -142,7 +132,6 @@ const ResultPageDesktop: React.FC = () => {
         </div>
       ) : (
         <>
-          {/* ── SCORE AS VISUAL HERO (BOLD SPACE GROTESK TYPOGRAPHY) ── */}
           <div className="bg-surface border border-border rounded-card p-7 sm:p-8 shadow-card flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div className="space-y-1.5">
               <div className="text-[11px] font-mono uppercase tracking-widest text-ink/50">
@@ -152,9 +141,7 @@ const ResultPageDesktop: React.FC = () => {
                 <span className="font-heading font-bold text-5xl sm:text-6xl text-forest tracking-tight">
                   {scoreNum % 1 === 0 ? scoreNum : scoreNum.toFixed(1)}
                 </span>
-                <span className="font-heading font-normal text-2xl text-ink/40">
-                  / {maxScoreNum}
-                </span>
+                <span className="font-heading font-normal text-2xl text-ink/40">/ {maxScoreNum}</span>
                 <span className="text-xs font-mono font-semibold text-ink/60 pl-1">Marks</span>
               </div>
             </div>
@@ -162,40 +149,25 @@ const ResultPageDesktop: React.FC = () => {
             <div className="flex flex-col sm:flex-row sm:items-center gap-6 border-t md:border-t-0 md:border-l border-border pt-4 md:pt-0 md:pl-8">
               <div className="flex items-center gap-8">
                 <div>
-                  <div className="text-[11px] font-mono uppercase tracking-widest text-ink/50 mb-1">
-                    Percentage
-                  </div>
-                  <div className="font-heading font-bold text-3xl sm:text-4xl text-ink">
-                    {percentage}%
-                  </div>
+                  <div className="text-[11px] font-mono uppercase tracking-widest text-ink/50 mb-1">Percentage</div>
+                  <div className="font-heading font-bold text-3xl sm:text-4xl text-ink">{percentage}%</div>
                 </div>
-
                 <div>
-                  <div className="text-[11px] font-mono uppercase tracking-widest text-ink/50 mb-1">
-                    Attempt Status
-                  </div>
-                  <span className="pill text-xs font-semibold pill-forest">
-                    Evaluated
-                  </span>
+                  <div className="text-[11px] font-mono uppercase tracking-widest text-ink/50 mb-1">Attempt Status</div>
+                  <span className="pill text-xs font-semibold pill-forest">Evaluated</span>
                 </div>
               </div>
 
-              <div className="sm:pl-2">
-                <button
-                  type="button"
-                  id="download-scorecard-btn"
-                  onClick={handleDownloadScorecard}
-                  disabled={isDownloading}
-                  className="px-4 py-2.5 rounded-pill bg-forest text-white font-heading font-semibold text-xs hover:bg-forest/90 active:scale-95 transition-all shadow-sm flex items-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
-                >
-                  {isDownloading ? (
-                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  ) : (
-                    <FileDown className="w-4 h-4 shrink-0" />
-                  )}
-                  <span>{isDownloading ? 'Compiling PDF...' : 'Download Scorecard (PDF)'}</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                id="download-scorecard-btn"
+                onClick={handleDownloadScorecard}
+                disabled={isDownloading}
+                className="px-4 py-2.5 rounded-pill bg-forest text-white font-heading font-semibold text-xs hover:bg-forest/90 active:scale-95 transition-all shadow-sm flex items-center gap-2 cursor-pointer disabled:opacity-60 shrink-0"
+              >
+                {isDownloading ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : <FileDown className="w-4 h-4 shrink-0" />}
+                <span>{isDownloading ? 'Compiling PDF...' : 'Download Scorecard (PDF)'}</span>
+              </button>
             </div>
           </div>
 
@@ -203,121 +175,140 @@ const ResultPageDesktop: React.FC = () => {
             <TierChallengeProgressCard outcome={result.progression_outcome} />
           )}
 
-          {/* ── DETAILED QUESTION BREAKDOWN (COLOR-CODED LEFT BORDERS) ── */}
-          <div className="space-y-4">
-            <div className="flex items-center justify-between border-b border-border/80 pb-3">
-              <div>
-                <h2 className="font-heading font-bold text-xl text-ink">
-                  Detailed Question Analysis
-                </h2>
-                <p className="text-xs text-ink/60">
-                  Itemized breakdown of responses, points earned, and official solutions.
-                </p>
+          {/* 2-Column Sectioned Review */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div className="lg:col-span-8 space-y-5 min-w-0">
+              <div className="flex items-center justify-between border-b border-border/80 pb-2">
+                <div>
+                  <h2 className="font-heading font-bold text-xl text-ink">Detailed Question Analysis</h2>
+                  <p className="text-xs text-ink/60">Section-wise breakdown of responses, marks, and official solutions.</p>
+                </div>
+                <span className="font-mono text-xs text-ink/60 bg-bg px-3 py-1 rounded-pill border border-border">
+                  {result.answers?.length || 0} Questions
+                </span>
               </div>
-              <span className="font-mono text-xs text-ink/60 bg-bg px-3 py-1 rounded-pill border border-border">
-                {result.answers?.length || 0} Questions
-              </span>
-            </div>
 
-            <div className="space-y-3">
-              {result.answers?.map((a, idx) => {
-                let borderClass = 'border-l-border';
-                let pillText = 'Review Pending';
-                let pillClass = 'pill-muted';
+              <SectionTabsBar
+                sections={nav.sectionTabs}
+                activeCode={nav.activeSectionCode}
+                onSelect={nav.setActiveSectionCode}
+                showAllTab
+                allTabLabel={`All Sections (${result.answers?.length || 0})`}
+              />
 
-                if (a.is_correct === true) {
-                  borderClass = 'border-l-forest';
-                  pillText = 'Correct';
-                  pillClass = 'pill-forest';
-                } else if (a.is_correct === false) {
-                  borderClass = 'border-l-ember';
-                  pillText = 'Incorrect';
-                  pillClass = 'pill-ember';
-                } else if (a.pending_manual_review) {
-                  borderClass = 'border-l-grape';
-                  pillText = 'Manual Review';
-                  pillClass = 'pill-grape';
-                }
-
-                return (
-                  <div
-                    key={a.question_id || idx}
-                    style={getStaggerDelay(idx)}
-                    className={`animate-card-enter bg-surface border border-border border-l-4 ${borderClass} rounded-card p-5 sm:p-6 shadow-card space-y-3`}
-                  >
-                    <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-2">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-bold text-xs bg-bg border border-border px-2 py-0.5 rounded-sm text-ink">
-                          Q{idx + 1 < 10 ? `0${idx + 1}` : idx + 1}
-                        </span>
-                        <span className="pill pill-muted text-[10px]">
-                          {a.question_type}
-                        </span>
-                        <span className={`pill text-[10px] ${pillClass}`}>
-                          {pillText}
-                        </span>
+              {nav.visibleSections.map((sec) => (
+                <div key={sec.section_code} className="space-y-4">
+                  {nav.activeSectionCode === 'ALL' && (
+                    <div className="rounded-card border border-border/90 bg-surface-muted/70 px-4 py-2.5 flex flex-col sm:flex-row sm:items-baseline justify-between gap-1">
+                      <div>
+                        <h3 className="font-heading font-bold text-sm text-ink">{sec.title}</h3>
+                        {sec.instructions && <p className="text-[11px] italic text-ink/65">{sec.instructions}</p>}
                       </div>
-
-                      <div className="font-mono text-xs font-semibold text-ink">
-                        {a.marks_awarded !== null ? a.marks_awarded : '-'} / {a.max_marks} Marks
-                      </div>
-                    </div>
-
-                    <AttemptQuestionPrompt
-                      questionText={a.question_text || ''}
-                      questionTextEn={a.question_text_en}
-                      caseStudyPassage={a.case_study_passage}
-                      diagram={a.diagram}
-                      options={a.options}
-                      optionsEn={a.options_en}
-                      studentResponse={a.student_response}
-                      correctAnswer={a.correct_answer}
-                      questionType={a.question_type}
-                      revealCorrectOption={a.correct_answer !== undefined && a.correct_answer !== null}
-                    />
-
-                    <div className="p-3 rounded-card bg-bg border border-border text-xs space-y-1">
-                      <span className="font-mono uppercase text-[10px] tracking-wider text-ink/50 font-semibold block">
-                        Your Submitted Response:
+                      <span className="font-mono text-[11px] text-ink/60 shrink-0">
+                        {sec.question_count} Q • {sec.total_marks} Marks
                       </span>
-                      <div
-                        className={`font-body text-ink leading-relaxed break-words [overflow-wrap:anywhere] ${
-                          isRtlText(a.student_response) ? 'text-right' : ''
-                        }`}
-                        dir={isRtlText(a.student_response) ? 'rtl' : 'ltr'}
-                      >
-                        {a.student_response ? (
-                          <MathText text={a.student_response} as="div" dir={isRtlText(a.student_response) ? 'rtl' : 'ltr'} />
-                        ) : (
-                          <span className="italic text-ink/40">No response provided</span>
-                        )}
-                      </div>
                     </div>
+                  )}
 
-                    <AIGradeMetaBanner
-                      studentView
-                      gradingSource={a.grading_source}
-                      aiFeedback={a.ai_feedback}
-                      teacherOverridden={a.teacher_overridden}
-                    />
+                  {sec.items.map(({ item: a, displayNumber }, idx) => {
+                    let borderClass = 'border-l-border';
+                    let pillText = 'Review Pending';
+                    let pillClass = 'pill-muted';
+                    if (a.is_correct === true) {
+                      borderClass = 'border-l-forest';
+                      pillText = 'Correct';
+                      pillClass = 'pill-forest';
+                    } else if (a.marks_awarded !== null && a.max_marks > 0 && a.marks_awarded > 0 && a.marks_awarded < a.max_marks) {
+                      borderClass = 'border-l-amber-500';
+                      pillText = 'Partial Credit';
+                      pillClass = 'bg-amber-100 text-amber-800 border border-amber-300/60';
+                    } else if (a.is_correct === false) {
+                      borderClass = 'border-l-ember';
+                      pillText = 'Incorrect';
+                      pillClass = 'pill-ember';
+                    } else if (a.pending_manual_review) {
+                      borderClass = 'border-l-grape';
+                      pillText = 'Manual Review';
+                      pillClass = 'pill-grape';
+                    }
 
-                    {a.correct_answer !== undefined && a.correct_answer !== null && (
-                      <div className="p-3 rounded-card bg-forest/5 border border-forest/20 text-xs space-y-1">
-                        <span className="font-mono uppercase text-[10px] tracking-wider text-forest font-semibold block">
-                          Official Reference Answer:
-                        </span>
-                        <SolutionKeyReference
-                          correctAnswer={a.correct_answer}
-                          correctAnswerEn={a.correct_answer_en}
-                          questionType={a.question_type}
+                    return (
+                      <div
+                        key={a.question_id || idx}
+                        id={`result-q-card-${a.question_id}`}
+                        style={getStaggerDelay(idx)}
+                        className={`animate-card-enter bg-surface border border-border border-l-4 ${borderClass} rounded-card p-5 sm:p-6 shadow-card space-y-3`}
+                      >
+                        <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-2">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono font-bold text-xs bg-bg border border-border px-2 py-0.5 rounded-sm text-ink">
+                              Q{displayNumber < 10 ? `0${displayNumber}` : displayNumber}
+                            </span>
+                            <span className="pill pill-muted text-[10px]">{a.question_type}</span>
+                            <span className={`pill text-[10px] ${pillClass}`}>{pillText}</span>
+                          </div>
+                          <div className="font-mono text-xs font-semibold text-ink">
+                            {a.marks_awarded !== null ? a.marks_awarded : '-'} / {a.max_marks} Marks
+                          </div>
+                        </div>
+
+                        <AttemptQuestionPrompt
+                          questionText={a.question_text || ''}
+                          questionTextEn={a.question_text_en}
+                          caseStudyPassage={a.case_study_passage}
+                          diagram={a.diagram}
                           options={a.options}
                           optionsEn={a.options_en}
+                          studentResponse={a.student_response}
+                          correctAnswer={a.correct_answer}
+                          questionType={a.question_type}
+                          revealCorrectOption={a.correct_answer !== undefined && a.correct_answer !== null}
                         />
+
+                        <div className="p-3 rounded-card bg-bg border border-border text-xs space-y-1">
+                          <span className="font-mono uppercase text-[10px] tracking-wider text-ink/50 font-semibold block">
+                            Your Submitted Response:
+                          </span>
+                          <div
+                            className={`font-body text-ink leading-relaxed break-words [overflow-wrap:anywhere] ${
+                              isRtlText(a.student_response) ? 'text-right' : ''
+                            }`}
+                            dir={isRtlText(a.student_response) ? 'rtl' : 'ltr'}
+                          >
+                            {a.student_response ? (
+                              <MathText text={a.student_response} as="div" dir={isRtlText(a.student_response) ? 'rtl' : 'ltr'} />
+                            ) : (
+                              <span className="italic text-ink/40">No response provided</span>
+                            )}
+                          </div>
+                        </div>
+
+                        <AIGradeMetaBanner
+                          studentView
+                          gradingSource={a.grading_source}
+                          aiFeedback={a.ai_feedback}
+                          teacherOverridden={a.teacher_overridden}
+                        />
+
+                        {a.correct_answer !== undefined && a.correct_answer !== null && (
+                          <div className="p-3 rounded-card bg-forest/5 border border-forest/20 text-xs space-y-1">
+                            <span className="font-mono uppercase text-[10px] tracking-wider text-forest font-semibold block">
+                              Official Reference Answer:
+                            </span>
+                            <SolutionKeyReference
+                              correctAnswer={a.correct_answer}
+                              correctAnswerEn={a.correct_answer_en}
+                              questionType={a.question_type}
+                              options={a.options}
+                              optionsEn={a.options_en}
+                            />
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                );
-              })}
+                    );
+                  })}
+                </div>
+              ))}
 
               {(!result.answers || result.answers.length === 0) && (
                 <div className="bg-surface border-2 border-dashed border-border rounded-card p-10 text-center text-xs text-ink/50">
@@ -325,6 +316,15 @@ const ResultPageDesktop: React.FC = () => {
                 </div>
               )}
             </div>
+
+            <aside className="lg:col-span-4 lg:sticky lg:top-24 bg-surface border border-border rounded-card p-5 shadow-card">
+              <QuestionPalette
+                groups={nav.paletteGroups}
+                variant="result"
+                title="Result Navigator"
+                onJump={(qid, secCode) => nav.jumpToQuestion(qid, secCode)}
+              />
+            </aside>
           </div>
         </>
       )}
@@ -342,4 +342,3 @@ export const ResultPage: React.FC = () => {
   }
   return <ResultPageDesktop key="desktop" />;
 };
-
