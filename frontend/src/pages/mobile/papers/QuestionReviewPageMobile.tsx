@@ -7,6 +7,7 @@ import { useToast } from '../../../context/ToastContext';
 import { extractApiErrorMessage } from '../../../utils/errorUtils';
 import { ChevronUp, ChevronDown, Trash2, CheckCircle2, RefreshCw } from 'lucide-react';
 import { MathText } from '../../../components/ui/MathText';
+import { isRtlText } from '../../../utils/academicText';
 import { QuestionReplaceModal } from '../../../components/papers/QuestionReplaceModal';
 import { API_BASE_URL } from '../../../api/client';
 import { Layers } from 'lucide-react';
@@ -371,8 +372,19 @@ export const QuestionReviewPageMobile: React.FC = () => {
                       </div>
 
                       {/* Question text with KaTeX LaTeX math support */}
-                      <div className="text-xs sm:text-sm text-ink leading-relaxed font-body">
-                        <MathText text={q.question_text || (q as any).prompt || ''} as="div" />
+                      <div className="space-y-1">
+                        <div
+                          className={`text-xs sm:text-sm text-ink leading-relaxed font-body ${isRtlText(q.question_text || (q as any).prompt) ? 'text-right' : ''}`}
+                          dir={isRtlText(q.question_text || (q as any).prompt) ? 'rtl' : 'ltr'}
+                        >
+                          <MathText text={q.question_text || (q as any).prompt || ''} as="div" />
+                        </div>
+                        {q.question_text_en &&
+                          q.question_text_en.trim() !== (q.question_text || (q as any).prompt || '').trim() && (
+                            <div className="text-[11px] text-ink/70 leading-relaxed font-body text-left" dir="ltr">
+                              <MathText text={q.question_text_en} as="div" dir="ltr" />
+                            </div>
+                          )}
                       </div>
 
                       {/* Attached Diagram / Visual Figure */}
@@ -405,12 +417,21 @@ export const QuestionReviewPageMobile: React.FC = () => {
                       {/* MCQ Options */}
                       {q.options && Object.keys(q.options).length > 0 && (
                         <div className="grid grid-cols-1 gap-1.5 pt-0.5">
-                          {Object.entries(q.options).map(([optKey, optVal]) => (
-                            <div key={optKey} className="p-2 rounded-card border border-border/70 bg-bg text-xs flex items-baseline gap-1.5">
-                              <span className="font-mono font-bold text-forest">({optKey})</span>
-                              <MathText text={optVal} as="span" className="text-ink/80 text-xs" />
-                            </div>
-                          ))}
+                          {Object.entries(q.options).map(([optKey, optVal]) => {
+                            const enOpt = (q.options_en?.[optKey] || '').trim();
+                            const showEnOpt = Boolean(enOpt && enOpt !== String(optVal).trim());
+                            return (
+                              <div key={optKey} className="p-2 rounded-card border border-border/70 bg-bg text-xs flex items-baseline gap-1.5">
+                                <span className="font-mono font-bold text-forest shrink-0">({optKey})</span>
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <MathText text={optVal} as="div" dir={isRtlText(optVal) ? 'rtl' : 'ltr'} className={`text-ink/80 text-xs ${isRtlText(optVal) ? 'text-right' : ''}`} />
+                                  {showEnOpt && (
+                                    <MathText text={enOpt} as="div" dir="ltr" className="text-[11px] text-ink/65 text-left" />
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
 

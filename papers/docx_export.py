@@ -355,6 +355,15 @@ class ExamPaperDocxService:
         overrides = {str(k): int(v) for k, v in (question_line_overrides or {}).items()}
         sections = self.publishing_service.compile_sections(version)
 
+        from generation.services.language_service import get_bilingual_header_labels
+
+        lang_code = (
+            (version.constraints_used or {}).get("output_language")
+            or (getattr(version.paper, "specifications", None) or {}).get("output_language")
+            or "en"
+        )
+        hdr = get_bilingual_header_labels(lang_code)
+
         paper_title = self.clean_paper_title(
             getattr(version.paper, "title", "EXAMINATION PAPER"),
             subjects=getattr(version.paper, "subjects", []),
@@ -363,20 +372,20 @@ class ExamPaperDocxService:
         self._configure_page_layout(doc, title=paper_title, is_answer_key=False)
 
         # 1. Institutional Header
-        self._add_institutional_header(doc, version)
+        self._add_institutional_header(doc, version, header_labels=hdr)
 
         # 2. Candidate Identification Box
-        self._add_candidate_identification_table(doc)
+        self._add_candidate_identification_table(doc, header_labels=hdr)
 
         # 3. Candidate Instructions (if provided)
-        self._add_instructions_box(doc, version)
+        self._add_instructions_box(doc, version, header_labels=hdr)
 
         # 4. Sections & Questions Body
         for sec in sections:
             if not sec.questions:
                 continue
 
-            self._add_section_header(doc, sec)
+            self._add_section_header(doc, sec, header_labels=hdr)
 
             for q in sec.questions:
                 # Calculate required blank lines for this question
@@ -392,7 +401,7 @@ class ExamPaperDocxService:
                 self._add_student_question(doc, q, blank_lines=blank_lines, line_style=line_style)
 
         # 5. End of Paper Marker
-        self._add_end_marker(doc, is_answer_key=False)
+        self._add_end_marker(doc, is_answer_key=False, header_labels=hdr)
 
         buf = io.BytesIO()
         doc.save(buf)
@@ -404,6 +413,15 @@ class ExamPaperDocxService:
         Generate a synchronized Teacher Answer Key and Marking Scheme Word (.docx) document.
         """
         sections = self.publishing_service.compile_sections(version)
+
+        from generation.services.language_service import get_bilingual_header_labels
+
+        lang_code = (
+            (version.constraints_used or {}).get("output_language")
+            or (getattr(version.paper, "specifications", None) or {}).get("output_language")
+            or "en"
+        )
+        hdr = get_bilingual_header_labels(lang_code)
 
         paper_title = self.clean_paper_title(
             getattr(version.paper, "title", "EXAMINATION PAPER"),
@@ -420,13 +438,13 @@ class ExamPaperDocxService:
             if not sec.questions:
                 continue
 
-            self._add_section_header(doc, sec, is_answer_key=True)
+            self._add_section_header(doc, sec, is_answer_key=True, header_labels=hdr)
 
             for q in sec.questions:
                 self._add_teacher_solution(doc, q)
 
         # 3. End Marker
-        self._add_end_marker(doc, is_answer_key=True)
+        self._add_end_marker(doc, is_answer_key=True, header_labels=hdr)
 
         buf = io.BytesIO()
         doc.save(buf)
@@ -525,7 +543,12 @@ class ExamPaperDocxService:
         normal_style.font.size = Pt(11)
         normal_style.font.color.rgb = self.COLOR_PRIMARY
 
-    def _add_institutional_header(self, doc: docx.Document, version: PaperVersion) -> None:
+    def _add_institutional_header(
+        self,
+        doc: docx.Document,
+        version: PaperVersion,
+        header_labels: Optional[Dict[str, Any]] = None,
+    ) -> None:
         """Add school name, examination title, metadata row, and subjects."""
         paper = version.paper
         school_name = getattr(paper.school, "name", "ACADEMIC INSTITUTION").upper() if paper.school else "ACADEMIC INSTITUTION"
@@ -565,14 +588,20 @@ class ExamPaperDocxService:
             proficiency_label=version.proficiency_label,
             variant_index=version.variant_index,
         )
+        hdr = header_labels
+        set_lbl = hdr["set_label"]["combined"] if hdr else "SET"
+        marks_lbl = hdr["max_marks"]["combined"] if hdr else "TOTAL MARKS"
+        time_lbl = hdr["time_allowed"]["combined"] if hdr else "TIME ALLOWED"
+        min_lbl = hdr["minutes"]["en"] if hdr else "MIN"
+        q_lbl = hdr["total_questions"]["combined"] if hdr else "QUESTIONS"
         items = [
-            f"SET: {friendly_label}",
-            f"TOTAL MARKS: {float(version.total_marks or 0.0):g}",
+            f"{set_lbl}: {friendly_label}",
+            f"{marks_lbl}: {float(version.total_marks or 0.0):g}",
         ]
         if paper.duration_minutes:
-            items.append(f"TIME ALLOWED: {paper.duration_minutes} MIN")
+            items.append(f"{time_lbl}: {paper.duration_minutes} {min_lbl}")
         if version.question_snapshot:
-            items.append(f"QUESTIONS: {len(version.question_snapshot)}")
+            items.append(f"{q_lbl}: {len(version.question_snapshot)}")
 
         r_meta = p_meta.add_run("   |   ".join(items))
         r_meta.bold = True
@@ -637,7 +666,11 @@ class ExamPaperDocxService:
         r_sub.font.size = Pt(9.5)
         r_sub.font.color.rgb = self.COLOR_PRIMARY
 
-    def _add_candidate_identification_table(self, doc: docx.Document) -> None:
+    def _add_candidate_identification_table(
+        self,
+        doc: docx.Document,
+        header_labels: Optional[Dict[str, Any]] = None,
+    ) -> None:
         """2x2 bordered grid for student identification details calibrated to A4 width."""
         table = doc.add_table(rows=2, cols=2)
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -649,13 +682,32 @@ class ExamPaperDocxService:
             for i, cell in enumerate(row.cells):
                 cell.width = col_widths[i]
 
+        hdr = header_labels
         cells = table.rows[0].cells
-        self._format_meta_cell(cells[0], "STUDENT NAME:", "_" * 27)
-        self._format_meta_cell(cells[1], "EXAMINATION DATE:", "_" * 22, align_right=True)
+        self._format_meta_cell(
+            cells[0],
+            f"{hdr['student_name']['combined']}:" if hdr else "STUDENT NAME:",
+            "_" * 22 if (hdr and hdr.get("bilingual")) else "_" * 27,
+        )
+        self._format_meta_cell(
+            cells[1],
+            f"{hdr['exam_date']['combined']}:" if hdr else "EXAMINATION DATE:",
+            "_" * 16 if (hdr and hdr.get("bilingual")) else "_" * 22,
+            align_right=True,
+        )
 
         cells_2 = table.rows[1].cells
-        self._format_meta_cell(cells_2[0], "ROLL / ADMISSION ID:", "_" * 19)
-        self._format_meta_cell(cells_2[1], "INVIGILATOR SIGNATURE:", "_" * 18, align_right=True)
+        self._format_meta_cell(
+            cells_2[0],
+            f"{hdr['roll_no']['combined']}:" if hdr else "ROLL / ADMISSION ID:",
+            "_" * 14 if (hdr and hdr.get("bilingual")) else "_" * 19,
+        )
+        self._format_meta_cell(
+            cells_2[1],
+            f"{hdr['invigilator_sig']['combined']}:" if hdr else "INVIGILATOR SIGNATURE:",
+            "_" * 12 if (hdr and hdr.get("bilingual")) else "_" * 18,
+            align_right=True,
+        )
 
         self._set_table_borders(table)
         doc.add_paragraph().paragraph_format.space_after = Pt(4)
@@ -689,7 +741,12 @@ class ExamPaperDocxService:
         )
         tblPr.append(borders)
 
-    def _add_instructions_box(self, doc: docx.Document, version: PaperVersion) -> None:
+    def _add_instructions_box(
+        self,
+        doc: docx.Document,
+        version: PaperVersion,
+        header_labels: Optional[Dict[str, Any]] = None,
+    ) -> None:
         instructions = (version.paper.instructions or "").strip()
         if not instructions:
             return
@@ -707,7 +764,8 @@ class ExamPaperDocxService:
         p = cell.paragraphs[0]
         p.paragraph_format.space_before = Pt(4)
         p.paragraph_format.space_after = Pt(4)
-        r_prefix = p.add_run("GENERAL INSTRUCTIONS: ")
+        inst_lbl = header_labels["instructions_label"]["combined"].upper() if header_labels else "GENERAL INSTRUCTIONS"
+        r_prefix = p.add_run(f"{inst_lbl}: ")
         r_prefix.bold = True
         r_prefix.font.size = Pt(8.5)
         r_prefix.font.color.rgb = self.COLOR_PRIMARY
@@ -720,7 +778,13 @@ class ExamPaperDocxService:
         self._set_table_borders(table)
         doc.add_paragraph().paragraph_format.space_after = Pt(4)
 
-    def _add_section_header(self, doc: docx.Document, sec: ExamSection, is_answer_key: bool = False) -> None:
+    def _add_section_header(
+        self,
+        doc: docx.Document,
+        sec: ExamSection,
+        is_answer_key: bool = False,
+        header_labels: Optional[Dict[str, Any]] = None,
+    ) -> None:
         """
         Render a formal academic section banner matching the PDF layout:
         - Dual solid top & bottom borders.
@@ -773,11 +837,23 @@ class ExamPaperDocxService:
         trPr.append(parse_xml(f'<w:cantSplit {nsdecls("w")}/>'))
 
         # Left cell: Title & instructions
+        sec_title_text = sec.title
+        sec_key_map = {
+            "A": "section_a_title",
+            "B": "section_b_title",
+            "C": "section_c_title",
+            "D": "section_d_title",
+            "E": "section_e_title",
+        }
+        if header_labels and header_labels.get("bilingual") and sec.section_code in sec_key_map:
+            reg_title = header_labels[sec_key_map[sec.section_code]]["primary"]
+            if reg_title not in sec_title_text:
+                sec_title_text = f"{sec_title_text} / {reg_title}"
         p_left = row.cells[0].paragraphs[0]
         p_left.paragraph_format.space_before = Pt(2)
         p_left.paragraph_format.space_after = Pt(1)
         p_left.paragraph_format.keep_with_next = True
-        r_t = p_left.add_run(sec.title.upper())
+        r_t = p_left.add_run(sec_title_text.upper() if not (header_labels and header_labels.get("bilingual")) else sec_title_text)
         r_t.bold = True
         r_t.font.name = "Calibri"
         r_t.font.size = Pt(10)
@@ -2018,6 +2094,16 @@ class ExamPaperDocxService:
             is_rtl=is_rtl,
         )
 
+        # Bilingual English Companion Stem (cleanly underneath primary)
+        q_text_en = str(getattr(q, "question_text_en", "") or "").strip()
+        if q_text_en and q_text_en != str(q.question_text or "").strip():
+            p_en = doc.add_paragraph()
+            p_en.paragraph_format.left_indent = Inches(0.25)
+            p_en.paragraph_format.space_before = Pt(1)
+            p_en.paragraph_format.space_after = Pt(3)
+            p_en.paragraph_format.keep_with_next = True
+            self._add_math_runs(p_en, q_text_en, Pt(9), self.COLOR_MUTED, is_bold=False, is_rtl=False)
+
         # Render Question Diagram if present
         if q.diagram and isinstance(q.diagram, dict):
             self._render_diagram(doc, q.diagram)
@@ -2069,6 +2155,14 @@ class ExamPaperDocxService:
                         if is_rtl:
                             self._set_run_rtl(r_k)
                         self._add_math_runs(cp, str(v), Pt(9.5), self.COLOR_PRIMARY, is_bold=False, is_rtl=is_rtl)
+                        opts_en = getattr(q, "options_en", None)
+                        if isinstance(opts_en, dict):
+                            en_opt_val = str(opts_en.get(k, "")).strip()
+                            if en_opt_val and en_opt_val != str(v).strip():
+                                cp_en = cell.add_paragraph()
+                                cp_en.paragraph_format.space_before = Pt(0)
+                                cp_en.paragraph_format.space_after = Pt(2)
+                                self._add_math_runs(cp_en, en_opt_val, Pt(8.5), self.COLOR_MUTED, is_bold=False, is_rtl=False)
 
         # Ruled Blank Answer Lines (Unbreakable native paragraph bottom borders)
         if blank_lines > 0:
@@ -2117,6 +2211,14 @@ class ExamPaperDocxService:
             is_rtl=is_rtl,
         )
 
+        q_text_en = str(getattr(q, "question_text_en", "") or "").strip()
+        if q_text_en and q_text_en != str(q.question_text or "").strip():
+            p_en = doc.add_paragraph()
+            p_en.paragraph_format.left_indent = Inches(0.25)
+            p_en.paragraph_format.space_before = Pt(1)
+            p_en.paragraph_format.space_after = Pt(2)
+            self._add_math_runs(p_en, q_text_en, Pt(9), self.COLOR_MUTED, is_bold=False, is_rtl=False)
+
         # Render Question Diagram if present (Teacher Answer Key parity with Student Paper)
         if q.diagram and isinstance(q.diagram, dict):
             self._render_diagram(doc, q.diagram)
@@ -2152,6 +2254,15 @@ class ExamPaperDocxService:
         else:
             self._add_math_runs(p_ans, q.correct_answer or "Descriptive solution evaluation per rubric.", Pt(9.5), self.COLOR_CORRECT, is_bold=True, is_rtl=is_rtl)
 
+        # Optional English companion model solution for bilingual papers
+        ca_en = str(getattr(q, "correct_answer_en", "") or "").strip()
+        if ca_en and ca_en != str(q.correct_answer or "").strip() and q.question_type != "MCQ":
+            p_ans_en = doc.add_paragraph()
+            p_ans_en.paragraph_format.left_indent = Inches(0.25)
+            p_ans_en.paragraph_format.space_before = Pt(0)
+            p_ans_en.paragraph_format.space_after = Pt(2)
+            self._add_math_runs(p_ans_en, ca_en, Pt(8.5), self.COLOR_MUTED, is_bold=False, is_rtl=False)
+
         # Source / Topic info
         if q.topic_name or q.source_reference:
             p_ref = doc.add_paragraph()
@@ -2167,18 +2278,30 @@ class ExamPaperDocxService:
             r_ref.font.size = Pt(8.5)
             r_ref.font.color.rgb = self.COLOR_MUTED
 
-    def _add_end_marker(self, doc: docx.Document, is_answer_key: bool = False) -> None:
+    def _add_end_marker(
+        self,
+        doc: docx.Document,
+        is_answer_key: bool = False,
+        header_labels: Optional[Dict[str, Any]] = None,
+    ) -> None:
         """Document terminator footer."""
         p = doc.add_paragraph()
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
         p.paragraph_format.space_before = Pt(16)
         p.paragraph_format.space_after = Pt(10)
 
-        marker_text = (
-            "*** END OF EXAMINATION PAPER • ALL THE BEST ***"
-            if not is_answer_key
-            else "*** END OF TEACHER ANSWER KEY & MARKING SCHEME ***"
-        )
+        if header_labels:
+            marker_text = (
+                f"*** {header_labels['end_of_answer_key']['combined']} ***"
+                if is_answer_key
+                else f"*** {header_labels['end_of_paper']['combined']} ***"
+            )
+        else:
+            marker_text = (
+                "*** END OF EXAMINATION PAPER • ALL THE BEST ***"
+                if not is_answer_key
+                else "*** END OF TEACHER ANSWER KEY & MARKING SCHEME ***"
+            )
         r = p.add_run(marker_text)
         r.bold = True
         r.font.size = Pt(9)

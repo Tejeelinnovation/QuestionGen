@@ -381,6 +381,45 @@ export interface PdfInspectionResult {
   text_preview: string;
 }
 
+export interface QuestionLanguageMeta {
+  primary_language?: string;
+  source_language?: string;
+  translated_from_source?: boolean;
+  drift_repaired?: boolean;
+  english_companion_present?: boolean;
+  [key: string]: any;
+}
+
+export interface BilingualLabelEntry {
+  en: string;
+  primary: string;
+  combined: string;
+}
+
+export interface BilingualHeaderLabels {
+  primary_language: string;
+  bilingual: boolean;
+  rtl: boolean;
+  set_label: BilingualLabelEntry;
+  total_questions: BilingualLabelEntry;
+  time_allowed: BilingualLabelEntry;
+  minutes: BilingualLabelEntry;
+  max_marks: BilingualLabelEntry;
+  instructions_label: BilingualLabelEntry;
+  student_name: BilingualLabelEntry;
+  roll_no: BilingualLabelEntry;
+  exam_date: BilingualLabelEntry;
+  invigilator_sig: BilingualLabelEntry;
+  end_of_paper: BilingualLabelEntry;
+  end_of_answer_key: BilingualLabelEntry;
+  section_a_title: BilingualLabelEntry;
+  section_b_title: BilingualLabelEntry;
+  section_c_title: BilingualLabelEntry;
+  section_d_title: BilingualLabelEntry;
+  section_e_title: BilingualLabelEntry;
+  [key: string]: any;
+}
+
 export interface QuestionPreview {
   id: number;
   topic: number;
@@ -388,6 +427,7 @@ export interface QuestionPreview {
   chapter_title?: string;
   subject?: string;
   question_text: string;
+  question_text_en?: string;
   question_type: QuestionType;
   question_type_display?: string;
   marks: number | string;
@@ -398,15 +438,19 @@ export interface QuestionPreview {
   bank_source?: 'GLOBAL' | 'ORGANIZATION' | 'TEACHER';
   variants_count?: number;
   options?: Record<string, string> | null;
+  options_en?: Record<string, string> | null;
   correct_answer?: string;
+  correct_answer_en?: string;
   explanation?: string;
   source_reference?: string;
   diagram?: QuestionDiagramAttachment | null;
+  language_meta?: QuestionLanguageMeta | null;
 }
 
 export interface QuestionSnapshotItem {
   question_id: number;
   question_text: string;
+  question_text_en?: string;
   question_type: string;
   marks: number;
   difficulty: string;
@@ -418,9 +462,12 @@ export interface QuestionSnapshotItem {
   topic_name?: string;
   explanation?: string;
   options?: Record<string, string> | null;
+  options_en?: Record<string, string> | null;
   correct_answer?: string;
+  correct_answer_en?: string;
   source_reference?: string;
   diagram?: QuestionDiagramAttachment | null;
+  language_meta?: QuestionLanguageMeta | null;
 }
 
 export interface PaperVersionSummary {
@@ -505,6 +552,8 @@ export interface PaperPrintData {
   question_count: number;
   questions: QuestionSnapshotItem[];
   sections?: PrintSection[];
+  output_language?: string;
+  header_labels?: BilingualHeaderLabels | null;
   watermark?: string;
   student_metadata_fields?: Array<{ label: string; blank_line: boolean }>;
 }
@@ -706,9 +755,12 @@ export interface PaperExportJobStatusResponse {
 export interface AttemptQuestionItem {
   question_id: number;
   question_text: string;
+  question_text_en?: string;
   question_type: 'MCQ' | 'SHORT_ANSWER' | 'LONG_ANSWER' | string;
   marks: number;
   options: Record<string, string> | null;
+  options_en?: Record<string, string> | null;
+  language_meta?: QuestionLanguageMeta | null;
   student_response: string;
 }
 
@@ -773,9 +825,11 @@ export interface AttemptQuestionDiagram {
 export interface StudentResultAnswerItem {
   question_id: number;
   question_text: string;
+  question_text_en?: string;
   question_type: string;
   max_marks: number;
   options?: Record<string, string> | null;
+  options_en?: Record<string, string> | null;
   diagram?: AttemptQuestionDiagram | null;
   case_study_passage?: string;
   student_response: string;
@@ -783,6 +837,8 @@ export interface StudentResultAnswerItem {
   marks_awarded: number | null;
   pending_manual_review: boolean;
   correct_answer?: string | Record<string, any>;
+  correct_answer_en?: string;
+  language_meta?: QuestionLanguageMeta | null;
   grading_source?: GradingSourceType;
   ai_confidence?: number | null;
   ai_feedback?: string;
@@ -863,11 +919,15 @@ export interface TeacherAttemptAnswerItem {
   answer_id?: number;
   question_id: number;
   question_text: string;
+  question_text_en?: string;
   question_type: string;
   max_marks: number;
   student_response: string;
   correct_answer?: string | Record<string, any>;
+  correct_answer_en?: string;
   options?: Record<string, string> | null;
+  options_en?: Record<string, string> | null;
+  language_meta?: QuestionLanguageMeta | null;
   diagram?: AttemptQuestionDiagram | null;
   case_study_passage?: string;
   is_correct: boolean | null;

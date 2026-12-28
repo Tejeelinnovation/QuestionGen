@@ -573,6 +573,12 @@ class StudentScorecardPdfService:
             getattr(self.paper, "title", "EXAMINATION PAPER"),
             subjects=getattr(self.paper, "subjects", []),
         ).upper()
+        from generation.services.language_service import format_exam_medium_label
+
+        paper_specs = getattr(self.paper, "specifications", None) or {}
+        version_constraints = getattr(self.paper_version, "constraints_used", None) or {}
+        exam_lang = version_constraints.get("output_language") or paper_specs.get("output_language") or "en"
+        exam_medium_label = format_exam_medium_label(exam_lang)
 
         friendly_set, _ = format_friendly_version_name(
             self.paper_version.version_label,
@@ -611,7 +617,7 @@ class StudentScorecardPdfService:
             "<tr>"
             f'<td class="val-cell l" colspan="3">{html.escape(full_name)}</td>'
             f'<td class="val-cell c">{html.escape(class_name)}</td>'
-            '<td class="val-cell c">ENGLISH</td>'
+            f'<td class="val-cell c">{html.escape(exam_medium_label)}</td>'
             "</tr>"
             "<tr>"
             '<td class="lbl-cell l" colspan="3">SUBJECT / EXAMINATION PAPER</td>'
@@ -711,11 +717,17 @@ class StudentScorecardPdfService:
                     f"<b>{p_lbl}</b> {self._render_rich(passage, font_size_pt=6.4)}</div>"
                 )
 
-            # Question prompt with full math/chemistry/table rendering
+            # Question prompt with full math/chemistry/table rendering (+ English companion if bilingual)
+            q_text_en = str(q.get("question_text_en") or ans_snap.get("question_text_en") or "").strip()
             detail_parts.append(
                 f'<div class="q-stem{rtl_cls}"><b>Q{idx:02d}.</b> '
                 f"{self._render_blocks(q_text_raw, font_size_pt=7.1, is_rtl=is_rtl)}</div>"
             )
+            if q_text_en and q_text_en != q_text_raw.strip():
+                detail_parts.append(
+                    f'<div class="q-stem" style="color:#334155;font-size:6.5pt;">'
+                    f"{self._render_blocks(q_text_en, font_size_pt=6.5, is_rtl=False)}</div>"
+                )
 
             # Attached diagram (if any)
             if isinstance(diagram, dict):
@@ -774,6 +786,18 @@ class StudentScorecardPdfService:
                 detail_parts.append(
                     f'<div class="q-key{rtl_cls}"><b>Reference Key:</b> {key_html}</div>'
                 )
+                ca_en = str(q.get("correct_answer_en") or ans_snap.get("correct_answer_en") or "").strip()
+                opts_en = q.get("options_en") if isinstance(q.get("options_en"), dict) else ans_snap.get("options_en")
+                if ca_en and ca_en != str(correct_key_raw).strip() and q_type != "MCQ":
+                    key_en_html = self._format_answer_value(
+                        ca_en,
+                        options=opts_en if isinstance(opts_en, dict) else None,
+                        question_type=q_type,
+                        font_size_pt=6.2,
+                    )
+                    detail_parts.append(
+                        f'<div class="q-key" style="color:#475569;font-size:6.2pt;">{key_en_html}</div>'
+                    )
 
             # Optional negative marking deduction / AI remark
             neg_ded = float(getattr(ans, "negative_deduction", 0) or 0) if ans else 0.0

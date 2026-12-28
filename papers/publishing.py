@@ -34,10 +34,14 @@ class FormattedExamQuestion:
     topic_name: str = ""
     diagram: Optional[Dict[str, Any]] = None
     case_study_passage: str = ""
+    question_text_en: str = ""
+    options_en: Optional[Dict[str, str]] = None
+    correct_answer_en: str = ""
+    language_meta: Optional[Dict[str, Any]] = None
 
     def to_student_dict(self) -> Dict[str, Any]:
         """Student exam paper representation (omits correct answer & marking scheme)."""
-        return {
+        data = {
             "section": self.section,
             "section_question_number": self.section_question_number,
             "question_number": self.global_question_number,
@@ -49,6 +53,13 @@ class FormattedExamQuestion:
             "diagram": self.diagram,
             "case_study_passage": self.case_study_passage,
         }
+        if self.question_text_en:
+            data["question_text_en"] = self.question_text_en
+        if self.options_en:
+            data["options_en"] = self.options_en
+        if self.language_meta:
+            data["language_meta"] = self.language_meta
+        return data
 
     def to_teacher_dict(self) -> Dict[str, Any]:
         """Teacher answer key & solution scheme representation."""
@@ -56,7 +67,7 @@ class FormattedExamQuestion:
         if self.question_type == "MCQ" and self.options and self.correct_answer in self.options:
             correct_option_text = self.options[self.correct_answer]
 
-        return {
+        data = {
             "section": self.section,
             "section_question_number": self.section_question_number,
             "question_number": self.global_question_number,
@@ -73,6 +84,15 @@ class FormattedExamQuestion:
             "diagram": self.diagram,
             "case_study_passage": self.case_study_passage,
         }
+        if self.question_text_en:
+            data["question_text_en"] = self.question_text_en
+        if self.options_en:
+            data["options_en"] = self.options_en
+        if self.correct_answer_en:
+            data["correct_answer_en"] = self.correct_answer_en
+        if self.language_meta:
+            data["language_meta"] = self.language_meta
+        return data
 
 
 @dataclass
@@ -291,6 +311,10 @@ class PaperPublishingService:
                     topic_name=str(item.get("topic_name", "")),
                     diagram=item.get("diagram"),
                     case_study_passage=str(item.get("case_study_passage", "")),
+                    question_text_en=str(item.get("question_text_en") or ""),
+                    options_en=item.get("options_en") if isinstance(item.get("options_en"), dict) else None,
+                    correct_answer_en=str(item.get("correct_answer_en") or ""),
+                    language_meta=item.get("language_meta") if isinstance(item.get("language_meta"), dict) else None,
                 )
                 sec.questions.append(q_obj)
                 sec.total_marks += m_val
@@ -314,11 +338,22 @@ class PaperPublishingService:
 
         total_marks = float(version.total_marks) if version.total_marks else sum(s.total_marks for s in sections)
 
+        from generation.services.language_service import get_bilingual_header_labels
+
+        lang_code = (
+            (version.constraints_used or {}).get("output_language")
+            or (paper.specifications or {}).get("output_language")
+            or "en"
+        )
+        header_labels = get_bilingual_header_labels(lang_code)
+
         return {
             "document_type": "STUDENT_QUESTION_PAPER",
             "paper_id": paper.id,
             "version_id": version.id,
             "version_label": version.version_label,
+            "output_language": header_labels["primary_language"],
+            "header_labels": header_labels,
             "school_name": school_name,
             "title": paper.title,
             "subjects": paper.subjects,
@@ -345,11 +380,22 @@ class PaperPublishingService:
         sections = self.compile_sections(version)
         total_marks = float(version.total_marks) if version.total_marks else sum(s.total_marks for s in sections)
 
+        from generation.services.language_service import get_bilingual_header_labels
+
+        lang_code = (
+            (version.constraints_used or {}).get("output_language")
+            or (paper.specifications or {}).get("output_language")
+            or "en"
+        )
+        header_labels = get_bilingual_header_labels(lang_code)
+
         return {
             "document_type": "TEACHER_ANSWER_KEY",
             "paper_id": paper.id,
             "version_id": version.id,
             "version_label": version.version_label,
+            "output_language": header_labels["primary_language"],
+            "header_labels": header_labels,
             "school_name": school_name,
             "title": f"Answer Key & Marking Scheme: {paper.title}",
             "subjects": paper.subjects,

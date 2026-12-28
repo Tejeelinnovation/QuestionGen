@@ -9,9 +9,11 @@ import type { AttemptQuestionDiagram } from '../../types';
 
 interface AttemptQuestionPromptProps {
   questionText?: string;
+  questionTextEn?: string;
   caseStudyPassage?: string;
   diagram?: AttemptQuestionDiagram | null;
   options?: Record<string, string> | null;
+  optionsEn?: Record<string, string> | null;
   studentResponse?: string;
   correctAnswer?: string | Record<string, any> | null;
   questionType?: string;
@@ -26,14 +28,17 @@ interface AttemptQuestionPromptProps {
  * Matches PrintablePaperSheet.tsx & pdf_export.py rendering rules across all subjects:
  * - Case study / comprehension passage with RTL awareness
  * - Full MathText (KaTeX + mhchem + sanitizer + Markdown/Match tables + SMILES/cladograms)
+ * - Bilingual primary + English companion stem & MCQ options
  * - Extracted/uploaded question diagram with cleaned academic caption
  * - MCQ options grid showing student selection and (when revealed) correct answer
  */
 export const AttemptQuestionPrompt: React.FC<AttemptQuestionPromptProps> = ({
   questionText = '',
+  questionTextEn,
   caseStudyPassage,
   diagram,
   options,
+  optionsEn,
   studentResponse,
   correctAnswer,
   questionType,
@@ -42,6 +47,8 @@ export const AttemptQuestionPrompt: React.FC<AttemptQuestionPromptProps> = ({
 }) => {
   const passageRtl = isRtlText(caseStudyPassage);
   const questionRtl = isRtlText(questionText);
+  const cleanEnStem = (questionTextEn || '').trim();
+  const showEnStem = Boolean(cleanEnStem && cleanEnStem !== questionText.trim());
   const caption = cleanAcademicCaption(diagram?.title || diagram?.caption || '');
   const diagramSrc = diagram?.image_url ? resolveMediaUrl(diagram.image_url) : '';
 
@@ -72,13 +79,25 @@ export const AttemptQuestionPrompt: React.FC<AttemptQuestionPromptProps> = ({
       )}
 
       {/* Question Prompt */}
-      <div
-        className={`font-body font-medium text-ink leading-relaxed break-words [overflow-wrap:anywhere] ${
-          compact ? 'text-xs' : 'text-sm sm:text-base'
-        } ${questionRtl ? 'text-right' : ''}`}
-        dir={questionRtl ? 'rtl' : 'ltr'}
-      >
-        <MathText text={questionText} as="div" dir={questionRtl ? 'rtl' : 'ltr'} />
+      <div className="space-y-1">
+        <div
+          className={`font-body font-medium text-ink leading-relaxed break-words [overflow-wrap:anywhere] ${
+            compact ? 'text-xs' : 'text-sm sm:text-base'
+          } ${questionRtl ? 'text-right' : ''}`}
+          dir={questionRtl ? 'rtl' : 'ltr'}
+        >
+          <MathText text={questionText} as="div" dir={questionRtl ? 'rtl' : 'ltr'} />
+        </div>
+        {showEnStem && (
+          <div
+            className={`font-body text-ink/70 leading-relaxed break-words [overflow-wrap:anywhere] ${
+              compact ? 'text-[11px]' : 'text-xs sm:text-sm'
+            } text-left`}
+            dir="ltr"
+          >
+            <MathText text={cleanEnStem} as="div" dir="ltr" />
+          </div>
+        )}
       </div>
 
       {/* Attached Diagram / Visual Asset */}
@@ -119,6 +138,12 @@ export const AttemptQuestionPrompt: React.FC<AttemptQuestionPromptProps> = ({
                 optStyle = 'bg-surface-muted border-ink/30 text-ink font-semibold';
               }
 
+              const enOpt =
+                optionsEn && typeof optionsEn[key] === 'string'
+                  ? optionsEn[key].trim()
+                  : '';
+              const showEnOpt = Boolean(enOpt && enOpt !== String(val ?? '').trim());
+
               return (
                 <div
                   key={key}
@@ -127,7 +152,14 @@ export const AttemptQuestionPrompt: React.FC<AttemptQuestionPromptProps> = ({
                   }`}
                 >
                   <span className="font-mono font-bold shrink-0">({key})</span>
-                  <MathText text={String(val ?? '')} as="span" className="min-w-0 flex-1" />
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <MathText text={String(val ?? '')} as="div" />
+                    {showEnOpt && (
+                      <div className="text-[0.9em] text-ink/65 font-normal text-left" dir="ltr">
+                        <MathText text={enOpt} as="div" dir="ltr" />
+                      </div>
+                    )}
+                  </div>
                   {isCorrectOpt && (
                     <span className="text-[10px] font-mono font-bold shrink-0 ml-1">✓</span>
                   )}
@@ -147,21 +179,26 @@ export const AttemptQuestionPrompt: React.FC<AttemptQuestionPromptProps> = ({
 
 interface SolutionKeyReferenceProps {
   correctAnswer: string | Record<string, any>;
+  correctAnswerEn?: string;
   questionType?: string;
   options?: Record<string, string> | null;
+  optionsEn?: Record<string, string> | null;
   compact?: boolean;
 }
 
 /**
  * Renders the model/expected answer using the exact PDF Answer Key rules:
  * - MCQ matching key -> `Option (B) — <MathText option text>`
+ * - Bilingual English companion solution underneath when distinct from primary
  * - Dict/object answer (e.g. Match pairs) -> clean readable key → value rows with MathText
  * - Text / LaTeX / Chemistry / Table -> `<MathText as="div" />` (never raw font-mono)
  */
 export const SolutionKeyReference: React.FC<SolutionKeyReferenceProps> = ({
   correctAnswer,
+  correctAnswerEn,
   questionType,
   options,
+  optionsEn,
   compact = false,
 }) => {
   const textSize = compact ? 'text-[11px]' : 'text-xs sm:text-sm';
@@ -191,24 +228,50 @@ export const SolutionKeyReference: React.FC<SolutionKeyReferenceProps> = ({
       : undefined;
 
   if (matchedOptionText !== undefined) {
+    const matchedOptionEn =
+      optionsEn
+        ? Object.entries(optionsEn).find(([k]) => k.trim().toUpperCase() === normalizedKey)?.[1]
+        : undefined;
+    const cleanOptEn = matchedOptionEn ? String(matchedOptionEn).trim() : '';
+    const showOptEn = Boolean(cleanOptEn && cleanOptEn !== String(matchedOptionText).trim());
+
     return (
-      <div className={`font-medium text-forest ${textSize} leading-relaxed break-words [overflow-wrap:anywhere]`}>
-        <strong className="font-mono mr-1">Option ({normalizedKey})</strong>
-        <span className="mr-1">—</span>
-        <MathText text={String(matchedOptionText)} as="span" />
+      <div className={`font-medium text-forest ${textSize} leading-relaxed break-words [overflow-wrap:anywhere] space-y-0.5`}>
+        <div>
+          <strong className="font-mono mr-1">Option ({normalizedKey})</strong>
+          <span className="mr-1">—</span>
+          <MathText text={String(matchedOptionText)} as="span" />
+        </div>
+        {showOptEn && (
+          <div className="text-[0.9em] text-ink/70 font-normal text-left" dir="ltr">
+            <MathText text={cleanOptEn} as="div" dir="ltr" />
+          </div>
+        )}
       </div>
     );
   }
 
   const isRtl = isRtlText(raw);
+  const cleanEnAns = (correctAnswerEn || '').trim();
+  const showEnAns = Boolean(cleanEnAns && cleanEnAns !== raw);
   return (
-    <div
-      className={`font-medium text-forest ${textSize} leading-relaxed break-words [overflow-wrap:anywhere] ${
-        isRtl ? 'text-right' : ''
-      }`}
-      dir={isRtl ? 'rtl' : 'ltr'}
-    >
-      <MathText text={raw} as="div" dir={isRtl ? 'rtl' : 'ltr'} />
+    <div className="space-y-1">
+      <div
+        className={`font-medium text-forest ${textSize} leading-relaxed break-words [overflow-wrap:anywhere] ${
+          isRtl ? 'text-right' : ''
+        }`}
+        dir={isRtl ? 'rtl' : 'ltr'}
+      >
+        <MathText text={raw} as="div" dir={isRtl ? 'rtl' : 'ltr'} />
+      </div>
+      {showEnAns && (
+        <div
+          className={`text-ink/70 font-normal ${compact ? 'text-[10px]' : 'text-xs'} leading-relaxed break-words [overflow-wrap:anywhere] text-left`}
+          dir="ltr"
+        >
+          <MathText text={cleanEnAns} as="div" dir="ltr" />
+        </div>
+      )}
     </div>
   );
 };

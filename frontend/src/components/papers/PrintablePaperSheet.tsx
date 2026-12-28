@@ -46,6 +46,24 @@ export const PrintablePaperSheet: React.FC<PrintablePaperSheetProps> = ({
       !/^[a-z]{2,5}\d{1,5}$/i.test(s.trim())
   );
 
+  const hdr = printData.header_labels || null;
+  const isBilingual = Boolean(hdr?.bilingual);
+  const sectionTitleMap: Record<string, string | undefined> = {
+    A: hdr?.section_a_title?.primary,
+    B: hdr?.section_b_title?.primary,
+    C: hdr?.section_c_title?.primary,
+    D: hdr?.section_d_title?.primary,
+    E: hdr?.section_e_title?.primary,
+  };
+  const formatSectionBannerTitle = (code: string, baseTitle: string) => {
+    if (!isBilingual) return baseTitle;
+    const regTitle = sectionTitleMap[code];
+    if (regTitle && !baseTitle.includes(regTitle)) {
+      return `${baseTitle} / ${regTitle}`;
+    }
+    return baseTitle;
+  };
+
   return (
     <div className="printable-paper-sheet bg-white text-black border border-border print:border-none p-6 sm:p-12 rounded-card print:rounded-none print:p-0 shadow-card print:shadow-none space-y-8 font-body min-w-0 max-w-full overflow-hidden">
       {/* Formal Institutional Header */}
@@ -59,12 +77,21 @@ export const PrintablePaperSheet: React.FC<PrintablePaperSheetProps> = ({
         </h1>
 
         <div className="flex flex-wrap justify-between items-center text-xs font-mono pt-3 border-t border-gray-300 font-semibold text-black gap-2">
-          <span>SET: {formatFriendlyVersionName(printData).displayName}</span>
-          <span>TOTAL QUESTIONS: {printData.question_count}</span>
+          <span>
+            {hdr ? hdr.set_label.combined : 'SET'}: {formatFriendlyVersionName(printData).displayName}
+          </span>
+          <span>
+            {hdr ? hdr.total_questions.combined : 'TOTAL QUESTIONS'}: {printData.question_count}
+          </span>
           {printData.duration_minutes ? (
-            <span>TIME ALLOWED: {printData.duration_minutes} MIN</span>
+            <span>
+              {hdr ? hdr.time_allowed.combined : 'TIME ALLOWED'}: {printData.duration_minutes}{' '}
+              {hdr ? hdr.minutes.en : 'MIN'}
+            </span>
           ) : null}
-          <span>MAXIMUM MARKS: {printData.total_marks}</span>
+          <span>
+            {hdr ? hdr.max_marks.combined : 'MAXIMUM MARKS'}: {printData.total_marks}
+          </span>
         </div>
 
         {/* Proctored Print / PDF Running Header, Footer & Page Numbers */}
@@ -135,7 +162,7 @@ export const PrintablePaperSheet: React.FC<PrintablePaperSheetProps> = ({
         {printData.instructions && (
           <div className="pt-2 text-left text-xs italic text-gray-800 border-t border-dashed border-gray-300 break-words [overflow-wrap:anywhere]">
             <strong className="font-mono not-italic uppercase text-[10px] text-black">
-              Candidate Instructions:
+              {hdr ? hdr.instructions_label.combined : 'Candidate Instructions'}:
             </strong>{' '}
             {printData.instructions}
           </div>
@@ -146,21 +173,21 @@ export const PrintablePaperSheet: React.FC<PrintablePaperSheetProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs font-mono border border-black p-3.5 bg-white">
         <div className="space-y-2.5">
           <div className="flex items-center gap-1">
-            <span className="shrink-0">STUDENT NAME:</span>
+            <span className="shrink-0">{hdr ? hdr.student_name.combined : 'STUDENT NAME'}:</span>
             <span className="flex-1 border-b border-black inline-block min-w-[120px]" />
           </div>
           <div className="flex items-center gap-1">
-            <span className="shrink-0">ROLL / ADMISSION ID:</span>
+            <span className="shrink-0">{hdr ? hdr.roll_no.combined : 'ROLL / ADMISSION ID'}:</span>
             <span className="flex-1 border-b border-black inline-block min-w-[100px]" />
           </div>
         </div>
         <div className="space-y-2.5 sm:text-right">
           <div className="flex items-center sm:justify-end gap-1">
-            <span className="shrink-0">EXAMINATION DATE:</span>
+            <span className="shrink-0">{hdr ? hdr.exam_date.combined : 'EXAMINATION DATE'}:</span>
             <span className="border-b border-black inline-block w-36" />
           </div>
           <div className="flex items-center sm:justify-end gap-1">
-            <span className="shrink-0">INVIGILATOR SIGNATURE:</span>
+            <span className="shrink-0">{hdr ? hdr.invigilator_sig.combined : 'INVIGILATOR SIGNATURE'}:</span>
             <span className="border-b border-black inline-block w-32" />
           </div>
         </div>
@@ -174,8 +201,8 @@ export const PrintablePaperSheet: React.FC<PrintablePaperSheetProps> = ({
               {/* Formal Academic Section Banner with Instructions */}
               <div className="border-t-2 border-b-2 border-black py-2.5 px-3 bg-gray-100/70 print:bg-transparent flex flex-col sm:flex-row sm:items-baseline justify-between gap-2 break-after-avoid">
                 <div className="space-y-1">
-                  <div className="text-xs sm:text-sm font-heading font-bold uppercase tracking-wider text-black break-words [overflow-wrap:anywhere]">
-                    {sec.title}
+                  <div className={`text-xs sm:text-sm font-heading font-bold tracking-wider text-black break-words [overflow-wrap:anywhere] ${isBilingual ? '' : 'uppercase'}`}>
+                    {formatSectionBannerTitle(sec.section_code, sec.title)}
                   </div>
                   {sec.instructions && (
                     <div className="text-[11px] sm:text-xs font-serif italic text-gray-800 break-words [overflow-wrap:anywhere]">
@@ -228,17 +255,27 @@ export const PrintablePaperSheet: React.FC<PrintablePaperSheetProps> = ({
                           <MathText text={(q as any).case_study_passage} />
                         </div>
                       )}
-                      <div
-                        className={`flex justify-between items-baseline gap-4 ${isRtl ? 'flex-row-reverse text-right' : ''}`}
-                        dir={isRtl ? 'rtl' : 'ltr'}
-                      >
-                        <div className="text-sm font-medium leading-relaxed break-words [overflow-wrap:anywhere]">
-                          <span className={`font-bold ${isRtl ? 'ml-1.5' : 'mr-1.5'}`}>{displayNum}.</span>
-                          <MathText text={q.question_text} as="span" />
+                      <div className="space-y-1">
+                        <div
+                          className={`flex justify-between items-baseline gap-4 ${isRtl ? 'flex-row-reverse text-right' : ''}`}
+                          dir={isRtl ? 'rtl' : 'ltr'}
+                        >
+                          <div className="text-sm font-medium leading-relaxed break-words [overflow-wrap:anywhere]">
+                            <span className={`font-bold ${isRtl ? 'ml-1.5' : 'mr-1.5'}`}>{displayNum}.</span>
+                            <MathText text={q.question_text} as="span" />
+                          </div>
+                          <span className="font-mono font-bold text-xs shrink-0 whitespace-nowrap">
+                            [{q.marks} {q.marks === 1 ? 'Mark' : 'Marks'}]
+                          </span>
                         </div>
-                        <span className="font-mono font-bold text-xs shrink-0 whitespace-nowrap">
-                          [{q.marks} {q.marks === 1 ? 'Mark' : 'Marks'}]
-                        </span>
+                        {q.question_text_en && q.question_text_en.trim() !== q.question_text.trim() && (
+                          <div
+                            className="text-xs text-gray-700 leading-relaxed pl-5 text-left break-words [overflow-wrap:anywhere]"
+                            dir="ltr"
+                          >
+                            <MathText text={q.question_text_en} as="div" dir="ltr" />
+                          </div>
+                        )}
                       </div>
 
                       {/* Diagram / Visual Asset Display */}
@@ -266,15 +303,33 @@ export const PrintablePaperSheet: React.FC<PrintablePaperSheetProps> = ({
                       {/* MCQ Options Display */}
                       {q.options && Object.keys(q.options).length > 0 && (
                         <div
-                          className={`grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs ${isRtl ? 'pr-5 text-right' : 'pl-5'} pt-1`}
+                          className={`grid grid-cols-1 ${
+                            q.options_en &&
+                            Object.keys(q.options).some(
+                              (k) => (q.options_en?.[k] || '').trim() && q.options_en?.[k]?.trim() !== String(q.options?.[k] ?? '').trim()
+                            )
+                              ? 'sm:grid-cols-1'
+                              : 'sm:grid-cols-2'
+                          } gap-2 text-xs ${isRtl ? 'pr-5 text-right' : 'pl-5'} pt-1`}
                           dir={isRtl ? 'rtl' : 'ltr'}
                         >
-                          {Object.entries(q.options).map(([key, val]) => (
-                            <div key={key} className={`flex items-baseline gap-1.5 ${isRtl ? 'flex-row-reverse' : ''}`}>
-                              <span className="font-bold font-mono">({key})</span>
-                              <MathText text={val} as="span" />
-                            </div>
-                          ))}
+                          {Object.entries(q.options).map(([key, val]) => {
+                            const enOpt = (q.options_en?.[key] || '').trim();
+                            const showEnOpt = Boolean(enOpt && enOpt !== String(val ?? '').trim());
+                            return (
+                              <div key={key} className={`flex items-baseline gap-1.5 ${isRtl ? 'flex-row-reverse' : ''}`}>
+                                <span className="font-bold font-mono shrink-0">({key})</span>
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <MathText text={val} as="div" />
+                                  {showEnOpt && (
+                                    <div className="text-[11px] text-gray-600 text-left" dir="ltr">
+                                      <MathText text={enOpt} as="div" dir="ltr" />
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
 
@@ -375,17 +430,27 @@ export const PrintablePaperSheet: React.FC<PrintablePaperSheetProps> = ({
                     <MathText text={(q as any).case_study_passage} />
                   </div>
                 )}
-                <div
-                  className={`flex justify-between items-baseline gap-4 ${isRtl ? 'flex-row-reverse text-right' : ''}`}
-                  dir={isRtl ? 'rtl' : 'ltr'}
-                >
-                  <div className="text-sm font-medium leading-relaxed">
-                    <span className={`font-bold ${isRtl ? 'ml-1.5' : 'mr-1.5'}`}>{idx + 1}.</span>
-                    <MathText text={q.question_text} as="span" />
+                <div className="space-y-1">
+                  <div
+                    className={`flex justify-between items-baseline gap-4 ${isRtl ? 'flex-row-reverse text-right' : ''}`}
+                    dir={isRtl ? 'rtl' : 'ltr'}
+                  >
+                    <div className="text-sm font-medium leading-relaxed">
+                      <span className={`font-bold ${isRtl ? 'ml-1.5' : 'mr-1.5'}`}>{idx + 1}.</span>
+                      <MathText text={q.question_text} as="span" />
+                    </div>
+                    <span className="font-mono font-bold text-xs shrink-0 whitespace-nowrap">
+                      [{q.marks} {q.marks === 1 ? 'Mark' : 'Marks'}]
+                    </span>
                   </div>
-                  <span className="font-mono font-bold text-xs shrink-0 whitespace-nowrap">
-                    [{q.marks} {q.marks === 1 ? 'Mark' : 'Marks'}]
-                  </span>
+                  {q.question_text_en && q.question_text_en.trim() !== q.question_text.trim() && (
+                    <div
+                      className="text-xs text-gray-700 leading-relaxed pl-5 text-left break-words [overflow-wrap:anywhere]"
+                      dir="ltr"
+                    >
+                      <MathText text={q.question_text_en} as="div" dir="ltr" />
+                    </div>
+                  )}
                 </div>
 
                 {/* Diagram / Visual Asset Display */}
@@ -413,15 +478,33 @@ export const PrintablePaperSheet: React.FC<PrintablePaperSheetProps> = ({
                 {/* MCQ Options Display */}
                 {q.options && Object.keys(q.options).length > 0 && (
                   <div
-                    className={`grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs ${isRtl ? 'pr-5 text-right' : 'pl-5'} pt-1`}
+                    className={`grid grid-cols-1 ${
+                      q.options_en &&
+                      Object.keys(q.options).some(
+                        (k) => (q.options_en?.[k] || '').trim() && q.options_en?.[k]?.trim() !== String(q.options?.[k] ?? '').trim()
+                      )
+                        ? 'sm:grid-cols-1'
+                        : 'sm:grid-cols-2'
+                    } gap-2 text-xs ${isRtl ? 'pr-5 text-right' : 'pl-5'} pt-1`}
                     dir={isRtl ? 'rtl' : 'ltr'}
                   >
-                    {Object.entries(q.options).map(([key, val]) => (
-                      <div key={key} className={`flex items-baseline gap-1.5 ${isRtl ? 'flex-row-reverse' : ''}`}>
-                        <span className="font-bold font-mono">({key})</span>
-                        <MathText text={val} as="span" />
-                      </div>
-                    ))}
+                    {Object.entries(q.options).map(([key, val]) => {
+                      const enOpt = (q.options_en?.[key] || '').trim();
+                      const showEnOpt = Boolean(enOpt && enOpt !== String(val ?? '').trim());
+                      return (
+                        <div key={key} className={`flex items-baseline gap-1.5 ${isRtl ? 'flex-row-reverse' : ''}`}>
+                          <span className="font-bold font-mono shrink-0">({key})</span>
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <MathText text={val} as="div" />
+                            {showEnOpt && (
+                              <div className="text-[11px] text-gray-600 text-left" dir="ltr">
+                                <MathText text={enOpt} as="div" dir="ltr" />
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
 
@@ -494,7 +577,7 @@ export const PrintablePaperSheet: React.FC<PrintablePaperSheetProps> = ({
 
       {/* End of Examination Marker */}
       <div className="text-center font-mono text-[11px] text-gray-500 border-t border-black pt-6">
-        *** END OF QUESTION PAPER • DO NOT WRITE BEYOND THIS LINE ***
+        *** {hdr ? hdr.end_of_paper.combined : 'END OF QUESTION PAPER • DO NOT WRITE BEYOND THIS LINE'} ***
       </div>
     </div>
   );

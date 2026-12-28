@@ -382,6 +382,12 @@ body {
 .rtl {
     direction: rtl;
     text-align: right;
+    unicode-bidi: embed;
+}
+.ltr {
+    direction: ltr;
+    text-align: left;
+    unicode-bidi: isolate;
 }
 .mat-tbl {
     display: inline-table;
@@ -956,12 +962,20 @@ class ExamPaperPdfService:
             proficiency_label=version.proficiency_label,
             variant_index=version.variant_index,
         )
+        from generation.services.language_service import get_bilingual_header_labels
+
+        lang_code = (
+            (version.constraints_used or {}).get("output_language")
+            or (getattr(paper, "specifications", None) or {}).get("output_language")
+            or "en"
+        )
+        hdr = get_bilingual_header_labels(lang_code)
         meta_html = (
             '<table class="meta-bar"><tr>'
-            f'<td align="left">SET: {html.escape(friendly_set_label)}</td>'
-            f'<td align="center">TOTAL QUESTIONS: {int(total_q_count)}</td>'
-            f'<td align="center">TIME ALLOWED: {int(paper.duration_minutes or 60)} MIN</td>'
-            f'<td align="right">MAXIMUM MARKS: {int(version.total_marks or 0)}</td>'
+            f'<td align="left">{html.escape(hdr["set_label"]["combined"])}: {html.escape(friendly_set_label)}</td>'
+            f'<td align="center">{html.escape(hdr["total_questions"]["combined"])}: {int(total_q_count)}</td>'
+            f'<td align="center">{html.escape(hdr["time_allowed"]["combined"])}: {int(paper.duration_minutes or 60)} {html.escape(hdr["minutes"]["en"])}</td>'
+            f'<td align="right">{html.escape(hdr["max_marks"]["combined"])}: {int(version.total_marks or 0)}</td>'
             "</tr></table>"
         )
 
@@ -970,7 +984,7 @@ class ExamPaperPdfService:
         if inst_txt and not is_answer_key:
             inst_html = (
                 '<div class="instructions-row">'
-                f'<b>CANDIDATE INSTRUCTIONS:</b> {self._text_to_html(inst_txt)}'
+                f'<b>{html.escape(hdr["instructions_label"]["combined"].upper())}:</b> {self._text_to_html(inst_txt)}'
                 "</div>"
             )
 
@@ -979,12 +993,12 @@ class ExamPaperPdfService:
             cand_box = (
                 '<table class="cand-box">'
                 "<tr>"
-                '<td width="52%" align="left">STUDENT NAME: ___________________________</td>'
-                '<td width="48%" align="right">EXAMINATION DATE: _____________________</td>'
+                f'<td width="52%" align="left">{html.escape(hdr["student_name"]["combined"])}: _______________________</td>'
+                f'<td width="48%" align="right">{html.escape(hdr["exam_date"]["combined"])}: _________________</td>'
                 "</tr>"
                 "<tr>"
-                '<td width="52%" align="left">ROLL / ADMISSION ID: ____________________</td>'
-                '<td width="48%" align="right">INVIGILATOR SIGNATURE: _________________</td>'
+                f'<td width="52%" align="left">{html.escape(hdr["roll_no"]["combined"])}: ____________________</td>'
+                f'<td width="48%" align="right">{html.escape(hdr["invigilator_sig"]["combined"])}: _____________</td>'
                 "</tr>"
                 "</table>"
             )
@@ -1047,32 +1061,60 @@ class ExamPaperPdfService:
                 diag_html = f'<div class="diagram-fallback">{lbl}</div>'
 
         opts_html = ""
+        opts_en = getattr(q, "options_en", None) if isinstance(getattr(q, "options_en", None), dict) else None
         if q.options and isinstance(q.options, dict):
             keys = sorted(q.options.keys())
-            is_long = any(len(str(v)) > 48 for v in q.options.values())
+            is_long = any(len(str(v)) > 48 for v in q.options.values()) or bool(
+                opts_en and any(str(opts_en.get(k, "")).strip() != str(q.options[k]).strip() for k in keys)
+            )
             rows_html: List[str] = []
+
+            def _opt_cell_html(opt_key: str) -> str:
+                primary_val = str(q.options.get(opt_key, ""))
+                primary_inner = f'<b>({html.escape(str(opt_key))})</b> {self._text_to_html(primary_val)}'
+                primary_html = (
+                    f'<div class="rtl" dir="rtl" style="direction:rtl;text-align:right;">{primary_inner}</div>'
+                    if is_rtl
+                    else primary_inner
+                )
+                en_val = str(opts_en.get(opt_key, "")).strip() if opts_en else ""
+                if en_val and en_val != primary_val.strip():
+                    return (
+                        f'{primary_html}<div class="ltr" dir="ltr" style="font-size:8.4pt;color:#334155;margin-top:0.5pt;direction:ltr;text-align:left;">'
+                        f'{self._text_to_html(en_val, font_size_pt=8.4)}</div>'
+                    )
+                return primary_html
+
             if is_long:
                 for k in keys:
-                    v_html = self._text_to_html(q.options[k])
-                    rows_html.append(f'<tr><td><b>({html.escape(str(k))})</b> {v_html}</td></tr>')
+                    rows_html.append(f"<tr><td>{_opt_cell_html(k)}</td></tr>")
             else:
                 for idx in range(0, len(keys), 2):
                     k1 = keys[idx]
-                    c1 = f'<b>({html.escape(str(k1))})</b> {self._text_to_html(q.options[k1])}'
-                    c2 = ""
-                    if idx + 1 < len(keys):
-                        k2 = keys[idx + 1]
-                        c2 = f'<b>({html.escape(str(k2))})</b> {self._text_to_html(q.options[k2])}'
+                    c1 = _opt_cell_html(k1)
+                    c2 = _opt_cell_html(keys[idx + 1]) if idx + 1 < len(keys) else ""
                     rows_html.append(f'<tr><td width="50%">{c1}</td><td width="50%">{c2}</td></tr>')
-            opts_html = f'<table class="opts-table{rtl_cls}">{"".join(rows_html)}</table>'
+            opts_html = f'<table class="opts-table">{"".join(rows_html)}</table>'
 
         tail_html = ""
         if is_answer_key:
             ans_str = str(q.correct_answer or "").strip()
+            ans_en_str = str(getattr(q, "correct_answer_en", "") or "").strip()
             if q.question_type == "MCQ" and q.options and ans_str in q.options:
                 ans_display = f"Option ({ans_str}) — {self._text_to_html(q.options[ans_str])}"
+                en_opt = str(opts_en.get(ans_str, "")).strip() if opts_en else ""
+                if en_opt and en_opt != str(q.options[ans_str]).strip():
+                    ans_display += (
+                        f'<div class="ltr" dir="ltr" style="font-size:8.2pt;color:#334155;margin-top:1.5pt;direction:ltr;text-align:left;">'
+                        f'{self._text_to_html(en_opt, font_size_pt=8.2)}</div>'
+                    )
             else:
                 ans_display = self._text_to_html(ans_str) or "<i>Refer to marking rubric</i>"
+                if ans_en_str and ans_en_str != ans_str:
+                    ans_display += (
+                        f'<div class="ltr" dir="ltr" style="font-size:8.2pt;color:#334155;margin-top:1.5pt;direction:ltr;text-align:left;">'
+                        f'{self._text_to_html(ans_en_str, font_size_pt=8.2)}</div>'
+                    )
             meta_bits = []
             if getattr(q, "topic_name", None):
                 meta_bits.append(f"Topic: {html.escape(str(q.topic_name))}")
@@ -1111,8 +1153,17 @@ class ExamPaperPdfService:
                 "</tr></table>"
             )
 
+        q_text_en = str(getattr(q, "question_text_en", "") or "").strip()
+        en_stem_html = ""
+        if q_text_en and q_text_en != str(q.question_text or "").strip():
+            en_lead, en_extra = self._render_blocks_html(q_text_en, is_rtl=False)
+            en_stem_html = (
+                f'<div class="ltr" dir="ltr" style="font-size:9pt;color:#334155;margin-top:2pt;margin-left:14pt;direction:ltr;text-align:left;">'
+                f"{en_lead}{en_extra}</div>"
+            )
+
         parts.append(
-            f'<div class="question-block">{q_row}{extra_html}{diag_html}{opts_html}{tail_html}</div>'
+            f'<div class="question-block">{q_row}{extra_html}{en_stem_html}{diag_html}{opts_html}{tail_html}</div>'
         )
         return "".join(parts)
 
@@ -1140,9 +1191,30 @@ class ExamPaperPdfService:
                 is_answer_key=is_answer_key,
             )
         ]
+        from generation.services.language_service import get_bilingual_header_labels
+
+        lang_code = (
+            (version.constraints_used or {}).get("output_language")
+            or (getattr(version.paper, "specifications", None) or {}).get("output_language")
+            or "en"
+        )
+        hdr = get_bilingual_header_labels(lang_code)
+        sec_key_map = {
+            "A": "section_a_title",
+            "B": "section_b_title",
+            "C": "section_c_title",
+            "D": "section_d_title",
+            "E": "section_e_title",
+        }
+
         for sec in sections:
-            sec_title = f"{sec.title} — ANSWER KEY" if is_answer_key else sec.title
-            sec_meta = f"[{len(sec.questions)} {'Question' if len(sec.questions) == 1 else 'Questions'} • {sec.total_marks:g} Marks]"
+            base_sec_title = sec.title
+            if hdr.get("bilingual") and sec.section_code in sec_key_map:
+                reg_title = hdr[sec_key_map[sec.section_code]]["primary"]
+                if reg_title not in base_sec_title:
+                    base_sec_title = f"{base_sec_title} / {reg_title}"
+            sec_title = f"{base_sec_title} — ANSWER KEY" if is_answer_key else base_sec_title
+            sec_meta = f"[{len(sec.questions)} {'Question' if len(sec.questions) == 1 else 'Questions'} • {sec.total_marks:g} {'Mark' if sec.total_marks == 1 else 'Marks'}]"
             body_parts.append(
                 '<div class="section-hdr">'
                 '<table class="section-hdr-table"><tr>'
@@ -1173,9 +1245,9 @@ class ExamPaperPdfService:
                 )
 
         end_lbl = (
-            "*** END OF ANSWER KEY • VERIFIED MARKING SCHEME ***"
+            f"*** {hdr['end_of_answer_key']['combined']} ***"
             if is_answer_key
-            else "*** END OF QUESTION PAPER • DO NOT WRITE BEYOND THIS LINE ***"
+            else f"*** {hdr['end_of_paper']['combined']} ***"
         )
         body_parts.append(f'<div class="end-marker">{end_lbl}</div>')
         full_html = (

@@ -20,6 +20,7 @@ import { ProctoringWarningModal } from '../../../components/attempts/ProctoringW
 import { ConfirmSubmitModal } from '../../../components/attempts/ConfirmSubmitModal';
 import { useOfflineExamSync } from '../../../hooks/useOfflineExamSync';
 import { MathText } from '../../../components/ui/MathText';
+import { isRtlText } from '../../../utils/academicText';
 
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 
@@ -501,17 +502,33 @@ export const TestAttemptPageMobile: React.FC = () => {
           </div>
 
           {/* Prompt with KaTeX Math rendering */}
-          <MathText
-            text={currentQ.question_text}
-            as="h2"
-            className="font-heading font-bold text-sm sm:text-base text-ink leading-relaxed"
-          />
+          <div className="space-y-1">
+            <MathText
+              text={currentQ.question_text}
+              as="h2"
+              dir={isRtlText(currentQ.question_text) ? 'rtl' : 'ltr'}
+              className={`font-heading font-bold text-sm sm:text-base text-ink leading-relaxed ${
+                isRtlText(currentQ.question_text) ? 'text-right' : ''
+              }`}
+            />
+            {currentQ.question_text_en &&
+              currentQ.question_text_en.trim() !== currentQ.question_text.trim() && (
+                <MathText
+                  text={currentQ.question_text_en}
+                  as="div"
+                  dir="ltr"
+                  className="font-body text-xs sm:text-sm text-ink/70 leading-relaxed text-left"
+                />
+              )}
+          </div>
 
           {/* Response area: MCQ or Textarea */}
           {currentQ.question_type === 'MCQ' && currentQ.options ? (
             <div className="space-y-2 pt-2">
               {Object.entries(currentQ.options).map(([key, optText]) => {
                 const isSelected = currentAnswer === key;
+                const enOpt = (currentQ.options_en?.[key] || '').trim();
+                const showEnOpt = Boolean(enOpt && enOpt !== String(optText).trim());
                 return (
                   <button
                     key={key}
@@ -523,7 +540,7 @@ export const TestAttemptPageMobile: React.FC = () => {
                         : 'bg-surface border-border text-ink hover:border-forest/40'
                     }`}
                   >
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-2.5 flex-1 min-w-0">
                       <span
                         className={`w-6 h-6 rounded-pill text-xs font-mono font-bold flex items-center justify-center shrink-0 ${
                           isSelected ? 'bg-white text-forest' : 'bg-surface-muted text-ink/70 border border-border'
@@ -532,7 +549,26 @@ export const TestAttemptPageMobile: React.FC = () => {
                         {key}
                       </span>
                       {/* Option text with MathText rendering */}
-                      <MathText text={String(optText)} className="text-xs sm:text-sm font-body leading-snug" />
+                      <div className="flex-1 min-w-0 space-y-0.5">
+                        <MathText
+                          text={String(optText)}
+                          as="div"
+                          dir={isRtlText(String(optText)) ? 'rtl' : 'ltr'}
+                          className={`text-xs sm:text-sm font-body leading-snug ${
+                            isRtlText(String(optText)) ? 'text-right' : ''
+                          }`}
+                        />
+                        {showEnOpt && (
+                          <MathText
+                            text={enOpt}
+                            as="div"
+                            dir="ltr"
+                            className={`text-[11px] font-body leading-snug text-left ${
+                              isSelected ? 'text-white/85' : 'text-ink/65'
+                            }`}
+                          />
+                        )}
+                      </div>
                     </div>
                   </button>
                 );

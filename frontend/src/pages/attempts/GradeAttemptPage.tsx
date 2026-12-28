@@ -384,9 +384,11 @@ const GradeAttemptPageDesktop: React.FC = () => {
               {/* Question Prompt, Case Study Passage, Diagram & MCQ Options */}
               <AttemptQuestionPrompt
                 questionText={ans.question_text || ''}
+                questionTextEn={ans.question_text_en}
                 caseStudyPassage={ans.case_study_passage}
                 diagram={ans.diagram}
                 options={ans.options}
+                optionsEn={ans.options_en}
                 studentResponse={ans.student_response}
                 correctAnswer={ans.correct_answer}
                 questionType={ans.question_type}
@@ -434,8 +436,10 @@ const GradeAttemptPageDesktop: React.FC = () => {
                   </span>
                   <SolutionKeyReference
                     correctAnswer={ans.correct_answer}
+                    correctAnswerEn={ans.correct_answer_en}
                     questionType={ans.question_type}
                     options={ans.options}
+                    optionsEn={ans.options_en}
                   />
                 </div>
               )}

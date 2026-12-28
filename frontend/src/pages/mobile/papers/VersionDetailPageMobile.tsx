@@ -340,8 +340,18 @@ export const VersionDetailPageMobile: React.FC = () => {
                       </div>
                     )}
 
-                    <div className="text-xs text-ink leading-relaxed font-body">
-                      <MathText text={q.question_text} as="div" />
+                    <div className="space-y-1">
+                      <div
+                        className={`text-xs text-ink leading-relaxed font-body ${isRtlText(q.question_text) ? 'text-right' : ''}`}
+                        dir={isRtlText(q.question_text) ? 'rtl' : 'ltr'}
+                      >
+                        <MathText text={q.question_text} as="div" />
+                      </div>
+                      {q.question_text_en && q.question_text_en.trim() !== q.question_text.trim() && (
+                        <div className="text-[11px] text-ink/70 leading-relaxed font-body text-left" dir="ltr">
+                          <MathText text={q.question_text_en} as="div" dir="ltr" />
+                        </div>
+                      )}
                     </div>
 
                     {/* Diagram Display if attached */}
@@ -369,16 +379,25 @@ export const VersionDetailPageMobile: React.FC = () => {
                     {/* Options for MCQ */}
                     {q.options && Object.keys(q.options).length > 0 && (
                       <div className="grid grid-cols-1 gap-1.5 pt-1">
-                        {Object.entries(q.options).map(([optKey, optVal]) => (
-                          <div
-                            key={optKey}
-                            className="p-1.5 rounded border border-border/70 bg-bg text-[11px] flex items-baseline gap-1.5"
-                            dir="auto"
-                          >
-                            <span className="font-mono font-bold text-forest">({optKey})</span>
-                            <MathText text={optVal} as="span" />
-                          </div>
-                        ))}
+                        {Object.entries(q.options).map(([optKey, optVal]) => {
+                          const enOpt = (q.options_en?.[optKey] || '').trim();
+                          const showEnOpt = Boolean(enOpt && enOpt !== String(optVal).trim());
+                          return (
+                            <div
+                              key={optKey}
+                              className="p-1.5 rounded border border-border/70 bg-bg text-[11px] flex items-baseline gap-1.5"
+                              dir="auto"
+                            >
+                              <span className="font-mono font-bold text-forest shrink-0">({optKey})</span>
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <MathText text={optVal} as="div" dir={isRtlText(optVal) ? 'rtl' : 'ltr'} className={isRtlText(optVal) ? 'text-right' : ''} />
+                                {showEnOpt && (
+                                  <MathText text={enOpt} as="div" dir="ltr" className="text-[10px] text-ink/65 text-left" />
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>

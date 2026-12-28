@@ -14,6 +14,7 @@ import { useExamCountdown } from '../../hooks/useExamCountdown';
 import { ConfirmSubmitModal } from '../../components/attempts/ConfirmSubmitModal';
 import { useOfflineExamSync } from '../../hooks/useOfflineExamSync';
 import { MathText } from '../../components/ui/MathText';
+import { isRtlText } from '../../utils/academicText';
 import { extractApiErrorMessage } from '../../utils/errorUtils';
 
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
@@ -607,17 +608,32 @@ const TestAttemptPageDesktop: React.FC = () => {
               </div>
 
               {/* Question Text with KaTeX STEM Math & Chemistry Rendering */}
-              <MathText
-                text={q.question_text}
-                as="p"
-                className="font-body text-base font-medium text-ink leading-relaxed"
-              />
+              <div className="space-y-1.5">
+                <MathText
+                  text={q.question_text}
+                  as="div"
+                  dir={isRtlText(q.question_text) ? 'rtl' : 'ltr'}
+                  className={`font-body text-base font-medium text-ink leading-relaxed ${
+                    isRtlText(q.question_text) ? 'text-right' : ''
+                  }`}
+                />
+                {q.question_text_en && q.question_text_en.trim() !== q.question_text.trim() && (
+                  <MathText
+                    text={q.question_text_en}
+                    as="div"
+                    dir="ltr"
+                    className="font-body text-sm text-ink/70 leading-relaxed text-left"
+                  />
+                )}
+              </div>
 
               {/* MCQ Options: Large, clearly clickable tactile blocks with FOREST fill on selected state */}
               {q.question_type === 'MCQ' && q.options && (
                 <div className="space-y-2.5 pt-2">
                   {Object.entries(q.options).map(([key, label]) => {
                     const isSelected = currentAnswer.trim().toUpperCase() === key.trim().toUpperCase();
+                    const enOpt = (q.options_en?.[key] || '').trim();
+                    const showEnOpt = Boolean(enOpt && enOpt !== String(label).trim());
 
                     return (
                       <div
@@ -652,7 +668,26 @@ const TestAttemptPageDesktop: React.FC = () => {
                         </div>
 
                         {/* Option text with MathText rendering */}
-                        <MathText text={String(label)} className="text-sm font-medium leading-normal flex-1" />
+                        <div className="flex-1 min-w-0 space-y-0.5">
+                          <MathText
+                            text={String(label)}
+                            as="div"
+                            dir={isRtlText(String(label)) ? 'rtl' : 'ltr'}
+                            className={`text-sm font-medium leading-normal ${
+                              isRtlText(String(label)) ? 'text-right' : ''
+                            }`}
+                          />
+                          {showEnOpt && (
+                            <MathText
+                              text={enOpt}
+                              as="div"
+                              dir="ltr"
+                              className={`text-xs leading-normal text-left ${
+                                isSelected ? 'text-white/85' : 'text-ink/65'
+                              }`}
+                            />
+                          )}
+                        </div>
 
                         {isSelected && (
                           <span className="font-mono text-xs font-bold text-lime shrink-0">

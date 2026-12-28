@@ -22,14 +22,17 @@ from .models import Answer, Attempt, AttemptStatus
 class AttemptQuestionStudentSerializer(serializers.Serializer):
     """
     Representation of a question during an active sitting.
-    STRICTLY EXCLUDES correct_answer.
+    STRICTLY EXCLUDES correct_answer and correct_answer_en.
     """
 
     question_id = serializers.IntegerField()
     question_text = serializers.CharField()
+    question_text_en = serializers.CharField(required=False, allow_blank=True, default="")
     question_type = serializers.CharField()
     marks = serializers.FloatField()
     options = serializers.JSONField(allow_null=True)
+    options_en = serializers.JSONField(required=False, allow_null=True)
+    language_meta = serializers.JSONField(required=False, allow_null=True)
     student_response = serializers.CharField(allow_blank=True, default="")
 
 
@@ -73,9 +76,12 @@ class AttemptStartResponseSerializer(serializers.Serializer):
             questions.append({
                 "question_id": qid,
                 "question_text": q.get("question_text"),
+                "question_text_en": q.get("question_text_en") or "",
                 "question_type": q.get("question_type"),
                 "marks": float(q.get("marks", 0)),
                 "options": q.get("options"),
+                "options_en": q.get("options_en"),
+                "language_meta": q.get("language_meta"),
                 "student_response": answers_by_qid.get(qid, ""),
             })
         return questions
@@ -181,9 +187,12 @@ class StudentAttemptResultSerializer(serializers.ModelSerializer):
             item: dict[str, Any] = {
                 "question_id": ans.question_id,
                 "question_text": snap.get("question_text"),
+                "question_text_en": snap.get("question_text_en") or "",
                 "question_type": q_type,
                 "max_marks": float(snap.get("marks", 0)),
                 "options": snap.get("options"),
+                "options_en": snap.get("options_en"),
+                "language_meta": snap.get("language_meta"),
                 "diagram": _extract_snapshot_diagram(snap),
                 "case_study_passage": snap.get("case_study_passage") or "",
                 "student_response": ans.student_response,
@@ -197,6 +206,8 @@ class StudentAttemptResultSerializer(serializers.ModelSerializer):
             }
             if not is_pending:
                 item["correct_answer"] = snap.get("correct_answer")
+                if snap.get("correct_answer_en"):
+                    item["correct_answer_en"] = snap.get("correct_answer_en")
             results.append(item)
         return results
 
@@ -226,11 +237,15 @@ class TeacherAttemptResultSerializer(StudentAttemptResultSerializer):
                 "answer_id": ans.id,
                 "question_id": ans.question_id,
                 "question_text": snap.get("question_text"),
+                "question_text_en": snap.get("question_text_en") or "",
                 "question_type": q_type,
                 "max_marks": float(snap.get("marks", 0)),
                 "student_response": ans.student_response,
                 "correct_answer": snap.get("correct_answer"),
+                "correct_answer_en": snap.get("correct_answer_en") or "",
                 "options": snap.get("options"),
+                "options_en": snap.get("options_en"),
+                "language_meta": snap.get("language_meta"),
                 "diagram": _extract_snapshot_diagram(snap),
                 "case_study_passage": snap.get("case_study_passage") or "",
                 "is_correct": ans.is_correct,

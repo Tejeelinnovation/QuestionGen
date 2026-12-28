@@ -1094,7 +1094,7 @@ class PaperVersionPrintView(APIView):
         # Format questions for print
         formatted_questions = []
         for idx, q_data in enumerate(version.question_snapshot, start=1):
-            formatted_questions.append({
+            fq = {
                 "question_number": idx,
                 "question_id": q_data.get("question_id"),
                 "question_text": q_data.get("question_text"),
@@ -1102,7 +1102,14 @@ class PaperVersionPrintView(APIView):
                 "marks": q_data.get("marks"),
                 "options": q_data.get("options"),
                 "diagram": q_data.get("diagram"),
-            })
+            }
+            if q_data.get("question_text_en"):
+                fq["question_text_en"] = q_data.get("question_text_en")
+            if q_data.get("options_en"):
+                fq["options_en"] = q_data.get("options_en")
+            if q_data.get("language_meta"):
+                fq["language_meta"] = q_data.get("language_meta")
+            formatted_questions.append(fq)
 
         school_name = ""
         if paper.school:
@@ -1165,6 +1172,8 @@ class PaperVersionPrintView(APIView):
             res_data["sections"] = published.get("sections", [])
             res_data["watermark"] = published.get("watermark", "")
             res_data["student_metadata_fields"] = published.get("student_metadata_fields", [])
+            res_data["output_language"] = published.get("output_language", "en")
+            res_data["header_labels"] = published.get("header_labels")
         except Exception:
             pass
 

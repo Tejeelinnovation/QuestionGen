@@ -10,6 +10,7 @@ import { QuestionReviewPageTablet } from '../tablet/papers/QuestionReviewPageTab
 import { QuestionReviewPageMobile } from '../mobile/papers/QuestionReviewPageMobile';
 import { getStaggerDelay, MOTION } from '../../lib/motion';
 import { MathText } from '../../components/ui/MathText';
+import { isRtlText } from '../../utils/academicText';
 import { Image as ImageIcon, Layers } from 'lucide-react';
 import { API_BASE_URL } from '../../api/client';
 import { organizeQuestionsIntoSections } from '../../utils/paperSectionUtils';
@@ -523,8 +524,18 @@ const QuestionReviewPageDesktop: React.FC = () => {
                     </div>
 
                     {/* Question Text with KaTeX Formula Support */}
-                    <div className="font-body text-sm sm:text-base font-medium text-ink leading-relaxed">
-                      <MathText text={q.question_text} as="div" />
+                    <div className="space-y-1">
+                      <div
+                        className={`font-body text-sm sm:text-base font-medium text-ink leading-relaxed ${isRtlText(q.question_text) ? 'text-right' : ''}`}
+                        dir={isRtlText(q.question_text) ? 'rtl' : 'ltr'}
+                      >
+                        <MathText text={q.question_text} as="div" />
+                      </div>
+                      {q.question_text_en && q.question_text_en.trim() !== q.question_text.trim() && (
+                        <div className="font-body text-xs sm:text-sm text-ink/70 leading-relaxed text-left" dir="ltr">
+                          <MathText text={q.question_text_en} as="div" dir="ltr" />
+                        </div>
+                      )}
                     </div>
 
                     {/* Diagram / Visual Asset Attachment */}
@@ -559,19 +570,26 @@ const QuestionReviewPageDesktop: React.FC = () => {
                     {/* MCQ Options Grid */}
                     {isMcq && q.options && Object.keys(q.options).length > 0 && (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                        {Object.entries(q.options).map(([optKey, optVal]) => (
-                          <div
-                            key={optKey}
-                            className="p-2.5 rounded-card border border-border/80 bg-bg text-xs flex items-start gap-2"
-                          >
-                            <span className="font-mono font-bold text-forest shrink-0">
-                              ({optKey})
-                            </span>
-                            <div className="text-ink/80 flex-1">
-                              <MathText text={optVal} as="span" />
+                        {Object.entries(q.options).map(([optKey, optVal]) => {
+                          const enOpt = (q.options_en?.[optKey] || '').trim();
+                          const showEnOpt = Boolean(enOpt && enOpt !== String(optVal).trim());
+                          return (
+                            <div
+                              key={optKey}
+                              className="p-2.5 rounded-card border border-border/80 bg-bg text-xs flex items-start gap-2"
+                            >
+                              <span className="font-mono font-bold text-forest shrink-0">
+                                ({optKey})
+                              </span>
+                              <div className="text-ink/80 flex-1 min-w-0 space-y-0.5">
+                                <MathText text={optVal} as="div" dir={isRtlText(optVal) ? 'rtl' : 'ltr'} className={isRtlText(optVal) ? 'text-right' : ''} />
+                                {showEnOpt && (
+                                  <MathText text={enOpt} as="div" dir="ltr" className="text-[11px] text-ink/65 text-left" />
+                                )}
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>

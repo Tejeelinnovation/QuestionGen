@@ -277,9 +277,11 @@ export const ResultPageTablet: React.FC = () => {
                     {/* Question prompt, passage, diagram & options */}
                     <AttemptQuestionPrompt
                       questionText={a.question_text || ''}
+                      questionTextEn={a.question_text_en}
                       caseStudyPassage={a.case_study_passage}
                       diagram={a.diagram}
                       options={a.options}
+                      optionsEn={a.options_en}
                       studentResponse={a.student_response}
                       correctAnswer={a.correct_answer}
                       questionType={a.question_type}
@@ -320,8 +322,10 @@ export const ResultPageTablet: React.FC = () => {
                         </span>
                         <SolutionKeyReference
                           correctAnswer={a.correct_answer}
+                          correctAnswerEn={a.correct_answer_en}
                           questionType={a.question_type}
                           options={a.options}
+                          optionsEn={a.options_en}
                         />
                       </div>
                     )}
