@@ -3,6 +3,7 @@ import type {
   AttemptStartResponse,
   AttemptSubmitResponse,
   DeliveryResultsRoster,
+  ExamOverviewResponse,
   GradeAnswerInput,
   GradeAnswerResponse,
   StudentAttemptResult,
@@ -10,6 +11,13 @@ import type {
 } from '../types';
 
 export const attemptsApi = {
+  getExamOverview: async (deliveryId: number): Promise<ExamOverviewResponse> => {
+    const response = await apiClient.get<ExamOverviewResponse>(
+      `/api/deliveries/${deliveryId}/exam-overview/`
+    );
+    return response.data;
+  },
+
   startOrResumeAttempt: async (deliveryId: number): Promise<AttemptStartResponse> => {
     const response = await apiClient.get<AttemptStartResponse>(
       `/api/deliveries/${deliveryId}/start/`

@@ -752,6 +752,38 @@ export interface PaperExportJobStatusResponse {
   error_message: string;
 }
 
+export interface ExamSectionMeta {
+  section_code: string;
+  title: string;
+  base_title?: string;
+  instructions: string;
+  total_marks: number;
+  question_count: number;
+  question_ids: number[];
+}
+
+export interface ExamOverviewResponse {
+  delivery_id: number;
+  paper_title: string;
+  school_name: string;
+  version_label: string;
+  friendly_label: string;
+  duration_minutes: number;
+  total_marks: number;
+  total_questions: number;
+  output_language: string;
+  medium_label: string;
+  header_labels?: BilingualHeaderLabels | null;
+  instructions: string;
+  default_instructions_used: boolean;
+  sections: ExamSectionMeta[];
+  available_until: string | null;
+  exam_security_enabled: boolean;
+  existing_attempt_id: number | null;
+  existing_attempt_status: string | null;
+  is_locked_proctoring: boolean;
+}
+
 export interface AttemptQuestionItem {
   question_id: number;
   question_text: string;
@@ -761,6 +793,11 @@ export interface AttemptQuestionItem {
   options: Record<string, string> | null;
   options_en?: Record<string, string> | null;
   language_meta?: QuestionLanguageMeta | null;
+  diagram?: AttemptQuestionDiagram | null;
+  case_study_passage?: string;
+  section_code?: string;
+  section_question_number?: number;
+  global_question_number?: number;
   student_response: string;
 }
 
@@ -769,6 +806,7 @@ export interface AttemptStartResponse {
   delivery_id: number;
   paper_title: string;
   instructions: string;
+  default_instructions_used?: boolean;
   version_label: string;
   proficiency_tier?: number | null;
   proficiency_label?: string;
@@ -781,6 +819,9 @@ export interface AttemptStartResponse {
   warning_count?: number;
   exam_security_enabled?: boolean;
   available_until?: string | null;
+  output_language?: string;
+  header_labels?: BilingualHeaderLabels | null;
+  sections?: ExamSectionMeta[];
   questions: AttemptQuestionItem[];
 }
 
@@ -832,6 +873,9 @@ export interface StudentResultAnswerItem {
   options_en?: Record<string, string> | null;
   diagram?: AttemptQuestionDiagram | null;
   case_study_passage?: string;
+  section_code?: string;
+  section_question_number?: number;
+  global_question_number?: number;
   student_response: string;
   is_correct: boolean | null;
   marks_awarded: number | null;
@@ -849,6 +893,11 @@ export interface StudentAttemptResult {
   id: number;
   delivery: number;
   paper_title: string;
+  instructions?: string;
+  default_instructions_used?: boolean;
+  output_language?: string;
+  header_labels?: BilingualHeaderLabels | null;
+  sections?: ExamSectionMeta[];
   status: 'SUBMITTED' | 'EVALUATED' | string;
   score: number | null;
   max_score: number;
@@ -930,6 +979,9 @@ export interface TeacherAttemptAnswerItem {
   language_meta?: QuestionLanguageMeta | null;
   diagram?: AttemptQuestionDiagram | null;
   case_study_passage?: string;
+  section_code?: string;
+  section_question_number?: number;
+  global_question_number?: number;
   is_correct: boolean | null;
   marks_awarded: number | null;
   needs_grading?: boolean;
@@ -946,6 +998,11 @@ export interface TeacherAttemptDetail {
   id: number;
   delivery: number;
   paper_title: string;
+  instructions?: string;
+  default_instructions_used?: boolean;
+  output_language?: string;
+  header_labels?: BilingualHeaderLabels | null;
+  sections?: ExamSectionMeta[];
   status: 'IN_PROGRESS' | 'SUBMITTED' | 'EVALUATED' | string;
   score: number;
   max_score: number;
