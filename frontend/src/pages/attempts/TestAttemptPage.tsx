@@ -2,17 +2,36 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { attemptsApi } from '../../api/attempts';
 import { useToast } from '../../context/ToastContext';
-import type { AttemptQuestionItem, AttemptStartResponse } from '../../types';
+import type { AttemptQuestionItem, AttemptStartResponse, ExamOverviewResponse } from '../../types';
 import { useBreakpoint } from '../../hooks/useBreakpoint';
 import { useExamProctoring } from '../../hooks/useExamProctoring';
 import { ProctoringWarningModal } from '../../components/attempts/ProctoringWarningModal';
 import { TestAttemptPageTablet } from '../tablet/attempts/TestAttemptPageTablet';
 import { TestAttemptPageMobile } from '../mobile/attempts/TestAttemptPageMobile';
 import { SkeletonExamEnvironment } from '../../components/ui/skeleton';
-import { Maximize2, ShieldAlert, Clock, Wifi, WifiOff, RefreshCw } from 'lucide-react';
+import {
+  Maximize2,
+  ShieldAlert,
+  Clock,
+  Wifi,
+  WifiOff,
+  RefreshCw,
+  Bookmark,
+  ChevronLeft,
+  ChevronRight,
+  RotateCcw,
+  FileText,
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react';
 import { useExamCountdown } from '../../hooks/useExamCountdown';
 import { ConfirmSubmitModal } from '../../components/attempts/ConfirmSubmitModal';
 import { useOfflineExamSync } from '../../hooks/useOfflineExamSync';
+import { useExamNavigationState } from '../../hooks/useExamNavigationState';
+import { PreExamInstructions } from '../../components/attempts/PreExamInstructions';
+import { SectionTabsBar } from '../../components/attempts/SectionTabsBar';
+import { QuestionPalette } from '../../components/attempts/QuestionPalette';
+import { ExamStimulusBlocks } from '../../components/attempts/ExamStimulusBlocks';
 import { MathText } from '../../components/ui/MathText';
 import { isRtlText } from '../../utils/academicText';
 import { extractApiErrorMessage } from '../../utils/errorUtils';
@@ -25,6 +44,8 @@ const TestAttemptPageDesktop: React.FC = () => {
   const navigate = useNavigate();
   const toast = useToast();
 
+  const [overview, setOverview] = useState<ExamOverviewResponse | null>(null);
+  const [isStartingExam, setIsStartingExam] = useState(false);
   const [attemptData, setAttemptData] = useState<AttemptStartResponse | null>(null);
   const [answers, setAnswers] = useState<Record<number, string>>({});
   const [saveStatuses, setSaveStatuses] = useState<Record<number, SaveStatus>>({});
@@ -34,8 +55,8 @@ const TestAttemptPageDesktop: React.FC = () => {
   const [isExpired, setIsExpired] = useState(false);
   const [hasEnteredFullscreen, setHasEnteredFullscreen] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
-  const [activeQuestionIndex, setActiveQuestionIndex] = useState<number>(0);
-  const questionRefs = useRef<(HTMLDivElement | null)[]>([]);
+
+  const nav = useExamNavigationState(attemptData, answers);
 
   // Offline resilience hook: caches answers in localStorage and auto-syncs on reconnect
   const {
@@ -65,10 +86,11 @@ const TestAttemptPageDesktop: React.FC = () => {
     } catch {
       // Ignore if already submitted
     } finally {
+      nav.clearFlags();
       clearOfflineCache();
       navigate(`/attempts/${attemptData.attempt_id}/result`, { replace: true });
     }
-  }, [attemptData, isSubmitting, navigate, clearOfflineCache]);
+  }, [attemptData, isSubmitting, navigate, clearOfflineCache, nav]);
 
   // Reverse countdown timer with auto-submit on 00:00
   const { formattedTime, isUrgent } = useExamCountdown({
@@ -79,7 +101,6 @@ const TestAttemptPageDesktop: React.FC = () => {
   });
 
   const securityEnabled = attemptData?.exam_security_enabled !== false;
-  // Anti-cheating exam proctoring hook with persistent warning count & auto-submit
   const {
     warningCount,
     activeWarning,
@@ -95,17 +116,14 @@ const TestAttemptPageDesktop: React.FC = () => {
     onMaxWarningsReached: handleAutoSubmitOnMaxWarnings,
   });
 
-  // Debounce timers map
   const debounceTimers = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
 
-  // Clean up timers on unmount
   useEffect(() => {
     return () => {
       Object.values(debounceTimers.current).forEach((timer) => clearTimeout(timer));
     };
   }, []);
 
-  // Prevent student from closing or reloading tab without warning
   useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       if (attemptData && !isSubmitting && !isExpired) {
@@ -117,63 +135,101 @@ const TestAttemptPageDesktop: React.FC = () => {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [attemptData, isSubmitting, isExpired]);
 
+  const startOrResume = useCallback(async () => {
+    setErrorMessage(null);
+    try {
+      const data = await attemptsApi.startOrResumeAttempt(deliveryId);
+
+      if (data.status === 'SUBMITTED' || data.status === 'EVALUATED') {
+        clearOfflineCache();
+        navigate(`/attempts/${data.attempt_id}/result`, { replace: true });
+        return;
+      }
+
+      setAttemptData(data);
+      setOverview(null);
+
+      const localBackup = getStoredAnswers();
+      const initialAnswers: Record<number, string> = {};
+      const initialStatuses: Record<number, SaveStatus> = {};
+      data.questions.forEach((q) => {
+        const val = q.student_response || localBackup[q.question_id] || '';
+        initialAnswers[q.question_id] = val;
+        initialStatuses[q.question_id] = q.student_response ? 'saved' : val ? 'saving' : 'idle';
+      });
+      setAnswers(initialAnswers);
+      setSaveStatuses(initialStatuses);
+
+      if (data.available_until && new Date() > new Date(data.available_until)) {
+        setIsExpired(true);
+      }
+    } catch (err: any) {
+      const resData = err.response?.data;
+      const detail = resData?.detail;
+      if (resData?.attempt_id) {
+        clearOfflineCache();
+        navigate(`/attempts/${resData.attempt_id}/result`, { replace: true });
+        return;
+      }
+      if (detail === 'This test has expired.') {
+        setIsExpired(true);
+      }
+      setErrorMessage(
+        extractApiErrorMessage(err, 'Failed to start or resume test attempt.')
+      );
+    }
+  }, [deliveryId, navigate, clearOfflineCache, getStoredAnswers]);
+
+  // Step 1: Load read-only exam overview first (does NOT start timer!)
+  // Automatically skip instructions if student is resuming an IN_PROGRESS attempt.
   useEffect(() => {
-    const startOrResume = async () => {
+    const loadInitial = async () => {
       setIsLoading(true);
       setErrorMessage(null);
       try {
-        const data = await attemptsApi.startOrResumeAttempt(deliveryId);
-
-        // If already submitted or evaluated, redirect straight to result
-        if (data.status === 'SUBMITTED' || data.status === 'EVALUATED') {
+        const ov = await attemptsApi.getExamOverview(deliveryId);
+        if (
+          (ov.existing_attempt_status === 'SUBMITTED' ||
+            ov.existing_attempt_status === 'EVALUATED' ||
+            ov.is_locked_proctoring) &&
+          ov.existing_attempt_id
+        ) {
           clearOfflineCache();
-          navigate(`/attempts/${data.attempt_id}/result`, { replace: true });
+          navigate(`/attempts/${ov.existing_attempt_id}/result`, { replace: true });
           return;
         }
-
-        setAttemptData(data);
-
-        // Initialize answers map: Merge server responses with any offline cached entries
-        const localBackup = getStoredAnswers();
-        const initialAnswers: Record<number, string> = {};
-        const initialStatuses: Record<number, SaveStatus> = {};
-        data.questions.forEach((q) => {
-          const val = q.student_response || localBackup[q.question_id] || '';
-          initialAnswers[q.question_id] = val;
-          initialStatuses[q.question_id] = q.student_response ? 'saved' : val ? 'saving' : 'idle';
-        });
-        setAnswers(initialAnswers);
-        setSaveStatuses(initialStatuses);
-
-        // Check if delivery available_until has already passed
-        if (data.available_until && new Date() > new Date(data.available_until)) {
-          setIsExpired(true);
+        if (ov.existing_attempt_status === 'IN_PROGRESS') {
+          await startOrResume();
+        } else {
+          setOverview(ov);
         }
       } catch (err: any) {
-        const resData = err.response?.data;
-        const detail = resData?.detail;
-        if (resData?.attempt_id) {
-          clearOfflineCache();
-          navigate(`/attempts/${resData.attempt_id}/result`, { replace: true });
-          return;
+        // Fallback gracefully if overview isn't available for any reason
+        const status = err.response?.status;
+        if (status === 403 || status === 404 || status === 400) {
+          setErrorMessage(extractApiErrorMessage(err, 'Unable to access this examination.'));
+        } else {
+          await startOrResume();
         }
-        if (detail === 'This test has expired.') {
-          setIsExpired(true);
-        }
-        setErrorMessage(
-          extractApiErrorMessage(err, 'Failed to start or resume test attempt.')
-        );
       } finally {
         setIsLoading(false);
       }
     };
 
     if (deliveryId) {
-      startOrResume();
+      loadInitial();
     }
-  }, [deliveryId, navigate, clearOfflineCache, getStoredAnswers]);
+  }, [deliveryId, navigate, clearOfflineCache, startOrResume]);
 
-  // Actual API save function with offline local resilience
+  const handleStartFromOverview = async () => {
+    setIsStartingExam(true);
+    try {
+      await startOrResume();
+    } finally {
+      setIsStartingExam(false);
+    }
+  };
+
   const performSave = useCallback(
     async (_attemptId: number, questionId: number, responseText: string) => {
       setSaveStatuses((prev) => ({ ...prev, [questionId]: 'saving' }));
@@ -182,7 +238,6 @@ const TestAttemptPageDesktop: React.FC = () => {
     [offlineSaveAnswer]
   );
 
-  // Debounced handler for text inputs
   const handleTextChange = (questionId: number, value: string) => {
     if (isExpired || isSubmitting || !attemptData) return;
 
@@ -198,7 +253,6 @@ const TestAttemptPageDesktop: React.FC = () => {
     }, 600);
   };
 
-  // Immediate handler for option select (MCQ)
   const handleOptionSelect = useCallback(
     (questionId: number, optionKey: string) => {
       if (isExpired || isSubmitting || !attemptData) return;
@@ -214,38 +268,38 @@ const TestAttemptPageDesktop: React.FC = () => {
     [isExpired, isSubmitting, attemptData, performSave]
   );
 
-  // Keyboard navigation for students:
-  // Alt+Down / Alt+Up to jump between questions
-  // 1-4 or A-D to select options when not typing in text inputs
+  const handleClearResponse = (questionId: number) => {
+    if (isExpired || isSubmitting || !attemptData) return;
+    setAnswers((prev) => ({ ...prev, [questionId]: '' }));
+    if (debounceTimers.current[questionId]) {
+      clearTimeout(debounceTimers.current[questionId]);
+    }
+    performSave(attemptData.attempt_id, questionId, '');
+  };
+
+  // Keyboard shortcuts: Alt+Down/Up or Alt+J/K to navigate; 1-4 / A-D to pick MCQ option
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (isExpired || isSubmitting || !attemptData) return;
 
       const target = e.target as HTMLElement;
-      const isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      const isInput =
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
 
       if (e.altKey && (e.key === 'ArrowDown' || e.key === 'j')) {
         e.preventDefault();
-        setActiveQuestionIndex((prev) => {
-          const next = Math.min(prev + 1, attemptData.questions.length - 1);
-          questionRefs.current[next]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          return next;
-        });
+        nav.goNext();
         return;
       }
 
       if (e.altKey && (e.key === 'ArrowUp' || e.key === 'k')) {
         e.preventDefault();
-        setActiveQuestionIndex((prev) => {
-          const next = Math.max(prev - 1, 0);
-          questionRefs.current[next]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          return next;
-        });
+        nav.goPrev();
         return;
       }
 
-      if (!isInput && attemptData.questions[activeQuestionIndex]) {
-        const q = attemptData.questions[activeQuestionIndex];
+      if (!isInput && nav.activeQuestion) {
+        const q = nav.activeQuestion;
         if (q.question_type === 'MCQ' && q.options) {
           const optKeys = Object.keys(q.options);
           const pressed = e.key.toUpperCase();
@@ -266,12 +320,7 @@ const TestAttemptPageDesktop: React.FC = () => {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [attemptData, activeQuestionIndex, isExpired, isSubmitting, handleOptionSelect]);
-
-  const handleOpenSubmitModal = () => {
-    if (!attemptData || isSubmitting || isExpired) return;
-    setShowConfirmModal(true);
-  };
+  }, [attemptData, nav, isExpired, isSubmitting, handleOptionSelect]);
 
   const handleConfirmSubmit = async () => {
     if (!attemptData || isSubmitting || isExpired) return;
@@ -290,12 +339,14 @@ const TestAttemptPageDesktop: React.FC = () => {
     setErrorMessage(null);
     try {
       const result = await attemptsApi.submitAttempt(attemptData.attempt_id);
+      nav.clearFlags();
       clearOfflineCache();
       toast.success('Exam submitted successfully! Generating result analysis...');
       navigate(`/attempts/${result.id}/result`);
     } catch (err: any) {
       const detail = err.response?.data?.detail;
       if (detail === 'Attempt has already been submitted.') {
+        nav.clearFlags();
         clearOfflineCache();
         toast.info('Attempt has already been submitted.');
         navigate(`/attempts/${attemptData.attempt_id}/result`);
@@ -311,6 +362,19 @@ const TestAttemptPageDesktop: React.FC = () => {
 
   if (isLoading) {
     return <SkeletonExamEnvironment />;
+  }
+
+  // Pre-Exam Instructions Screen (timer has NOT started yet!)
+  if (!attemptData && overview) {
+    return (
+      <PreExamInstructions
+        overview={overview}
+        isStarting={isStartingExam}
+        errorMessage={errorMessage}
+        onStart={handleStartFromOverview}
+        onBack={() => navigate('/dashboard/student')}
+      />
+    );
   }
 
   if (!attemptData) {
@@ -336,10 +400,270 @@ const TestAttemptPageDesktop: React.FC = () => {
   const answeredCount = Object.values(answers).filter((val) => val && val.trim().length > 0).length;
   const totalQuestions = attemptData.questions.length;
   const isAllAnswered = answeredCount === totalQuestions && totalQuestions > 0;
+  const isFirstOrder = nav.activeOrderIndex === 0;
+  const isLastOrder = nav.activeOrderIndex >= nav.orderedEntries.length - 1;
+
+  const renderQuestionCard = (q: AttemptQuestionItem, displayNumber: number, showInlineNav: boolean) => {
+    const currentAnswer = answers[q.question_id] || '';
+    const saveStatus = saveStatuses[q.question_id] || 'idle';
+    const isMarked = nav.reviewIds.has(q.question_id);
+    const isActive = nav.activeQuestionId === q.question_id;
+
+    return (
+      <div
+        key={q.question_id}
+        onClick={() => nav.jumpToQuestion(q.question_id)}
+        className={`bg-surface border rounded-card p-6 sm:p-7 shadow-card space-y-4 transition-all ${
+          isActive ? 'border-forest/50 ring-1 ring-forest/20' : 'border-border'
+        }`}
+      >
+        {/* Question Header Bar */}
+        <div className="flex items-center justify-between border-b border-border/70 pb-3 gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-mono font-bold text-xs px-2.5 py-1 rounded-sm bg-forest text-white">
+              Q{displayNumber < 10 ? `0${displayNumber}` : displayNumber}
+            </span>
+            <span className="pill pill-muted text-[10px]">{q.question_type}</span>
+            {isMarked && (
+              <span className="inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-2 py-0.5 rounded-pill bg-amber-100 text-amber-800 border border-amber-300/60">
+                <Bookmark className="w-3 h-3 fill-amber-500 text-amber-600" />
+                Marked for Review
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <div className="text-[11px] font-mono">
+              {saveStatus === 'saving' && (
+                <span className="text-ink/50 animate-pulse flex items-center gap-1">
+                  <span className="inline-block w-1.5 h-1.5 rounded-full bg-forest animate-ping" />
+                  Saving...
+                </span>
+              )}
+              {saveStatus === 'saved' && (
+                <span className="text-forest font-medium flex items-center gap-1">
+                  <span className="inline-block w-1.5 h-1.5 rounded-full bg-forest" />
+                  Saved
+                </span>
+              )}
+              {saveStatus === 'error' && (
+                <span className="text-ember font-medium flex items-center gap-1.5">
+                  <span>! Save error</span>
+                  <button
+                    type="button"
+                    onClick={() => performSave(attemptData.attempt_id, q.question_id, currentAnswer)}
+                    className="underline text-ember hover:text-ember/80 font-semibold cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                </span>
+              )}
+            </div>
+
+            <span className="font-mono text-xs font-bold text-forest bg-forest/10 px-2.5 py-0.5 rounded-pill">
+              {q.marks} {q.marks === 1 ? 'Mark' : 'Marks'}
+            </span>
+          </div>
+        </div>
+
+        {/* Case Study Passage & Diagram */}
+        <ExamStimulusBlocks caseStudyPassage={q.case_study_passage} diagram={q.diagram} />
+
+        {/* Question Prompt (Bilingual Primary + English Companion) */}
+        <div className="space-y-1.5">
+          <MathText
+            text={q.question_text}
+            as="div"
+            dir={isRtlText(q.question_text) ? 'rtl' : 'ltr'}
+            className={`font-body text-base font-medium text-ink leading-relaxed ${
+              isRtlText(q.question_text) ? 'text-right' : ''
+            }`}
+          />
+          {q.question_text_en && q.question_text_en.trim() !== q.question_text.trim() && (
+            <MathText
+              text={q.question_text_en}
+              as="div"
+              dir="ltr"
+              className="font-body text-sm text-ink/70 leading-relaxed text-left"
+            />
+          )}
+        </div>
+
+        {/* MCQ Options */}
+        {q.question_type === 'MCQ' && q.options && (
+          <div className="space-y-2.5 pt-2">
+            {Object.entries(q.options).map(([key, label]) => {
+              const isSelected = currentAnswer.trim().toUpperCase() === key.trim().toUpperCase();
+              const enOpt = (q.options_en?.[key] || '').trim();
+              const showEnOpt = Boolean(enOpt && enOpt !== String(label).trim());
+
+              return (
+                <div
+                  key={key}
+                  onClick={() => !isExpired && !isSubmitting && handleOptionSelect(q.question_id, key)}
+                  className={`p-4 rounded-card border-2 transition-all cursor-pointer flex items-center gap-3.5 ${
+                    isSelected
+                      ? 'bg-forest text-white border-forest shadow-sm'
+                      : 'bg-bg text-ink border-border hover:bg-surface-muted hover:border-border-strong'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name={`q_${q.question_id}`}
+                    value={key}
+                    checked={isSelected}
+                    onChange={() => handleOptionSelect(q.question_id, key)}
+                    disabled={isExpired || isSubmitting}
+                    className="sr-only"
+                  />
+                  <div
+                    className={`w-7 h-7 rounded-full flex items-center justify-center font-mono font-bold text-xs shrink-0 transition-colors ${
+                      isSelected ? 'bg-white text-forest' : 'bg-surface border border-border text-ink'
+                    }`}
+                  >
+                    {key}
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-0.5">
+                    <MathText
+                      text={String(label)}
+                      as="div"
+                      dir={isRtlText(String(label)) ? 'rtl' : 'ltr'}
+                      className={`text-sm font-medium leading-normal ${
+                        isRtlText(String(label)) ? 'text-right' : ''
+                      }`}
+                    />
+                    {showEnOpt && (
+                      <MathText
+                        text={enOpt}
+                        as="div"
+                        dir="ltr"
+                        className={`text-xs leading-normal text-left ${
+                          isSelected ? 'text-white/85' : 'text-ink/65'
+                        }`}
+                      />
+                    )}
+                  </div>
+                  {isSelected && (
+                    <span className="font-mono text-xs font-bold text-lime shrink-0">✓ Selected</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* SHORT_ANSWER Input */}
+        {q.question_type === 'SHORT_ANSWER' && (
+          <div className="pt-2">
+            <input
+              type="text"
+              value={currentAnswer}
+              onChange={(e) => handleTextChange(q.question_id, e.target.value)}
+              disabled={isExpired || isSubmitting}
+              placeholder="Type your answer response here..."
+              className="w-full rounded-card border border-border bg-bg px-4 py-3 text-sm text-ink placeholder:text-ink/40 focus:bg-surface focus:border-forest focus:outline-none transition-colors"
+            />
+          </div>
+        )}
+
+        {/* LONG_ANSWER & Other Subjective Inputs */}
+        {q.question_type !== 'MCQ' && q.question_type !== 'SHORT_ANSWER' && (
+          <div className="pt-2">
+            <textarea
+              rows={5}
+              value={currentAnswer}
+              onChange={(e) => handleTextChange(q.question_id, e.target.value)}
+              disabled={isExpired || isSubmitting}
+              placeholder="Provide your complete analytical explanation and solution steps here..."
+              className="w-full rounded-card border border-border bg-bg px-4 py-3 text-sm text-ink placeholder:text-ink/40 focus:bg-surface focus:border-forest focus:outline-none transition-colors leading-relaxed"
+            />
+          </div>
+        )}
+
+        {/* Action Strip (Mark for Review + Clear + Prev/Next in Focus mode) */}
+        <div className="pt-3 border-t border-border/60 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                nav.toggleReview(q.question_id);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-pill text-xs font-heading font-semibold border transition-colors cursor-pointer ${
+                isMarked
+                  ? 'bg-amber-500 text-white border-amber-600'
+                  : 'bg-surface text-ink/75 border-border hover:border-amber-400 hover:text-amber-800'
+              }`}
+            >
+              <Bookmark className={`w-3.5 h-3.5 ${isMarked ? 'fill-white' : ''}`} />
+              <span>{isMarked ? 'Unmark Review' : 'Mark for Review'}</span>
+            </button>
+
+            {currentAnswer.trim().length > 0 && !isExpired && !isSubmitting && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleClearResponse(q.question_id);
+                }}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-pill text-xs font-heading font-medium text-ink/60 hover:text-ember hover:bg-ember/5 border border-transparent hover:border-ember/20 transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Clear</span>
+              </button>
+            )}
+          </div>
+
+          {showInlineNav && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  nav.goPrev();
+                }}
+                disabled={isFirstOrder}
+                className="inline-flex items-center gap-1 px-4 py-2 rounded-pill border border-border bg-surface text-ink text-xs font-heading font-semibold hover:bg-surface-muted disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+                <span>Previous</span>
+              </button>
+
+              {!isLastOrder ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    nav.goNext();
+                  }}
+                  className="inline-flex items-center gap-1 px-5 py-2 rounded-pill bg-forest text-white text-xs font-heading font-semibold hover:bg-forest/90 cursor-pointer shadow-xs"
+                >
+                  <span>Save & Next</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowConfirmModal(true);
+                  }}
+                  disabled={isSubmitting || isExpired}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-pill bg-ember text-white text-xs font-heading font-semibold hover:bg-ember/90 cursor-pointer shadow-xs disabled:opacity-50"
+                >
+                  <span>Review & Submit</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   return (
-    <div className="max-w-3xl mx-auto pb-24 font-body space-y-8">
-      {/* ── MANDATORY SECURE FULLSCREEN GATE & MONITORING LOCK ── */}
+    <div className="max-w-6xl mx-auto pb-16 font-body space-y-5">
+      {/* ── MANDATORY SECURE FULLSCREEN GATE ── */}
       {securityEnabled && !isFullscreen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-bg/95 backdrop-blur-md animate-in fade-in">
           <div className="max-w-md w-full bg-surface border border-forest/30 rounded-2xl p-6 sm:p-8 shadow-2xl text-center space-y-6">
@@ -348,7 +672,9 @@ const TestAttemptPageDesktop: React.FC = () => {
             </div>
             <div className="space-y-2">
               <h2 className="font-heading font-bold text-xl text-ink">
-                {hasEnteredFullscreen ? 'Assessment Locked: Full Screen Required' : 'Full-Screen Assessment Mode Required'}
+                {hasEnteredFullscreen
+                  ? 'Assessment Locked: Full Screen Required'
+                  : 'Full-Screen Assessment Mode Required'}
               </h2>
               <p className="text-xs text-ink/70 leading-relaxed">
                 {hasEnteredFullscreen
@@ -356,7 +682,6 @@ const TestAttemptPageDesktop: React.FC = () => {
                   : 'This examination is proctored with active anti-cheating controls. You must enter and remain in full-screen mode before accessing questions.'}
               </p>
             </div>
-
             <div className="rounded-card bg-surface-muted/60 border border-border p-3.5 text-left text-xs font-mono text-ink/75 space-y-2">
               <div className="flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full bg-forest shrink-0" />
@@ -371,73 +696,68 @@ const TestAttemptPageDesktop: React.FC = () => {
                 <span>Exceeding 5 warnings will auto-submit exam</span>
               </div>
             </div>
-
             <button
               type="button"
               onClick={async () => {
                 await requestFullscreen();
                 setHasEnteredFullscreen(true);
               }}
-              className="w-full py-3.5 px-6 rounded-pill bg-forest text-white font-heading font-semibold text-sm hover:bg-forest/90 shadow-sm transition-all cursor-pointer flex items-center justify-center gap-2 active:scale-98"
+              className="w-full py-3.5 px-6 rounded-pill bg-forest text-white font-heading font-semibold text-sm hover:bg-forest/90 shadow-sm transition-all cursor-pointer flex items-center justify-center gap-2"
             >
               <Maximize2 className="w-4 h-4" />
-              <span>{hasEnteredFullscreen ? 'Return to Full Screen to Continue' : 'Enter Full Screen & Begin Assessment'}</span>
+              <span>
+                {hasEnteredFullscreen
+                  ? 'Return to Full Screen to Continue'
+                  : 'Enter Full Screen & Begin Assessment'}
+              </span>
             </button>
           </div>
         </div>
       )}
 
-      {/* ── CALM, RESTRAINED EXAMINATION HEADER ── */}
-      <div className="bg-surface border border-border rounded-card p-6 sm:p-8 shadow-card space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2 border-b border-border/70 pb-4">
-          <div className="space-y-1">
+      {/* ── EXAM HEADER ── */}
+      <div className="bg-surface border border-border rounded-card p-5 shadow-card space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
             <span className="font-mono text-[10px] uppercase tracking-widest text-ink/50 block">
               Active Assessment Session
             </span>
-            <h1 className="font-heading font-bold text-2xl sm:text-3xl text-ink tracking-tight">
+            <h1 className="font-heading font-bold text-xl sm:text-2xl text-ink tracking-tight truncate">
               {attemptData.paper_title}
             </h1>
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            {securityEnabled && !isFullscreen && (
+            {attemptData.instructions && (
               <button
                 type="button"
-                onClick={requestFullscreen}
-                className="px-3 py-1.5 rounded-pill bg-forest/10 border border-forest/20 text-forest text-xs font-semibold hover:bg-forest/20 transition-all cursor-pointer flex items-center gap-1.5"
-                title="Enter full-screen mode for exam sitting"
+                onClick={() => nav.setShowInstructions((v) => !v)}
+                className="px-3 py-1.5 rounded-pill border border-border bg-bg text-ink/80 hover:text-ink text-xs font-heading font-semibold cursor-pointer inline-flex items-center gap-1.5"
               >
-                <span>⛶</span>
-                <span>Enter Fullscreen</span>
+                <FileText className="w-3.5 h-3.5 text-forest" />
+                <span>Guidelines</span>
+                {nav.showInstructions ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
               </button>
             )}
 
-            {/* Offline Resilience & Network Indicator */}
             <span
               className={`pill text-[11px] font-mono font-semibold flex items-center gap-1.5 ${
                 !isOnline
                   ? 'bg-ember/15 text-ember border border-ember/30 animate-pulse'
                   : isSyncing || pendingCount > 0
-                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30'
+                  ? 'bg-amber-500/15 text-amber-700 border border-amber-500/30'
                   : 'bg-forest/10 text-forest border border-forest/20'
               }`}
-              title={
-                !isOnline
-                  ? 'Network offline: Answers are safely stored locally on this device'
-                  : pendingCount > 0
-                  ? `${pendingCount} answer(s) syncing to server...`
-                  : 'Online & synchronized with assessment server'
-              }
             >
               {!isOnline ? (
                 <>
                   <WifiOff className="w-3.5 h-3.5 text-ember" />
-                  <span>Offline (Cached Locally)</span>
+                  <span>Offline</span>
                 </>
               ) : isSyncing || pendingCount > 0 ? (
                 <>
                   <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-600" />
-                  <span>Syncing ({pendingCount} queued)</span>
+                  <span>Syncing ({pendingCount})</span>
                 </>
               ) : (
                 <>
@@ -449,28 +769,25 @@ const TestAttemptPageDesktop: React.FC = () => {
 
             {securityEnabled && (
               <span
-                className={`pill text-[11px] font-mono font-semibold flex items-center gap-1 ${
+                className={`pill text-[11px] font-mono font-semibold ${
                   warningCount > 0
                     ? 'bg-ember/15 text-ember border border-ember/30'
                     : 'bg-forest/10 text-forest border border-forest/20'
                 }`}
               >
-                <span>🛡️ Proctoring Active</span>
-                {warningCount > 0 && <span>({warningCount} Warnings)</span>}
+                🛡️ {warningCount > 0 ? `${warningCount} Warning(s)` : 'Proctored'}
               </span>
             )}
 
-            {/* Reverse Countdown Timer */}
             <span
               className={`pill text-[11px] font-mono font-bold flex items-center gap-1.5 ${
                 isUrgent
                   ? 'bg-ember/15 text-ember border border-ember/30 animate-pulse'
                   : 'bg-forest/10 text-forest border border-forest/20'
               }`}
-              title="Time remaining in this examination"
             >
               <Clock className={`w-3.5 h-3.5 ${isUrgent ? 'text-ember' : 'text-forest'}`} />
-              <span>{formattedTime} remaining</span>
+              <span>{formattedTime}</span>
             </span>
 
             <span className="pill pill-forest text-[11px] font-semibold">
@@ -479,292 +796,121 @@ const TestAttemptPageDesktop: React.FC = () => {
           </div>
         </div>
 
-        {attemptData.instructions && (
-          <div className="text-xs text-ink/70 leading-relaxed bg-bg p-3.5 rounded-card border border-border/60">
-            <span className="font-heading font-semibold text-ink block mb-0.5">
-              Candidate Guidelines:
+        {nav.showInstructions && attemptData.instructions && (
+          <div className="text-xs text-ink/75 leading-relaxed bg-bg p-3.5 rounded-card border border-border/70 whitespace-pre-line">
+            <span className="font-heading font-semibold text-ink block mb-1">
+              General Candidate Guidelines:
             </span>
             {attemptData.instructions}
           </div>
         )}
 
-        {/* Understated typographic progress in header area */}
-        <div className="flex items-center justify-between text-xs pt-1">
-          <div className="flex items-baseline gap-1.5">
-            <span className="text-ink/60">Answered:</span>
-            <span className="font-heading font-bold text-sm text-ink">
-              {answeredCount} of {totalQuestions}
+        <div className="flex flex-wrap items-center justify-between text-[11px] pt-2 border-t border-border/60 gap-2">
+          <div className="flex items-center gap-3 font-mono text-ink/65">
+            <span>
+              Answered: <strong className="text-ink">{answeredCount}/{totalQuestions}</strong>
             </span>
-            <span className="text-ink/40 font-mono">questions completed</span>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <span className="hidden sm:inline text-[11px] font-mono text-ink/50">
-              Shortcuts: <kbd className="px-1.5 py-0.5 bg-bg border rounded text-[10px]">Alt+↓/↑</kbd> Navigate • <kbd className="px-1.5 py-0.5 bg-bg border rounded text-[10px]">1-4 / A-D</kbd> Select
+            {nav.reviewCount > 0 && (
+              <span className="text-amber-700 font-semibold">
+                For Review: {nav.reviewCount}
+              </span>
+            )}
+            <span>
+              Total: <strong className="text-forest">{attemptData.total_marks} Marks</strong>
             </span>
-            <div className="font-mono text-xs text-ink/70">
-              Total Value: <span className="font-bold text-forest">{attemptData.total_marks} Marks</span>
-            </div>
           </div>
+          <span className="text-[10px] font-mono text-ink/50">
+            Shortcuts: <kbd className="px-1.5 py-0.5 bg-bg border rounded">Alt+↓/↑</kbd> Navigate •{' '}
+            <kbd className="px-1.5 py-0.5 bg-bg border rounded">1-4 / A-D</kbd> Select MCQ
+          </span>
         </div>
       </div>
 
-      {/* Network drop offline warning alert with sync retry */}
+      {/* Offline / Expired / Error banners */}
       {!isOnline && (
-        <div className="rounded-card border border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200 p-4 text-xs font-medium flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs animate-in fade-in">
-          <div className="flex items-center gap-2.5">
+        <div className="rounded-card border border-amber-500/40 bg-amber-500/10 text-amber-900 p-3.5 text-xs font-medium flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
             <WifiOff className="w-4 h-4 shrink-0 text-amber-600" />
             <span>
-              <strong>Internet connection offline.</strong> Your answers are safely preserved in browser local storage. They will automatically sync to the server as soon as connection is re-established.
+              <strong>Offline:</strong> Answers are cached locally and will auto-sync when reconnected.
             </span>
           </div>
           <button
             type="button"
             onClick={() => flushQueue()}
-            className="px-3 py-1.5 rounded-pill bg-amber-600 text-white font-semibold text-xs hover:bg-amber-700 transition-colors cursor-pointer shrink-0 self-start sm:self-auto"
+            className="px-3 py-1 rounded-pill bg-amber-600 text-white font-semibold text-xs cursor-pointer shrink-0"
           >
-            Retry Sync Now
+            Retry Sync
           </button>
         </div>
       )}
 
       {isExpired && (
-        <div className="rounded-card border border-ember/30 bg-ember/10 text-ember p-4 text-xs font-medium">
-          The scheduled submission window for this assessment has closed. Further changes and answers are disabled.
+        <div className="rounded-card border border-ember/30 bg-ember/10 text-ember p-3.5 text-xs font-medium">
+          The scheduled submission window for this assessment has closed. Further changes are disabled.
         </div>
       )}
 
       {errorMessage && (
-        <div className="rounded-card border border-ember/30 bg-ember/10 text-ember p-4 text-xs font-medium">
+        <div className="rounded-card border border-ember/30 bg-ember/10 text-ember p-3.5 text-xs font-medium">
           {errorMessage}
         </div>
       )}
 
-      {/* ── QUESTIONS STREAM (GENEROUS WHITESPACE, UNAMBIGUOUS INPUTS) ── */}
-      <div className="space-y-6">
-        {attemptData.questions.map((q: AttemptQuestionItem, idx: number) => {
-          const currentAnswer = answers[q.question_id] || '';
-          const saveStatus = saveStatuses[q.question_id] || 'idle';
-          const isActive = activeQuestionIndex === idx;
+      {/* ── MAIN 2-COLUMN WORKSPACE (LEFT: SECTION + QUESTION, RIGHT: STICKY PALETTE) ── */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div className="lg:col-span-8 space-y-4 min-w-0">
+          <SectionTabsBar
+            sections={nav.sectionTabs}
+            activeCode={nav.activeSectionCode}
+            onSelect={nav.selectSection}
+            viewMode={nav.viewMode}
+            onViewModeChange={nav.setViewMode}
+          />
 
-          return (
-            <div
-              key={q.question_id}
-              ref={(el) => {
-                questionRefs.current[idx] = el;
-              }}
-              onClick={() => setActiveQuestionIndex(idx)}
-              className={`bg-surface border rounded-card p-6 sm:p-7 shadow-card space-y-4 transition-all ${
-                isActive ? 'border-forest/50 ring-1 ring-forest/20' : 'border-border'
-              }`}
-            >
-              {/* Question Header Bar with subtle peripheral auto-save indicator */}
-              <div className="flex items-center justify-between border-b border-border/70 pb-3">
-                <div className="flex items-center gap-2.5">
-                  <span className={`font-mono font-bold text-xs px-2.5 py-1 rounded-sm ${
-                    isActive ? 'bg-forest text-white' : 'bg-bg border border-border text-ink'
-                  }`}>
-                    Q{idx + 1 < 10 ? `0${idx + 1}` : idx + 1}
-                  </span>
-                  <span className="pill pill-muted text-[10px]">
-                    {q.question_type}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-3">
-                  {/* Subtle, peripheral auto-save feedback at top-right */}
-                  <div className="text-[11px] font-mono">
-                    {saveStatus === 'saving' && (
-                      <span className="text-ink/50 animate-pulse flex items-center gap-1">
-                        <span className="inline-block w-1.5 h-1.5 rounded-full bg-forest animate-ping" />
-                        Saving...
-                      </span>
-                    )}
-                    {saveStatus === 'saved' && (
-                      <span className="text-forest font-medium flex items-center gap-1">
-                        <span className="inline-block w-1.5 h-1.5 rounded-full bg-forest" />
-                        Saved
-                      </span>
-                    )}
-                    {saveStatus === 'error' && (
-                      <span className="text-ember font-medium flex items-center gap-1.5">
-                        <span>! Save error</span>
-                        <button
-                          type="button"
-                          onClick={() => performSave(attemptData.attempt_id, q.question_id, currentAnswer)}
-                          className="underline text-ember hover:text-ember/80 font-semibold cursor-pointer active:scale-95"
-                          title="Click to retry saving this answer"
-                        >
-                          Retry
-                        </button>
-                      </span>
-                    )}
-                  </div>
-
-                  <span className="font-mono text-xs font-bold text-forest bg-forest/10 px-2.5 py-0.5 rounded-pill">
-                    {q.marks} {q.marks === 1 ? 'Mark' : 'Marks'}
-                  </span>
-                </div>
-              </div>
-
-              {/* Question Text with KaTeX STEM Math & Chemistry Rendering */}
-              <div className="space-y-1.5">
-                <MathText
-                  text={q.question_text}
-                  as="div"
-                  dir={isRtlText(q.question_text) ? 'rtl' : 'ltr'}
-                  className={`font-body text-base font-medium text-ink leading-relaxed ${
-                    isRtlText(q.question_text) ? 'text-right' : ''
-                  }`}
-                />
-                {q.question_text_en && q.question_text_en.trim() !== q.question_text.trim() && (
-                  <MathText
-                    text={q.question_text_en}
-                    as="div"
-                    dir="ltr"
-                    className="font-body text-sm text-ink/70 leading-relaxed text-left"
-                  />
-                )}
-              </div>
-
-              {/* MCQ Options: Large, clearly clickable tactile blocks with FOREST fill on selected state */}
-              {q.question_type === 'MCQ' && q.options && (
-                <div className="space-y-2.5 pt-2">
-                  {Object.entries(q.options).map(([key, label]) => {
-                    const isSelected = currentAnswer.trim().toUpperCase() === key.trim().toUpperCase();
-                    const enOpt = (q.options_en?.[key] || '').trim();
-                    const showEnOpt = Boolean(enOpt && enOpt !== String(label).trim());
-
-                    return (
-                      <div
-                        key={key}
-                        onClick={() => !isExpired && !isSubmitting && handleOptionSelect(q.question_id, key)}
-                        className={`p-4 rounded-card border-2 transition-all cursor-pointer flex items-center gap-3.5 ${
-                          isSelected
-                            ? 'bg-forest text-white border-forest shadow-sm'
-                            : 'bg-bg text-ink border-border hover:bg-surface-muted hover:border-border-strong'
-                        }`}
-                      >
-                        {/* Hidden accessible radio */}
-                        <input
-                          type="radio"
-                          name={`q_${q.question_id}`}
-                          value={key}
-                          checked={isSelected}
-                          onChange={() => handleOptionSelect(q.question_id, key)}
-                          disabled={isExpired || isSubmitting}
-                          className="sr-only"
-                        />
-
-                        {/* Distinct Key Indicator */}
-                        <div
-                          className={`w-7 h-7 rounded-full flex items-center justify-center font-mono font-bold text-xs shrink-0 transition-colors ${
-                            isSelected
-                              ? 'bg-white text-forest'
-                              : 'bg-surface border border-border text-ink'
-                          }`}
-                        >
-                          {key}
-                        </div>
-
-                        {/* Option text with MathText rendering */}
-                        <div className="flex-1 min-w-0 space-y-0.5">
-                          <MathText
-                            text={String(label)}
-                            as="div"
-                            dir={isRtlText(String(label)) ? 'rtl' : 'ltr'}
-                            className={`text-sm font-medium leading-normal ${
-                              isRtlText(String(label)) ? 'text-right' : ''
-                            }`}
-                          />
-                          {showEnOpt && (
-                            <MathText
-                              text={enOpt}
-                              as="div"
-                              dir="ltr"
-                              className={`text-xs leading-normal text-left ${
-                                isSelected ? 'text-white/85' : 'text-ink/65'
-                              }`}
-                            />
-                          )}
-                        </div>
-
-                        {isSelected && (
-                          <span className="font-mono text-xs font-bold text-lime shrink-0">
-                            ✓ Selected
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* SHORT_ANSWER Input */}
-              {q.question_type === 'SHORT_ANSWER' && (
-                <div className="pt-2">
-                  <input
-                    type="text"
-                    value={currentAnswer}
-                    onChange={(e) => handleTextChange(q.question_id, e.target.value)}
-                    disabled={isExpired || isSubmitting}
-                    placeholder="Type your answer response here..."
-                    className="w-full rounded-card border border-border bg-bg px-4 py-3 text-sm text-ink placeholder:text-ink/40 focus:bg-surface focus:border-forest focus:outline-none transition-colors"
-                  />
-                </div>
-              )}
-
-              {/* LONG_ANSWER Textarea */}
-              {q.question_type === 'LONG_ANSWER' && (
-                <div className="pt-2">
-                  <textarea
-                    rows={5}
-                    value={currentAnswer}
-                    onChange={(e) => handleTextChange(q.question_id, e.target.value)}
-                    disabled={isExpired || isSubmitting}
-                    placeholder="Provide your complete analytical explanation and solution steps here..."
-                    className="w-full rounded-card border border-border bg-bg px-4 py-3 text-sm text-ink placeholder:text-ink/40 focus:bg-surface focus:border-forest focus:outline-none transition-colors leading-relaxed"
-                  />
-                </div>
+          {nav.viewMode === 'single' && nav.activeEntry ? (
+            renderQuestionCard(nav.activeEntry.item, nav.activeEntry.displayNumber, true)
+          ) : (
+            <div className="space-y-4">
+              {nav.activeSection?.items.map((entry) =>
+                renderQuestionCard(entry.item, entry.displayNumber, false)
               )}
             </div>
-          );
-        })}
-      </div>
-
-      {/* ── WEIGHTY COMMITTED SUBMIT ACTION STRIP (STICKY BOTTOM) ── */}
-      <div className="sticky bottom-4 z-30 bg-surface/95 backdrop-blur-sm border border-border rounded-card p-4 sm:p-5 shadow-float flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-2 text-xs font-heading font-medium text-ink/60 self-start sm:self-auto">
-          <ShieldAlert className="w-4 h-4 text-forest shrink-0" />
-          <span>Live Monitored Exam • Pausing Disabled</span>
+          )}
         </div>
 
-        <div className="flex items-center gap-4 self-end sm:self-auto">
-          <div className="text-right">
-            <span className="text-xs font-mono text-ink/70 block">
-              {isAllAnswered ? (
-                <span className="text-forest font-bold">All {totalQuestions} Questions Answered</span>
-              ) : (
-                <span>{totalQuestions - answeredCount} question(s) uncompleted</span>
-              )}
-            </span>
-            <span className="text-[10px] text-ink/40 block">Answers auto-saved to cloud</span>
-          </div>
-
-          {/* Heavy, high-contrast committed submit button */}
-          <button
-            onClick={handleOpenSubmitModal}
-            id="submit-test-btn"
-            disabled={isSubmitting || isExpired}
-            className="px-7 py-3 text-xs font-heading font-semibold rounded-pill bg-forest text-white hover:bg-forest/90 transition-all shadow-sm cursor-pointer disabled:opacity-50 flex items-center gap-2"
-          >
-            <span>{isSubmitting ? 'Submitting Assessment...' : 'Submit Final Test'}</span>
-            <span>✓</span>
-          </button>
-        </div>
+        <aside className="lg:col-span-4 lg:sticky lg:top-20 bg-surface border border-border rounded-card p-5 shadow-card space-y-4">
+          <QuestionPalette
+            groups={nav.paletteGroups}
+            variant="exam"
+            onJump={(qid, secCode) => nav.jumpToQuestion(qid, secCode)}
+            footerSlot={
+              <div className="pt-3 border-t border-border/70 space-y-2.5">
+                <div className="flex items-center justify-between text-[11px] font-mono text-ink/70">
+                  <span>{isAllAnswered ? 'All questions answered' : `${totalQuestions - answeredCount} unanswered`}</span>
+                  <span className="font-bold text-forest">
+                    {answeredCount}/{totalQuestions}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  id="submit-test-btn"
+                  onClick={() => setShowConfirmModal(true)}
+                  disabled={isSubmitting || isExpired}
+                  className="w-full py-3 rounded-pill bg-forest text-white text-xs font-heading font-bold hover:bg-forest/90 transition-all shadow-sm cursor-pointer disabled:opacity-50"
+                >
+                  {isSubmitting ? 'Submitting...' : 'Submit Final Test ✓'}
+                </button>
+                <div className="flex items-center justify-center gap-1.5 text-[10px] text-ink/50">
+                  <ShieldAlert className="w-3 h-3 text-forest" />
+                  <span>Auto-saved • Pausing disabled</span>
+                </div>
+              </div>
+            }
+          />
+        </aside>
       </div>
 
-      {/* Custom Confirm Submit Modal (No native JS alert/blur) */}
       <ConfirmSubmitModal
         isOpen={showConfirmModal}
         onClose={() => setShowConfirmModal(false)}
@@ -772,11 +918,12 @@ const TestAttemptPageDesktop: React.FC = () => {
         isSubmitting={isSubmitting}
         answeredCount={answeredCount}
         totalQuestions={totalQuestions}
+        reviewCount={nav.reviewCount}
+        sectionBreakdown={nav.sectionBreakdown}
         formattedTimeRemaining={formattedTime}
         isTimeUrgent={isUrgent}
       />
 
-      {/* Proctoring Warning Modal */}
       <ProctoringWarningModal
         warning={activeWarning}
         totalWarnings={warningCount}
@@ -796,4 +943,3 @@ export const TestAttemptPage: React.FC = () => {
   }
   return <TestAttemptPageDesktop key="desktop" />;
 };
-
