@@ -36,6 +36,11 @@ class QuestionDraft:
     is_active: bool = True
     metadata: dict[str, Any] = field(default_factory=dict)
     diagram: Optional[dict[str, Any]] = None  # Multimodal diagram attachment (Google Drive link, caption)
+    # Optional bilingual companion fields (populated when primary paper language != 'en')
+    question_text_en: str = ""
+    options_en: Optional[dict[str, str]] = None
+    correct_answer_en: str = ""
+    language_meta: Optional[dict[str, Any]] = None
 
     def to_dict(self) -> dict[str, Any]:
         """

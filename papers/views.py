@@ -466,6 +466,11 @@ class PaperSelectQuestionsView(APIView):
                 "source_text": extracted_text,
                 "inspection_id": insp_id,
                 "attached_figures": paper.specifications.get("attached_diagrams", []),
+                "output_language": (
+                    data.get("output_language")
+                    or paper.specifications.get("output_language")
+                    or "en"
+                ),
                 "difficulty": data.get("difficulty", "MEDIUM"),
                 "question_type": data.get("question_type", "ANY"),
                 "learner_level": data.get("learner_level", "INTERMEDIATE"),

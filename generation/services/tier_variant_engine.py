@@ -345,13 +345,43 @@ class ParaphraseAndInversionService:
         if mode not in ("PARAPHRASED", "INVERTED"):
             mode = "PARAPHRASED"
 
-        return {
+        result = {
             "question_text": q_text,
             "options": opts,
             "correct_answer": ans,
             "variant_mode": mode,
             "inversion_applied": bool(raw_v.get("inversion_applied", mode == "INVERTED")),
         }
+        # Preserve bilingual companion fields when present
+        lang_meta = base_q.get("language_meta")
+        is_bilingual = bool(isinstance(lang_meta, dict) and lang_meta.get("bilingual"))
+        if is_bilingual or raw_v.get("question_text_en"):
+            q_en = LLMQuestionGenerationService._clean_latex_string(
+                str(raw_v.get("question_text_en") or base_q.get("question_text_en") or "").strip()
+            )
+            if q_en:
+                result["question_text_en"] = q_en
+            ca_en = str(raw_v.get("correct_answer_en") or base_q.get("correct_answer_en") or "").strip()
+            if base_type == "MCQ":
+                result["correct_answer_en"] = ans if not ca_en else ca_en.upper()
+                raw_opts_en = raw_v.get("options_en")
+                if isinstance(raw_opts_en, dict):
+                    norm_opts_en = {
+                        str(k).strip().upper(): LLMQuestionGenerationService._clean_latex_string(str(v).strip())
+                        for k, v in raw_opts_en.items()
+                    }
+                    if set(norm_opts_en.keys()) == {"A", "B", "C", "D"} and all(norm_opts_en.values()):
+                        result["options_en"] = norm_opts_en
+                    elif isinstance(base_q.get("options_en"), dict):
+                        result["options_en"] = copy.deepcopy(base_q["options_en"])
+                elif isinstance(base_q.get("options_en"), dict):
+                    result["options_en"] = copy.deepcopy(base_q["options_en"])
+            else:
+                if ca_en:
+                    result["correct_answer_en"] = LLMQuestionGenerationService._clean_latex_string(ca_en)
+            if isinstance(lang_meta, dict):
+                result["language_meta"] = copy.deepcopy(lang_meta)
+        return result
 
     @classmethod
     def generate_question_variants_map(
@@ -405,6 +435,10 @@ class ParaphraseAndInversionService:
                         "question_text": q.get("question_text", ""),
                         "options": q.get("options"),
                         "correct_answer": q.get("correct_answer", ""),
+                        **({"question_text_en": q["question_text_en"]} if q.get("question_text_en") else {}),
+                        **({"options_en": q["options_en"]} if q.get("options_en") else {}),
+                        **({"correct_answer_en": q["correct_answer_en"]} if q.get("correct_answer_en") else {}),
+                        **({"primary_language": q["language_meta"].get("primary_language")} if isinstance(q.get("language_meta"), dict) else {}),
                         "has_diagram": bool(q.get("diagram")),
                     }
                 )
@@ -416,7 +450,10 @@ class ParaphraseAndInversionService:
                 "MANDATORY RULES:\n"
                 "1. PARAPHRASING: Reword sentence structure and phrasing completely naturally while preserving "
                 "exact academic meaning, numerical values, units, chemical/math LaTeX ($...$), ```smiles/cladogram/mapwork``` blocks, "
-                "and original language (English/Hindi/Gujarati/Urdu/Sanskrit). Keep EVERY math formula/matrix/subscript strictly inside $...$ "
+                "and STRICT original language (English/Gujarati/Hindi/Sanskrit/Marathi/Urdu/Bengali/Tamil/Telugu/Kannada/Malayalam/Punjabi/Odia). "
+                "If an input item includes 'question_text_en'/'options_en'/'correct_answer_en', ALSO return matching paraphrased English fields "
+                "'question_text_en', 'options_en', 'correct_answer_en' while keeping the primary fields strictly in the primary language with ZERO English prose mixing. "
+                "Keep EVERY math formula/matrix/subscript strictly inside $...$ "
                 "and NEVER put regional words inside $...$ delimiters. Put spaces after commands (e.g. \\Delta OMP, not \\DeltaOMP). "
                 "Do NOT emit literal \\n or Markdown **bold**.\n"
                 "2. SMART ANSWER-TO-QUESTION INVERSION (selective, NEVER forced):\n"
@@ -586,6 +623,10 @@ class ParaphraseAndInversionService:
                     "question_text": q.get("question_text", ""),
                     "options": q.get("options"),
                     "correct_answer": q.get("correct_answer", ""),
+                    **({"question_text_en": q["question_text_en"]} if q.get("question_text_en") else {}),
+                    **({"options_en": q["options_en"]} if q.get("options_en") else {}),
+                    **({"correct_answer_en": q["correct_answer_en"]} if q.get("correct_answer_en") else {}),
+                    **({"primary_language": q["language_meta"].get("primary_language")} if isinstance(q.get("language_meta"), dict) else {}),
                     "has_diagram": bool(q.get("diagram")),
                     "topic_name": q.get("topic_name", ""),
                 }
@@ -598,8 +639,11 @@ class ParaphraseAndInversionService:
                 f"TARGET DIFFICULTY: {profile['difficulty']} | LEARNER LEVEL: {profile['learner_level']} | BLOOM FOCUS: {profile['bloom_level']}\n"
                 f"PEDAGOGICAL DIRECTIVE: {profile['guidance']}\n\n"
                 "MANDATORY RULES FOR EVERY QUESTION:\n"
-                "1. Preserve the EXACT same topic/concept, question_type, marks, original language (English/Hindi/Urdu/Sanskrit), "
-                "LaTeX math ($...$), and any ```smiles/cladogram/mapwork``` fenced blocks.\n"
+                "1. Preserve the EXACT same topic/concept, question_type, marks, original language "
+                "(English/Gujarati/Hindi/Sanskrit/Marathi/Urdu/Bengali/Tamil/Telugu/Kannada/Malayalam/Punjabi/Odia), "
+                "LaTeX math ($...$), and any ```smiles/cladogram/mapwork``` fenced blocks. "
+                "If an input question has 'question_text_en'/'options_en'/'correct_answer_en', keep primary fields strictly in the primary language "
+                "(ZERO English prose mixing) and return updated matching English companion fields ('question_text_en', 'options_en', 'correct_answer_en').\n"
                 "2. Calibrate cognitive depth, wording, numerical values, and distractors authentically to match the Target Tier "
                 "(use fresh examples/constants where numeric/coding so students cannot share identical numbers across adjacent tiers).\n"
                 "3. Keep MCQs strictly with 4 valid options A, B, C, D and matching correct_answer letter. Never create a 'which does NOT...' MCQ unless all 4 options are rewritten so ONLY ONE option is valid.\n"
@@ -646,6 +690,12 @@ class ParaphraseAndInversionService:
                     item["question_text"] = upd["question_text"]
                     item["options"] = upd["options"]
                     item["correct_answer"] = upd["correct_answer"]
+                    if upd.get("question_text_en"):
+                        item["question_text_en"] = upd["question_text_en"]
+                    if upd.get("options_en"):
+                        item["options_en"] = upd["options_en"]
+                    if upd.get("correct_answer_en"):
+                        item["correct_answer_en"] = upd["correct_answer_en"]
                     item["difficulty"] = profile["difficulty"]
                     item["learner_level"] = profile["learner_level"]
                     calibrated_out.append(item)

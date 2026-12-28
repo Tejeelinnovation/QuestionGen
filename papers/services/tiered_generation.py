@@ -230,6 +230,11 @@ def build_baseline_master_for_tier(
             "source_text": extracted_text,
             "inspection_id": (paper.specifications or {}).get("inspection_id"),
             "attached_figures": (paper.specifications or {}).get("attached_diagrams", []),
+            "output_language": (
+                tier_constraints.get("output_language")
+                or (paper.specifications or {}).get("output_language")
+                or "en"
+            ),
             "difficulty": tier_constraints["difficulty"],
             "question_type": tier_constraints.get("question_type") or "ANY",
             "learner_level": tier_constraints["learner_level"],

@@ -63,8 +63,11 @@ SUBJECT-SPECIFIC RIGOR MANDATES:
    - Use formatted syntax blocks for code (Python/SQL/C++), boolean expressions, logic gate truth tables, and algorithm trace problems.
 6. GEOGRAPHY & SPATIAL MAP WORK:
    - For Class 10/12 Geography and Social Science papers, generate a dedicated 5-mark Map Work question requiring students to locate and label 5 distinct features (e.g. Major Seaports, International Airports, Iron & Steel Plants, Nuclear Power Plants, Major Dams/River Projects, Soil/Crop Zones). Use question_type "MAP_WORK" and include ```mapwork ... ``` blocks.
-7. LANGUAGE & MEDIUM FIDELITY (HINDI, SANSKRIT, URDU, REGIONAL):
-   - If the source textbook text is in Hindi, Sanskrit, or Urdu, formulate questions, options, and model solutions in that same language with accurate academic vocabulary.
+7. LANGUAGE & MEDIUM FIDELITY (STRICT SINGLE-LANGUAGE PRIMARY + OPTIONAL ENGLISH COMPANION):
+   - Follow the MANDATORY OUTPUT LANGUAGE directive in the user prompt. Supported languages include English, Gujarati, Hindi, Sanskrit, Marathi, Urdu, Arabic, Persian, Bengali, Tamil, Telugu, Kannada, Malayalam, Punjabi, and Odia.
+   - NEVER mix two regional languages or leak English prose sentences into a non-English primary field (only LaTeX math, chemical formulas, numbers, variable names, and standard units remain symbolic).
+   - When a non-English primary language is requested, ALWAYS provide the clean English companion in "question_text_en", "options_en" (matching A/B/C/D keys for MCQs), and "correct_answer_en".
+   - When source textbook text mixes languages, treat ALL source passages equally and translate/formulate questions, options, and model solutions into the requested target language.
 8. MULTIPLE CHOICE QUESTIONS (MCQs):
    - Every MCQ MUST include exactly 4 distinct, plausible, academically rigorous options under keys "A", "B", "C", "D".
    - Distractors must test plausible student misconceptions or common calculation pitfalls.
@@ -88,6 +91,9 @@ JSON SCHEMA:
     "learner_level": "BEGINNER" | "INTERMEDIATE" | "ADVANCED",
     "correct_answer": "Model solution or correct option letter",
     "options": {"A": "Option 1", "B": "Option 2", "C": "Option 3", "D": "Option 4"} or null,
+    "question_text_en": "Clean English counterpart (REQUIRED when target language is non-English; empty string if English-only)",
+    "correct_answer_en": "Clean English model solution or same MCQ letter (REQUIRED when target language is non-English)",
+    "options_en": {"A": "English Option 1", "B": "English Option 2", "C": "English Option 3", "D": "English Option 4"} or null,
     "source_reference": "Specific section, theorem, equation, or page reference",
     "diagram": {
       "figure_id": "fig_id_here",
@@ -258,6 +264,18 @@ class LLMQuestionGenerationService(QuestionGenerationService):
             )
 
             source_for_batch = chunk_text if chunk_text else context_text
+            output_lang = str(b_constraints.get("output_language") or "en").strip().lower()
+            if output_lang and source_for_batch:
+                source_for_batch = self._translate_source_chunk_if_needed(
+                    source_for_batch,
+                    output_lang,
+                    progress_callback=progress_callback,
+                    batch_idx=b_idx,
+                    total_batches=total_batches,
+                    page_range_label=page_range_label,
+                    questions_drafted=len(all_parsed_drafts),
+                    should_cancel=should_cancel,
+                )
             offset_ratio = 0.0 if chunk_text else ((b_idx / total_batches) if total_batches > 1 else 0.0)
             fitted_context, _ = self.budget_manager.fit_context_text(
                 raw_text=source_for_batch,
@@ -308,6 +326,12 @@ class LLMQuestionGenerationService(QuestionGenerationService):
             batch_drafts = []
             if raw_response:
                 batch_drafts = self._parse_llm_response(raw_response, chapter_id, b_constraints)
+                if batch_drafts and output_lang:
+                    batch_drafts = self._repair_language_drift_batch(
+                        batch_drafts,
+                        output_lang,
+                        should_cancel=should_cancel,
+                    )
 
             if not batch_drafts:
                 logger.warning(
@@ -830,11 +854,12 @@ class LLMQuestionGenerationService(QuestionGenerationService):
 
         extra_inst = constraints.get("extra_instructions") or constraints.get("language_rules") or ""
         extra_section = f"\nSPECIAL SUBJECT & MODALITY INSTRUCTIONS:\n{extra_inst}\n" if extra_inst else ""
+        lang_section = self._build_language_directive(constraints.get("output_language") or "en")
 
         return f"""
 CHAPTER: {chapter_name}
 TARGET QUANTITY: {quantity} questions
-{extra_section}
+{lang_section}{extra_section}
 CONSTRAINTS:
 - Question Type: {qtype}
 - Difficulty: {diff}
@@ -1320,6 +1345,280 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
         from generation.services.latex_validator import sanitize_latex_text
         return sanitize_latex_text(s)
 
+    @staticmethod
+    def _build_language_directive(output_language: str) -> str:
+        """Build a strict, unambiguous primary + bilingual output contract for the LLM prompt."""
+        from generation.services.language_service import (
+            get_language_meta,
+            normalize_language_code,
+        )
+
+        code = normalize_language_code(output_language, default="en")
+        if code == "en":
+            return (
+                "\nMANDATORY OUTPUT LANGUAGE: ENGLISH ONLY\n"
+                "- Write ALL questions, options, and model solutions strictly in clean academic English.\n"
+                "- Do NOT mix regional languages into the English text.\n"
+                "- Translate concepts from any non-English source passage into English so ALL source material participates.\n"
+                "- Leave 'question_text_en' and 'correct_answer_en' empty and 'options_en' null.\n"
+            )
+
+        meta = get_language_meta(code)
+        rtl_note = " (right-to-left script)" if meta["rtl"] else ""
+        return (
+            f"\nMANDATORY BILINGUAL OUTPUT LANGUAGE: {meta['label'].upper()} ({meta['native_label']}){rtl_note} + ENGLISH\n"
+            f"- 'question_text', 'options' (keys A/B/C/D), and 'correct_answer' MUST be written STRICTLY in {meta['label']}{rtl_note}.\n"
+            f"- ZERO English prose sentences and ZERO other regional languages inside 'question_text', 'options', or 'correct_answer' (keep only LaTeX formulas, numbers, chemical symbols, variable names, and standard units symbolic).\n"
+            f"- 'question_text_en', 'options_en' (matching keys A/B/C/D), and 'correct_answer_en' MUST contain the exact, natural English equivalent of EVERY single question, option, and model solution.\n"
+            f"- Even if parts of the source material are in English or another language, use ALL of it equally and translate/formulate them into {meta['label']} for the primary fields.\n"
+        )
+
+    def _translate_source_chunk_if_needed(
+        self,
+        chunk_text: str,
+        target_lang: str,
+        *,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        batch_idx: int = 0,
+        total_batches: int = 1,
+        page_range_label: str = "",
+        questions_drafted: int = 0,
+        should_cancel: Optional[Callable[[], bool]] = None,
+    ) -> str:
+        """
+        Translate non-target-language source chunks into `target_lang` while preserving
+        all LaTeX formulas, chemical equations, tables, code blocks, and numbers.
+        Skips cleanly (0 API calls) if chunk is already >= 70% in `target_lang`.
+        """
+        from generation.services.language_service import (
+            analyze_text_languages,
+            get_language_meta,
+            normalize_language_code,
+        )
+
+        code = normalize_language_code(target_lang, default="en")
+        report = analyze_text_languages(chunk_text)
+        if report["total_letters_analyzed"] < 40:
+            return chunk_text
+
+        matching_pct = sum(
+            float(b.get("percent", 0.0)) for b in report["breakdown"] if b.get("code") == code
+        )
+        if matching_pct >= 70.0:
+            return chunk_text
+
+        meta = get_language_meta(code)
+        if progress_callback:
+            try:
+                progress_callback(
+                    {
+                        "completed_chunks": batch_idx,
+                        "total_chunks": total_batches,
+                        "page_range": page_range_label,
+                        "stage": f"Translating source content into {meta['label']} (adds extra time)...",
+                        "questions_drafted": questions_drafted,
+                        "eta_seconds": 0,
+                    }
+                )
+            except Exception:
+                pass
+
+        prompt = (
+            f"Translate the academic prose below accurately into {meta['label']} ({meta['native_label']}).\n"
+            "STRICT PRESERVATION RULES:\n"
+            "1. Keep ALL LaTeX formulas ($...$, $$...$$, \\begin{...}...\\end{...}), chemical equations (\\ce{...}), "
+            "numbers, variable names, Markdown table pipes, and ```code/smiles/cladogram/mapwork``` blocks EXACTLY unchanged.\n"
+            "2. Do NOT summarize, omit, or drop any topic/example/exercise.\n"
+            f"3. Translate ALL non-{meta['label']} prose sentences into clean, natural academic {meta['label']}.\n"
+            "4. Output ONLY the translated text — no intro or commentary.\n\n"
+            f"SOURCE TEXT:\n{chunk_text[:12000]}"
+        )
+        translated = None
+        try:
+            translated = self._call_llm_provider(
+                prompt,
+                system_prompt="You are a precise academic textbook translator. Preserve all LaTeX and tables verbatim.",
+                timeout_sec=25,
+                fast_failover_on_503=True,
+                should_cancel=should_cancel,
+            )
+            if not translated:
+                from core.ai_quota import get_groq_api_key
+
+                if get_groq_api_key():
+                    translated = self._call_groq_provider(
+                        prompt[:9000],
+                        system_prompt="You are a precise academic textbook translator. Preserve all LaTeX and tables verbatim.",
+                        timeout_sec=22,
+                        should_cancel=should_cancel,
+                    )
+        except Exception as exc:
+            logger.warning("Source translation skipped cleanly (target=%s): %s", code, exc)
+            return chunk_text
+
+        if translated and len(translated.strip()) >= max(20, int(len(chunk_text.strip()) * 0.25)):
+            return translated.strip()
+        return chunk_text
+
+    def _repair_language_drift_batch(
+        self,
+        drafts: List[QuestionDraft],
+        output_language: str,
+        *,
+        should_cancel: Optional[Callable[[], bool]] = None,
+    ) -> List[QuestionDraft]:
+        """
+        Deterministically validate every generated question against `output_language`.
+        If any items drifted into the wrong language or lack their English companion,
+        send ONE compact targeted repair call for only those offending items.
+        """
+        from generation.services.language_service import (
+            get_language_meta,
+            normalize_language_code,
+            validate_question_language,
+        )
+
+        code = normalize_language_code(output_language, default="en")
+        is_bilingual = code != "en"
+        meta = get_language_meta(code)
+
+        failing_indices: List[int] = []
+        issues_by_idx: Dict[int, List[Dict[str, str]]] = {}
+        for idx, d in enumerate(drafts):
+            q_dict = {
+                "question_text": d.question_text,
+                "question_text_en": d.question_text_en,
+                "options": d.options,
+                "options_en": d.options_en,
+                "correct_answer": d.correct_answer,
+                "correct_answer_en": d.correct_answer_en,
+            }
+            iss = validate_question_language(q_dict, code, require_english_companion=is_bilingual)
+            if iss:
+                failing_indices.append(idx)
+                issues_by_idx[idx] = iss
+
+        if not failing_indices:
+            return drafts
+
+        compact_payload = [
+            {
+                "index": idx,
+                "question_type": drafts[idx].question_type,
+                "question_text": drafts[idx].question_text,
+                "options": drafts[idx].options,
+                "correct_answer": drafts[idx].correct_answer,
+                "question_text_en": drafts[idx].question_text_en,
+                "options_en": drafts[idx].options_en,
+                "correct_answer_en": drafts[idx].correct_answer_en,
+                "detected_issues": [i["code"] for i in issues_by_idx[idx][:3]],
+            }
+            for idx in failing_indices
+        ]
+
+        if is_bilingual:
+            repair_rules = (
+                f"Rewrite/translate EACH question strictly into bilingual {meta['label']} ({meta['native_label']}) + English:\n"
+                f"- 'question_text', 'options', 'correct_answer': STRICTLY in {meta['label']} (ZERO English prose, ZERO other regional languages).\n"
+                "- 'question_text_en', 'options_en', 'correct_answer_en': EXACT natural English equivalent.\n"
+            )
+        else:
+            repair_rules = (
+                "Rewrite/translate EACH question strictly into clean academic English (ZERO regional scripts).\n"
+            )
+
+        prompt = (
+            f"{repair_rules}"
+            "- Preserve ALL LaTeX formulas ($...$), numbers, units, MCQ keys A/B/C/D, and exact meaning.\n"
+            "- Return ONLY a valid JSON array with matching 'index' for every input item:\n"
+            '[{"index": 0, "question_text": "...", "options": {...}|null, "correct_answer": "...", '
+            '"question_text_en": "...", "options_en": {...}|null, "correct_answer_en": "..."}]\n\n'
+            f"ITEMS TO FIX:\n{json.dumps(compact_payload, ensure_ascii=False)}"
+        )
+
+        raw = None
+        try:
+            raw = self._call_llm_provider(
+                prompt,
+                system_prompt="You are a strict bilingual exam-paper editor. Return valid JSON only.",
+                timeout_sec=25,
+                fast_failover_on_503=True,
+                should_cancel=should_cancel,
+            )
+            if not raw:
+                from core.ai_quota import get_groq_api_key
+
+                if get_groq_api_key():
+                    raw = self._call_groq_provider(
+                        prompt,
+                        system_prompt="You are a strict bilingual exam-paper editor. Return valid JSON only.",
+                        timeout_sec=22,
+                        should_cancel=should_cancel,
+                    )
+        except Exception as exc:
+            logger.warning("Language drift repair call failed cleanly: %s", exc)
+
+        parsed = self._robust_latex_json_repair(raw) if raw else None
+        if isinstance(parsed, list):
+            for entry in parsed:
+                if not isinstance(entry, dict) or "index" not in entry:
+                    continue
+                try:
+                    t_idx = int(entry["index"])
+                except (TypeError, ValueError):
+                    continue
+                if t_idx not in issues_by_idx:
+                    continue
+                d = drafts[t_idx]
+                new_q = self._clean_latex_string(str(entry.get("question_text") or "").strip())
+                if new_q:
+                    d.question_text = new_q
+                new_ca = self._clean_latex_string(str(entry.get("correct_answer") or "").strip())
+                if new_ca:
+                    d.correct_answer = new_ca
+                if d.question_type == "MCQ" and isinstance(entry.get("options"), dict):
+                    d.options = {
+                        str(k).strip().upper(): self._clean_latex_string(str(v))
+                        for k, v in entry["options"].items()
+                    }
+                if is_bilingual:
+                    new_q_en = self._clean_latex_string(str(entry.get("question_text_en") or "").strip())
+                    if new_q_en:
+                        d.question_text_en = new_q_en
+                    new_ca_en = str(entry.get("correct_answer_en") or "").strip()
+                    if new_ca_en:
+                        d.correct_answer_en = (
+                            new_ca_en if d.question_type == "MCQ" else self._clean_latex_string(new_ca_en)
+                        )
+                    if d.question_type == "MCQ" and isinstance(entry.get("options_en"), dict):
+                        d.options_en = {
+                            str(k).strip().upper(): self._clean_latex_string(str(v))
+                            for k, v in entry["options_en"].items()
+                        }
+
+        # Re-validate and record any persisting issues in metadata (never silently drop questions)
+        for idx in failing_indices:
+            d = drafts[idx]
+            rem = validate_question_language(
+                {
+                    "question_text": d.question_text,
+                    "question_text_en": d.question_text_en,
+                    "options": d.options,
+                    "options_en": d.options_en,
+                    "correct_answer": d.correct_answer,
+                    "correct_answer_en": d.correct_answer_en,
+                },
+                code,
+                require_english_companion=is_bilingual,
+            )
+            if rem:
+                d.metadata["language_validation_issues"] = rem
+                d.metadata["needs_language_review"] = True
+            else:
+                d.metadata.pop("language_validation_issues", None)
+                d.metadata.pop("needs_language_review", None)
+        return drafts
+
     @classmethod
     def _robust_latex_json_repair(cls, raw_str: str) -> Optional[Any]:
         r"""
@@ -1531,6 +1830,41 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                 draft_meta["math_validation_issues"] = math_issues
                 draft_meta["needs_math_review"] = True
 
+            from generation.services.language_service import (
+                get_language_meta,
+                normalize_language_code,
+            )
+
+            primary_lang = normalize_language_code(constraints.get("output_language") or "en")
+            is_bilingual = primary_lang != "en"
+            p_meta = get_language_meta(primary_lang)
+
+            q_text_en = ""
+            options_en = None
+            correct_ans_en = ""
+            if is_bilingual:
+                raw_q_en = str(item.get("question_text_en") or "").strip()
+                q_text_en = self._clean_latex_string(raw_q_en) if raw_q_en else ""
+                raw_ca_en = str(item.get("correct_answer_en") or "").strip()
+                if q_type == "MCQ":
+                    correct_ans_en = raw_ca_en or correct_ans
+                    raw_opts_en = item.get("options_en")
+                    if isinstance(raw_opts_en, dict) and raw_opts_en:
+                        options_en = {
+                            str(k).strip().upper(): self._clean_latex_string(str(v))
+                            for k, v in raw_opts_en.items()
+                        }
+                else:
+                    correct_ans_en = self._clean_latex_string(raw_ca_en) if raw_ca_en else ""
+
+            language_meta = {
+                "primary_language": primary_lang,
+                "primary_label": p_meta["label"],
+                "primary_native_label": p_meta["native_label"],
+                "rtl": bool(p_meta["rtl"]),
+                "bilingual": is_bilingual,
+            }
+
             drafts.append(
                 QuestionDraft(
                     question_text=q_text,
@@ -1546,6 +1880,10 @@ Generate exactly {quantity} questions strictly conforming to the JSON schema. Re
                     is_active=True,
                     diagram=diagram_dict,
                     metadata=draft_meta,
+                    question_text_en=q_text_en,
+                    options_en=options_en,
+                    correct_answer_en=correct_ans_en,
+                    language_meta=language_meta,
                 )
             )
 

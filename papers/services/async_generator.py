@@ -238,6 +238,11 @@ class AsyncPaperGenerationRunner:
                 "source_text": extracted_text,
                 "inspection_id": (paper.specifications or {}).get("inspection_id"),
                 "attached_figures": (paper.specifications or {}).get("attached_diagrams", []),
+                "output_language": (
+                    data.get("output_language")
+                    or (paper.specifications or {}).get("output_language")
+                    or "en"
+                ),
                 "difficulty": data.get("difficulty") or "MEDIUM",
                 "question_type": data.get("question_type") or "ANY",
                 "learner_level": data.get("learner_level") or "INTERMEDIATE",
