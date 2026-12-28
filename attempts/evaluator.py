@@ -21,6 +21,7 @@ import json
 import math
 import operator
 import re
+import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
 from difflib import SequenceMatcher
@@ -160,9 +161,29 @@ def _safe_eval_ast(node: ast.AST, env: Dict[str, float]) -> float:
     raise ValueError("Unsupported AST node")
 
 
+_REGIONAL_DIGITS_MAP = str.maketrans(
+    "०१२३४५६७८९"   # Devanagari
+    "૦૧૨૩૪૫૬૭૮૯"   # Gujarati
+    "٠١٢٣٤٥٦٧٨٩"   # Arabic-Indic
+    "۰۱۲۳۴۵۶۷۸۹"   # Extended Arabic-Indic (Urdu/Persian)
+    "০১২৩৪৫৬৭৮৯"   # Bengali
+    "੦੧੨੩੪੫੬੭੮੯"   # Gurmukhi
+    "௦௧௨௩௪௫௬௭௮௯"   # Tamil
+    "౦౧౨౩౪౫౬౭౮౯"   # Telugu
+    "೦೧೨೩೪೫೬೭೮೯"   # Kannada
+    "൦൧൨൩൪൫൬൭൮൯",  # Malayalam
+    "0123456789" * 10,
+)
+
+
+def _normalize_regional_digits(raw: str) -> str:
+    """Transliterate regional script digits into ASCII 0-9 for accurate numeric/math evaluation."""
+    return (raw or "").translate(_REGIONAL_DIGITS_MAP)
+
+
 def _normalize_math_expr(raw: str) -> str:
     """Normalize LaTeX and Unicode math notation into Python-parseable arithmetic."""
-    s = (raw or "").strip()
+    s = _normalize_regional_digits((raw or "").strip())
     # Strip surrounding math delimiters
     s = s.replace("$$", "").replace("$", "").strip()
     # Remove leading 'x =' style wrapper only if both sides aren't equations
@@ -251,10 +272,14 @@ def check_math_equivalence(expected_raw: str, student_raw: str, tol: float = 1e-
 
 
 def _normalize_text(raw: str) -> str:
-    text = (raw or "").strip().lower()
-    text = re.sub(r"[^\w\s]", "", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text
+    """Normalize text while preserving Unicode combining marks (Indic matras/diacritics)."""
+    text = _normalize_regional_digits((raw or "").strip().lower())
+    cleaned_chars = [
+        ch
+        for ch in text
+        if ch.isspace() or unicodedata.category(ch)[0] in ("L", "N", "M")
+    ]
+    return re.sub(r"\s+", " ", "".join(cleaned_chars)).strip()
 
 
 def _strip_leading_article(text: str) -> str:
@@ -374,20 +399,28 @@ class ExamEvaluationEngine:
             return self._evaluate_match(correct_answer, response_clean, max_marks)
 
         if q_type == "NUMERICAL":
-            num_res = self._try_numerical_evaluation(correct_answer, response_clean, max_marks)
-            if num_res is not None:
-                return num_res
-            math_res = self._try_math_equivalence(correct_answer, response_clean, max_marks)
-            if math_res is not None:
-                return math_res
+            alt_en = str(question_snapshot.get("correct_answer_en") or "").strip()
+            candidates = [correct_answer] + ([alt_en] if alt_en and alt_en != correct_answer else [])
+            for cand in candidates:
+                num_res = self._try_numerical_evaluation(cand, response_clean, max_marks)
+                if num_res is not None:
+                    return num_res
+            for cand in candidates:
+                math_res = self._try_math_equivalence(cand, response_clean, max_marks)
+                if math_res is not None:
+                    return math_res
 
         if q_type in ("ONE_WORD", "FILL_IN_THE_BLANKS"):
-            concise_res = self._try_canonical_text_evaluation(correct_answer, response_clean, max_marks, allow_fuzzy=True)
-            if concise_res is not None:
-                return concise_res
-            num_res = self._try_numerical_evaluation(correct_answer, response_clean, max_marks)
-            if num_res is not None:
-                return num_res
+            alt_en = str(question_snapshot.get("correct_answer_en") or "").strip()
+            candidates = [correct_answer] + ([alt_en] if alt_en and alt_en != correct_answer else [])
+            for cand in candidates:
+                concise_res = self._try_canonical_text_evaluation(cand, response_clean, max_marks, allow_fuzzy=True)
+                if concise_res is not None:
+                    return concise_res
+            for cand in candidates:
+                num_res = self._try_numerical_evaluation(cand, response_clean, max_marks)
+                if num_res is not None:
+                    return num_res
             return GradingResult(
                 is_correct=None,
                 marks_awarded=None,
@@ -399,17 +432,22 @@ class ExamEvaluationEngine:
 
         # Short Answer: try numerical -> symbolic math -> canonical/fuzzy 1-3 word match
         if q_type == "SHORT_ANSWER":
-            num_result = self._try_numerical_evaluation(correct_answer, response_clean, max_marks)
-            if num_result is not None:
-                return num_result
+            alt_en = str(question_snapshot.get("correct_answer_en") or "").strip()
+            candidates = [correct_answer] + ([alt_en] if alt_en and alt_en != correct_answer else [])
+            for cand in candidates:
+                num_result = self._try_numerical_evaluation(cand, response_clean, max_marks)
+                if num_result is not None:
+                    return num_result
 
-            math_result = self._try_math_equivalence(correct_answer, response_clean, max_marks)
-            if math_result is not None:
-                return math_result
+            for cand in candidates:
+                math_result = self._try_math_equivalence(cand, response_clean, max_marks)
+                if math_result is not None:
+                    return math_result
 
-            text_result = self._try_canonical_text_evaluation(correct_answer, response_clean, max_marks, allow_fuzzy=True)
-            if text_result is not None:
-                return text_result
+            for cand in candidates:
+                text_result = self._try_canonical_text_evaluation(cand, response_clean, max_marks, allow_fuzzy=True)
+                if text_result is not None:
+                    return text_result
 
             return GradingResult(
                 is_correct=None,
@@ -597,7 +635,7 @@ class ExamEvaluationEngine:
         )
 
     def _extract_num_and_unit(self, text: str) -> Optional[Tuple[float, Optional[str]]]:
-        cleaned = (text or "").replace(",", "").strip()
+        cleaned = _normalize_regional_digits(text or "").replace(",", "").strip()
         m = self.NUM_WITH_UNIT_REGEX.match(cleaned)
         if not m:
             return None
