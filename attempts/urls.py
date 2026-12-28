@@ -20,6 +20,7 @@ from .views import (
     AttemptStartResumeView,
     AttemptSubmitView,
     DeliveryBatchEvaluateView,
+    DeliveryExamOverviewView,
     DeliveryGradebookExportView,
     DeliveryProctoringReportView,
     DeliveryResultsView,
@@ -30,6 +31,8 @@ urlpatterns = [
     path("deliveries/grouped/", GroupedDeliveryListView.as_view(), name="delivery-grouped-list"),
     path("deliveries/batch/<uuid:batch_id>/results/", BatchDeliveryResultsView.as_view(), name="delivery-batch-results"),
     path("deliveries/batch/<uuid:batch_id>/export-gradebook/", BatchGradebookExportView.as_view(), name="delivery-batch-export-gradebook"),
+    # Pre-exam instructions & section overview (does NOT start timer): GET /api/deliveries/{id}/exam-overview/
+    path("deliveries/<int:pk>/exam-overview/", DeliveryExamOverviewView.as_view(), name="delivery-exam-overview"),
     # Start or resume attempt: GET /api/deliveries/{id}/start/
     path("deliveries/<int:pk>/start/", AttemptStartResumeView.as_view(), name="delivery-start"),
     # Teacher roster results: GET /api/deliveries/{id}/results/

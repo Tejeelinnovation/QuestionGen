@@ -16,6 +16,7 @@ from typing import Any
 
 from rest_framework import serializers
 
+from .exam_sections import build_exam_sections_payload
 from .models import Answer, Attempt, AttemptStatus
 
 
@@ -33,6 +34,11 @@ class AttemptQuestionStudentSerializer(serializers.Serializer):
     options = serializers.JSONField(allow_null=True)
     options_en = serializers.JSONField(required=False, allow_null=True)
     language_meta = serializers.JSONField(required=False, allow_null=True)
+    diagram = serializers.JSONField(required=False, allow_null=True)
+    case_study_passage = serializers.CharField(required=False, allow_blank=True, default="")
+    section_code = serializers.CharField(required=False, allow_blank=True, default="A")
+    section_question_number = serializers.IntegerField(required=False, default=1)
+    global_question_number = serializers.IntegerField(required=False, default=1)
     student_response = serializers.CharField(allow_blank=True, default="")
 
 
@@ -44,7 +50,8 @@ class AttemptStartResponseSerializer(serializers.Serializer):
     attempt_id = serializers.IntegerField(source="id")
     delivery_id = serializers.IntegerField()
     paper_title = serializers.CharField(source="delivery.paper_version.paper.title")
-    instructions = serializers.CharField(source="delivery.paper_version.paper.instructions")
+    instructions = serializers.SerializerMethodField()
+    default_instructions_used = serializers.SerializerMethodField()
     version_label = serializers.CharField(source="delivery.paper_version.version_label")
     total_marks = serializers.DecimalField(source="max_score", max_digits=6, decimal_places=2)
     status = serializers.CharField()
@@ -53,7 +60,34 @@ class AttemptStartResponseSerializer(serializers.Serializer):
     warning_count = serializers.IntegerField(default=0)
     exam_security_enabled = serializers.SerializerMethodField()
     available_until = serializers.DateTimeField(source="delivery.available_until", allow_null=True)
+    output_language = serializers.SerializerMethodField()
+    header_labels = serializers.SerializerMethodField()
+    sections = serializers.SerializerMethodField()
     questions = serializers.SerializerMethodField()
+
+    def _get_section_bundle(self, obj: Attempt) -> dict[str, Any]:
+        cache_dict = getattr(self, "_section_bundle_cache", None)
+        if cache_dict is None:
+            cache_dict = {}
+            self._section_bundle_cache = cache_dict
+        if obj.id not in cache_dict:
+            cache_dict[obj.id] = build_exam_sections_payload(obj.delivery.paper_version)
+        return cache_dict[obj.id]
+
+    def get_instructions(self, obj: Attempt) -> str:
+        return self._get_section_bundle(obj)["instructions"]
+
+    def get_default_instructions_used(self, obj: Attempt) -> bool:
+        return bool(self._get_section_bundle(obj)["default_instructions_used"])
+
+    def get_output_language(self, obj: Attempt) -> str:
+        return self._get_section_bundle(obj)["output_language"]
+
+    def get_header_labels(self, obj: Attempt) -> dict[str, Any]:
+        return self._get_section_bundle(obj)["header_labels"]
+
+    def get_sections(self, obj: Attempt) -> list[dict[str, Any]]:
+        return self._get_section_bundle(obj)["sections"]
 
     def get_exam_security_enabled(self, obj: Attempt) -> bool:
         school_id = getattr(obj.student, "school_id", None)
@@ -69,10 +103,13 @@ class AttemptStartResponseSerializer(serializers.Serializer):
         # Map existing answers by question_id for student_response
         answers_by_qid = {a.question_id: a.student_response for a in obj.answers.all()}
         snapshot_list = obj.delivery.paper_version.question_snapshot
+        bundle = self._get_section_bundle(obj)
+        q_sec_map = bundle["question_section_map"]
 
         questions = []
-        for q in snapshot_list:
+        for idx, q in enumerate(snapshot_list, start=1):
             qid = q.get("question_id")
+            sec_info = q_sec_map.get(qid, {})
             questions.append({
                 "question_id": qid,
                 "question_text": q.get("question_text"),
@@ -82,6 +119,11 @@ class AttemptStartResponseSerializer(serializers.Serializer):
                 "options": q.get("options"),
                 "options_en": q.get("options_en"),
                 "language_meta": q.get("language_meta"),
+                "diagram": _extract_snapshot_diagram(q),
+                "case_study_passage": q.get("case_study_passage") or "",
+                "section_code": sec_info.get("section_code", "A"),
+                "section_question_number": sec_info.get("section_question_number", idx),
+                "global_question_number": sec_info.get("global_question_number", idx),
                 "student_response": answers_by_qid.get(qid, ""),
             })
         return questions
@@ -138,6 +180,11 @@ def _extract_snapshot_diagram(snap: dict[str, Any]) -> dict[str, Any] | None:
 
 class StudentAttemptResultSerializer(serializers.ModelSerializer):
     paper_title = serializers.CharField(source="delivery.paper_version.paper.title", read_only=True)
+    instructions = serializers.SerializerMethodField()
+    default_instructions_used = serializers.SerializerMethodField()
+    output_language = serializers.SerializerMethodField()
+    header_labels = serializers.SerializerMethodField()
+    sections = serializers.SerializerMethodField()
     score = serializers.SerializerMethodField()
     max_score = serializers.FloatField(read_only=True)
     is_evaluation_pending = serializers.SerializerMethodField()
@@ -150,6 +197,11 @@ class StudentAttemptResultSerializer(serializers.ModelSerializer):
             "id",
             "delivery",
             "paper_title",
+            "instructions",
+            "default_instructions_used",
+            "output_language",
+            "header_labels",
+            "sections",
             "status",
             "score",
             "max_score",
@@ -161,6 +213,30 @@ class StudentAttemptResultSerializer(serializers.ModelSerializer):
             "submitted_at",
             "answers",
         ]
+
+    def _get_section_bundle(self, obj: Attempt) -> dict[str, Any]:
+        cache_dict = getattr(self, "_section_bundle_cache", None)
+        if cache_dict is None:
+            cache_dict = {}
+            self._section_bundle_cache = cache_dict
+        if obj.id not in cache_dict:
+            cache_dict[obj.id] = build_exam_sections_payload(obj.delivery.paper_version)
+        return cache_dict[obj.id]
+
+    def get_instructions(self, obj: Attempt) -> str:
+        return self._get_section_bundle(obj)["instructions"]
+
+    def get_default_instructions_used(self, obj: Attempt) -> bool:
+        return bool(self._get_section_bundle(obj)["default_instructions_used"])
+
+    def get_output_language(self, obj: Attempt) -> str:
+        return self._get_section_bundle(obj)["output_language"]
+
+    def get_header_labels(self, obj: Attempt) -> dict[str, Any]:
+        return self._get_section_bundle(obj)["header_labels"]
+
+    def get_sections(self, obj: Attempt) -> list[dict[str, Any]]:
+        return self._get_section_bundle(obj)["sections"]
 
     def get_is_evaluation_pending(self, obj: Attempt) -> bool:
         return obj.status != AttemptStatus.EVALUATED
@@ -178,11 +254,13 @@ class StudentAttemptResultSerializer(serializers.ModelSerializer):
 
     def get_answers(self, obj: Attempt) -> list[dict[str, Any]]:
         is_pending = obj.status != AttemptStatus.EVALUATED
+        q_sec_map = self._get_section_bundle(obj)["question_section_map"]
         results = []
-        for ans in obj.answers.all().order_by("id"):
+        for idx, ans in enumerate(obj.answers.all().order_by("id"), start=1):
             snap = ans.question_snapshot
             q_type = snap.get("question_type")
             ans_pending = (q_type in ["SHORT_ANSWER", "LONG_ANSWER"] and ans.marks_awarded is None) or is_pending
+            sec_info = q_sec_map.get(ans.question_id, {})
 
             item: dict[str, Any] = {
                 "question_id": ans.question_id,
@@ -195,6 +273,9 @@ class StudentAttemptResultSerializer(serializers.ModelSerializer):
                 "language_meta": snap.get("language_meta"),
                 "diagram": _extract_snapshot_diagram(snap),
                 "case_study_passage": snap.get("case_study_passage") or "",
+                "section_code": sec_info.get("section_code", "A"),
+                "section_question_number": sec_info.get("section_question_number", idx),
+                "global_question_number": sec_info.get("global_question_number", idx),
                 "student_response": ans.student_response,
                 "is_correct": None if is_pending else ans.is_correct,
                 "marks_awarded": None if is_pending else (float(ans.marks_awarded) if ans.marks_awarded is not None else None),
@@ -227,11 +308,13 @@ class TeacherAttemptResultSerializer(StudentAttemptResultSerializer):
         return float(obj.score) if obj.score is not None else 0.0
 
     def get_answers(self, obj: Attempt) -> list[dict[str, Any]]:
+        q_sec_map = self._get_section_bundle(obj)["question_section_map"]
         results = []
-        for ans in obj.answers.all().order_by("id"):
+        for idx, ans in enumerate(obj.answers.all().order_by("id"), start=1):
             snap = ans.question_snapshot
             q_type = snap.get("question_type")
             needs_grading = q_type in ["SHORT_ANSWER", "LONG_ANSWER"] and ans.marks_awarded is None
+            sec_info = q_sec_map.get(ans.question_id, {})
 
             results.append({
                 "answer_id": ans.id,
@@ -248,6 +331,9 @@ class TeacherAttemptResultSerializer(StudentAttemptResultSerializer):
                 "language_meta": snap.get("language_meta"),
                 "diagram": _extract_snapshot_diagram(snap),
                 "case_study_passage": snap.get("case_study_passage") or "",
+                "section_code": sec_info.get("section_code", "A"),
+                "section_question_number": sec_info.get("section_question_number", idx),
+                "global_question_number": sec_info.get("global_question_number", idx),
                 "is_correct": ans.is_correct,
                 "marks_awarded": float(ans.marks_awarded) if ans.marks_awarded is not None else None,
                 "negative_deduction": float(ans.negative_deduction or 0),

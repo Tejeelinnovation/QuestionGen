@@ -31,6 +31,7 @@ from core.models import NotificationCategory
 from core.notifications import notify_user
 from core.throttles import ExamSubmitRateThrottle
 from papers.models import Delivery, DeliveryMode
+from .exam_sections import build_exam_sections_payload
 from .models import Answer, Attempt, AttemptStatus
 from .progression import evaluate_student_progression
 from .permissions import (
@@ -47,6 +48,100 @@ from .serializers import (
     StudentAttemptResultSerializer,
     TeacherAttemptResultSerializer,
 )
+
+
+# ---------------------------------------------------------------------------
+# 0. Pre-Exam Instructions & Section Overview (does NOT start attempt/timer)
+# ---------------------------------------------------------------------------
+
+
+class DeliveryExamOverviewView(APIView):
+    """
+    GET /api/deliveries/{id}/exam-overview/
+
+    Read-only pre-exam instructions and section breakdown endpoint so students
+    can read guidelines and section marks BEFORE the countdown timer begins.
+    Never creates an Attempt or mutates `started_at`.
+    """
+
+    permission_classes = [IsAuthenticated, CanAttemptTest]
+
+    def get(self, request, pk):
+        delivery = Delivery.objects.select_related(
+            "paper_version", "paper_version__paper", "paper_version__paper__school"
+        ).filter(pk=pk).first()
+
+        if not delivery:
+            return Response({"detail": "Delivery not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if delivery.mode != DeliveryMode.ONLINE:
+            return Response(
+                {"detail": "Exam overview is only available for ONLINE deliveries."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not delivery.assigned_students.filter(pk=request.user.id).exists():
+            return Response(
+                {"detail": "You are not assigned to this test."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        now = timezone.now()
+        if delivery.status == "CLOSED":
+            return Response({"detail": "This delivery is closed."}, status=status.HTTP_400_BAD_REQUEST)
+        if delivery.available_from and now < delivery.available_from:
+            return Response({"detail": "This test is not available yet."}, status=status.HTTP_400_BAD_REQUEST)
+        if delivery.available_until and now > delivery.available_until:
+            return Response({"detail": "This test has expired."}, status=status.HTTP_400_BAD_REQUEST)
+
+        existing = Attempt.objects.filter(delivery=delivery, student=request.user).first()
+        existing_status = existing.status if existing else None
+        existing_attempt_id = existing.id if existing else None
+
+        version = delivery.paper_version
+        paper = version.paper
+        bundle = build_exam_sections_payload(version)
+
+        school_cfg = {}
+        if getattr(request.user, "school_id", None):
+            from schools.models import School
+            cfg = School.objects.filter(pk=request.user.school_id).values_list("config", flat=True).first()
+            if isinstance(cfg, dict):
+                school_cfg = cfg
+
+        from papers.pdf_export import format_friendly_version_name
+
+        friendly_label, _ = format_friendly_version_name(
+            version.version_label,
+            proficiency_tier=version.proficiency_tier,
+            proficiency_label=version.proficiency_label,
+            variant_index=version.variant_index,
+        )
+
+        return Response(
+            {
+                "delivery_id": delivery.id,
+                "paper_title": paper.title,
+                "school_name": paper.school.name if paper.school else "",
+                "version_label": version.version_label,
+                "friendly_label": friendly_label,
+                "duration_minutes": paper.duration_minutes or 60,
+                "total_marks": float(version.total_marks or 0),
+                "total_questions": len(version.question_snapshot or []),
+                "output_language": bundle["output_language"],
+                "medium_label": bundle["medium_label"],
+                "header_labels": bundle["header_labels"],
+                "instructions": bundle["instructions"],
+                "default_instructions_used": bundle["default_instructions_used"],
+                "sections": bundle["sections"],
+                "available_until": delivery.available_until,
+                "exam_security_enabled": bool(school_cfg.get("exam_security_enabled", True)),
+                "existing_attempt_id": existing_attempt_id,
+                "existing_attempt_status": existing_status,
+                "is_locked_proctoring": bool(existing and existing.warning_count >= 5),
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 # ---------------------------------------------------------------------------
