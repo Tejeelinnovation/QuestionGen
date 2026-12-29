@@ -711,9 +711,12 @@ class ExamPaperPdfService:
             align = ' align="center"' if disp else ""
             return f'<table class="math-block-tbl"{align}><tr><td>{img_tag}</td></tr></table>'
 
+        # PyMuPDF Story anchors vertical-align:0pt slightly below the serif alphabetic
+        # baseline (~0.14 * font_size_pt); lift inline MathJax SVGs so baselines match.
+        aligned_va_pt = va_pt + font_size_pt * 0.14
         return (
             f'<img src="{html.escape(rel_name)}" width="{w_pt:.2f}" height="{h_pt:.2f}" '
-            f'style="vertical-align:middle;margin:0 0.5pt;"/>'
+            f'style="vertical-align:{aligned_va_pt:.2f}pt;margin:0 0.5pt;"/>'
         )
 
     @classmethod

@@ -554,7 +554,6 @@ class StudentScorecardPdfService:
             '<div class="hdr">'
             f'<div class="school-name">{html.escape(school_name)}</div>'
             '<div class="cert-sub">STATEMENT OF MARKS &amp; ACADEMIC PERFORMANCE CERTIFICATE</div>'
-            '<div class="cert-small">STATE EXAMINATION BOARD &bull; OFFICIAL ACADEMIC EVALUATION RECORD</div>'
             '<div class="cert-type">SECONDARY / SENIOR SECONDARY SUMMATIVE EXAMINATION &mdash; ACADEMIC SESSION 2025&ndash;2026</div>'
             "</div>"
         )
