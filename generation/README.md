@@ -1,197 +1,72 @@
-# Generation Service Boundary (Design Document & Contract)
+# Generation Service (`generation/`)
 
-## Overview
-
-The `generation` app defines the architectural service boundary between question paper assembly requests and the underlying question generator engine.
-
-Throughout the MVP phase, the system has relied exclusively on a **pre-seeded question bank** (`content` app) from which teachers select and filter curriculum questions. This app introduces an abstract interface and factory layer to ensure that when a live LLM or RAG pipeline is integrated in the future, it can plug in seamlessly with **zero refactoring** of `papers`, `content`, or frontend UI code.
+The `generation` app is the pure service boundary for question retrieval, AI question generation, multilingual fidelity, LaTeX validation, duplicate detection, and proficiency-tier paper variant assembly. It has **no database models, views, URLs, or management commands** (except the standalone `exam_orchestrator.py` CLI script).
 
 ---
 
-## Architecture & Contract
+## Service Registry & Factory (`generation/factory.py`)
 
-### 1. `QuestionDraft` (Data Transfer Contract)
+Resolution is driven by `settings.GENERATION_SERVICE_BACKEND` (default `"seeded_bank"`):
 
-Located in `generation.interfaces.QuestionDraft`.
+| Backend Key | Class | Behavior |
+|---|---|---|
+| `seeded_bank` | `SeededBankGenerationService` | Filters active `content.models.Question` rows via `content.filters.filter_questions()`, enforces `APPROVED` gate when enabled, and allocates quotas via `papers.selection.select_questions_for_quota()`. |
+| `llm` / `gemini` | `LLMQuestionGenerationService` | Generates structured questions from source text/PDF chunks via Gemini (primary) with automatic Groq failover, quota telemetry, language-drift repair, deduplication, and LaTeX validation. |
 
-`QuestionDraft` is a typed dataclass representing a candidate question generated or retrieved by a generation backend, prior to persistence in the database:
-
-```python
-@dataclass
-class QuestionDraft:
-    question_text: str
-    question_type: str            # "MCQ" | "SHORT_ANSWER" | "LONG_ANSWER"
-    marks: Decimal | float
-    difficulty: str               # "EASY" | "MEDIUM" | "HARD"
-    learner_level: str            # "BEGINNER" | "INTERMEDIATE" | "ADVANCED"
-    correct_answer: str
-    options: Optional[dict[str, str]] = None   # MCQ options: {"A": "...", "B": "..."}
-    source_reference: str = ""
-    topic_id: Optional[int] = None
-    topic_name: Optional[str] = None
-    is_active: bool = True
-    metadata: dict[str, Any] = field(default_factory=dict)
-```
-
-**Why it is shaped this way:**
-- **Exact Parity with Core Schema:** Matches the fields of `content.models.Question`.
-- **Decoupled from ORM:** Backends produce lightweight Python objects without needing immediate database insertion.
-- **Direct Serializability:** `to_dict()` provides instant JSON compatibility for previewing in the React question review screen (`/papers/:id/review`).
-- **Extensibility:** `metadata` carries engine-specific audit trails (e.g. `model_name`, `source_chunks`, `confidence_score`, `bloom_level`) without altering core fields.
-
----
-
-### 2. `QuestionGenerationService` (Abstract Interface)
-
-Located in `generation.interfaces.QuestionGenerationService`.
-
-```python
-class QuestionGenerationService(ABC):
-    @abstractmethod
-    def generate_questions(
-        self,
-        chapter: Any,
-        constraints: dict[str, Any],
-    ) -> list[QuestionDraft]:
-        pass
-```
-
-The `constraints` dictionary accepts existing `filter_questions()` parameters:
-- `topic_ids` / `topic_id`: Topic scoping within the chapter.
-- `difficulty`: `EASY` | `MEDIUM` | `HARD`.
-- `question_type`: `MCQ` | `SHORT_ANSWER` | `LONG_ANSWER`.
-- `learner_level`: `BEGINNER` | `INTERMEDIATE` | `ADVANCED`.
-- `marks`: Numerical mark allocation per question.
-- `quantity`: Desired number of candidate questions.
-
-Additionally, `constraints` allows future parameters without breaking the signature:
-- `source_text`: Extracted textbook or reference text.
-- `bloom_level`: Cognitive taxonomy level (e.g. Remember, Understand, Apply, Analyze).
-- `temperature` / `model_name`: Generation hyper-parameters.
-
----
-
-### 3. Concrete Implementation: `SeededBankGenerationService`
-
-Located in `generation.services.seeded_bank.SeededBankGenerationService`.
-
-This service wraps the existing `content.filters.filter_questions()` helper. When invoked, it:
-1. Filters active questions in the database by `chapter_id`.
-2. Applies standard attribute filters (`difficulty`, `type`, `marks`, `learner_level`).
-3. Enforces `quantity` truncation.
-4. Maps each `content.models.Question` model instance to a `QuestionDraft` via `QuestionDraft.from_question(q)`.
-
-This provides a working, production-safe baseline that guarantees identical deterministic behavior to the current question bank.
-
----
-
-### 4. Factory & Service Resolver
-
-Located in `generation.factory.get_generation_service`.
-
-Resolution is driven by configuration:
-```python
-# settings/base.py
-GENERATION_SERVICE_BACKEND = env("GENERATION_SERVICE_BACKEND", default="seeded_bank")
-```
-
-To resolve the active backend:
 ```python
 from generation.factory import get_generation_service
 
-service = get_generation_service()
+service = get_generation_service()  # uses settings.GENERATION_SERVICE_BACKEND
 drafts = service.generate_questions(chapter_id=1, constraints={"difficulty": "EASY", "quantity": 5})
 ```
 
----
-
-## How to Add a Future Backend (e.g. `LLMRAGGenerationService`)
-
-Adding an AI generation backend requires **zero modifications** to existing paper, attempt, or frontend logic:
-
-### Step 1: Implement the Service Class
-
-Create `generation/services/llm_rag.py`:
-
-```python
-from generation.interfaces import QuestionDraft, QuestionGenerationService
-
-class LLMRAGGenerationService(QuestionGenerationService):
-    def generate_questions(self, chapter, constraints) -> list[QuestionDraft]:
-        # 1. Retrieve chapter context or RAG text chunks
-        # 2. Construct LLM prompt with constraints (difficulty, type, marks)
-        # 3. Call model API and parse structured JSON response
-        # 4. Return list of QuestionDraft objects
-        ...
-```
-
-### Step 2: Register in `generation/factory.py`
-
-```python
-from generation.services.llm_rag import LLMRAGGenerationService
-
-_BACKENDS = {
-    "seeded_bank": SeededBankGenerationService,
-    "llm_rag": LLMRAGGenerationService,
-}
-```
-
-### Step 3: Switch Configuration
-
-In `.env`:
-```env
-GENERATION_SERVICE_BACKEND=llm_rag
-```
-
-Neither the paper selection UI (`PaperConfigurePage.tsx`, `QuestionReviewPage.tsx`) nor the paper assembly endpoints require any changes.
+Register additional backends using `register_generation_service(name, cls)` or adding them to `_BACKENDS` in `generation/factory.py`.
 
 ---
 
-## Conceptual LLM Prompt & Context Contract
+## Modules Overview
 
-When an LLM backend is introduced, the prompt contract will operate as follows:
-
-```
-[System Context]
-You are an expert curriculum assessment developer. Generate questions strictly aligned
-with the provided syllabus extract and formatting rules.
-
-[Curriculum / RAG Context]
-Chapter: {chapter.title}
-Textbook Excerpt / Retrieval Chunks:
-\"\"\"{source_text}\"\"\"
-
-[Constraints]
-- Topic: {topic.name}
-- Question Type: {question_type} (MCQ / SHORT_ANSWER / LONG_ANSWER)
-- Difficulty: {difficulty}
-- Target Marks: {marks}
-- Number of Questions: {quantity}
-
-[Output Schema (Strict JSON Array)]
-[
-  {
-    "question_text": "...",
-    "question_type": "MCQ",
-    "marks": 1.0,
-    "difficulty": "EASY",
-    "learner_level": "BEGINNER",
-    "options": {"A": "...", "B": "...", "C": "...", "D": "..."},
-    "correct_answer": "A",
-    "source_reference": "Section 1.2"
-  }
-]
-```
-
-The returned payload directly deserializes into `QuestionDraft` objects and flows through the exact same preview, reordering, and version snapshot pipeline.
+| File | Responsibility |
+|---|---|
+| `interfaces.py` | `QuestionDraft` dataclass (parity with `content.models.Question`, plus `diagram`, bilingual companion fields `question_text_en` / `options_en` / `correct_answer_en`, `language_meta`, `to_dict()`, `from_question()`) and abstract `QuestionGenerationService`. |
+| `factory.py` | Backend registry (`seeded_bank`, `llm`, `gemini`) and `get_generation_service()`. |
+| `services/seeded_bank.py` | `SeededBankGenerationService` wrapping the persisted question bank. |
+| `services/llm_generation.py` | `SYSTEM_GENERATION_PROMPT` and `LLMQuestionGenerationService` (page chunking, sectional batching, source translation, Gemini → Groq failover, language-drift repair, inter-batch & DB deduplication, shortfall backfill, JSON/LaTeX repair, post-parse MathJax validation). |
+| `services/language_service.py` | Zero-dependency registry of **15 supported languages** (`en`, `gu`, `hi`, `sa`, `mr`, `ur`, `ar`, `fa`, `bn`, `ta`, `te`, `kn`, `ml`, `pa`, `or`; RTL flags for `ur`/`ar`/`fa`), script/marker disambiguation, bilingual headers, `detect_answer_language()` (incl. `hinglish`/`gujlish`), `validate_question_language()`, `compute_translation_stats()`. |
+| `services/latex_validator.py` | Deterministic `sanitize_latex_text()`, `validate_latex_syntax()`, `safe_truncate_latex()`, and `validate_question_latex(use_mathjax=True)` (calls `papers.services.math_renderer.validate_text_math_blocks`). |
+| `services/tier_variant_engine.py` | `TIER_CALIBRATION_PROFILES` for tiers `1–10` (`EASY`/`BEGINNER` 1–3, `MEDIUM`/`INTERMEDIATE` 4–7, `HARD`/`ADVANCED` 8–10), `shuffle_mcq_options()`, `ParaphraseAndInversionService` (batched Groq/Gemini paraphrasing, selective Q↔A inversion, sibling calibration), and combinatorial `VariantPaperBuilder` (1–250 unique sets). |
+| `token_budget.py` | `ModelProfile`, `TokenBudgetReport`, `TokenBudgetManager` with LaTeX/non-ASCII-aware token estimation, sliding-window chunking (handles Hindi danda `।`), and tiered item pruning (`FORMULA`/`DEFINITION`/`SOLVED_EXAMPLE` preserved first). |
+| `duplicate_detector.py` | `DuplicateMatch` and `DuplicateQuestionDetector` (default threshold `0.80`): normalized hash, stemming, Jaccard/overlap/`SequenceMatcher`, bigram & MCQ option similarity. |
+| `exam_orchestrator.py` | Standalone CLI script for end-to-end PDF harvest → 100-mark generation → finalized `Paper`/`PaperVersion` persistence (`python generation/exam_orchestrator.py --target <preset>`). |
 
 ---
 
-## Scope Exclusions
+## LLM Provider Routing & Resilience
 
-Out of scope for this boundary stub:
-- **Multi-book ingestion pipelines**: Vector database indexing and document parsing are reserved for future work.
-- **Live LLM API credentials & prompt engineering**: No external AI provider calls are made in this baseline.
-- **Bloom taxonomy auto-classification**: Cognitive taxonomy tags remain extension slots in `QuestionDraft.metadata`.
+`LLMQuestionGenerationService` reads provider configuration from `settings` (with `os.getenv("GEMINI_API_KEY")` fallback) and delegates model chains, cooldowns, and daily usage telemetry to `core.ai_quota`:
 
-The current interface boundary satisfies all contract prerequisites for future AI integration without destabilizing the validated workflow.
+- **Primary**: Gemini `v1beta/models/{model}:generateContent` (`GEMINI_MODEL_NAME`, default `gemini-3.5-flash-lite`, `temperature=0.2`, `response_mime_type=application/json`). Automatically fails over across ready fallback models (`gemini-3.5-flash-lite`, `gemini-3.5-flash`, `gemini-3.1-flash-lite`, `gemini-3-flash-preview`, `gemini-3.6-flash`, `gemini-3.8-flash`) on HTTP `429`/`503`/timeouts.
+- **Secondary / Failover**: Groq (`GROQ_API_KEY`, default `openai/gpt-oss-120b`; fallback pool `openai/gpt-oss-120b`, `qwen/qwen3.8-27b`, `openai/gpt-oss-20b`), used automatically during Gemini outages or for paraphrasing via `call_paraphrase_provider()`.
+- **LaTeX & JSON Repair**: `_sanitize_json_latex_backslashes()`, `_clean_latex_string()`, and 5-step `_robust_latex_json_repair()` prevent `\text`/`\frac`/`\rightarrow`/`\beta`/`\neq` control-character corruption. Post-parse issues are recorded in draft metadata (`math_validation_issues`, `needs_math_review`).
+- **Cancellation**: Respects `papers.services.job_utils` cooperative cancellation (`sleep_with_cancel`).
+
+---
+
+## Running Tests
+
+```bash
+python manage.py test generation
+```
+
+Test suites (`54` tests across 3 files):
+- `generation/tests.py` (`40` tests)
+- `generation/tests_language_service.py` (`9` tests)
+- `generation/tests_bilingual_generation.py` (`5` tests)
+
+---
+
+## Adding a New Backend
+
+1. Implement a subclass of `QuestionGenerationService` returning `list[QuestionDraft]` (e.g. `generation/services/custom_backend.py`).
+2. Register it in `_BACKENDS` in `generation/factory.py` (or call `register_generation_service()`).
+3. Set `GENERATION_SERVICE_BACKEND=<your_key>` in `.env`.

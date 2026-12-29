@@ -2,368 +2,389 @@
 # Question Generation System — Technical Architecture Reference
 
 > **Read this file first.** This is the quick-reference map of the entire system.
-> For deep details on any area, see `PROJECT_CONTEXT.md` (backend) and `DESIGN_SYSTEM.md` (frontend UI).
-
----
-
-## System Overview
-
-A school platform where:
-- **Teachers** build question papers from a structured question bank and deliver them as online or print tests
-- **Students** sit online tests, submit answers, and view results
-- **School Admins** manage teachers and students within their school
-- **Super Admins** manage all schools and users system-wide
-- **DEO (Data Entry Operators)** ingest new questions into the bank
-- **Validators** review and approve/reject questions before they enter the paper-building pool
+> For deeper context, see [`PROJECT_CONTEXT.md`](PROJECT_CONTEXT.md) (repo conventions & history), [`DESIGN_SYSTEM.md`](DESIGN_SYSTEM.md) (frontend UI), [`generation/README.md`](generation/README.md) (AI generation), and [`document_ai_worker/README.md`](document_ai_worker/README.md) (PDF extraction worker).
 
 ---
 
 ## High-Level Architecture
 
-```
-┌──────────────────────────────────────────────────────────┐
-│                   FRONTEND (Vercel)                      │
-│           React 19 + TypeScript + Vite + Tailwind v4     │
-│                                                          │
-│  ┌─────────────────────────────────────────────────┐    │
-│  │  useBreakpoint() → Desktop | Tablet | Mobile    │    │
-│  │  Every page has 3 responsive implementations    │    │
-│  └─────────────────────────────────────────────────┘    │
-│                        │ Axios (JWT Bearer)               │
-└────────────────────────┼─────────────────────────────────┘
-                         │ HTTPS REST API
-┌────────────────────────┼─────────────────────────────────┐
-│                   BACKEND (TBD host)                     │
-│           Django 6 + DRF + SimpleJWT                     │
-│                                                          │
-│  ┌──────┐ ┌───────┐ ┌─────────┐ ┌────────┐ ┌────────┐  │
-│  │core  │ │schools│ │  users  │ │content │ │papers  │  │
-│  └──────┘ └───────┘ └─────────┘ └────────┘ └────────┘  │
-│                    ┌──────────┐ ┌────────────────────┐  │
-│                    │ attempts │ │    generation      │  │
-│                    └──────────┘ └────────────────────┘  │
-│                        │                                  │
-└────────────────────────┼─────────────────────────────────┘
-                         │
-                 ┌───────────────┐
-                 │  PostgreSQL   │
-                 │ (Neon / Local)│
-                 └───────────────┘
+```text
+┌────────────────────────────────────────────────────────────────┐
+│                      FRONTEND (Vercel)                         │
+│        React 19.2 + TypeScript 6 + Vite 8 + Tailwind v4        │
+│   KaTeX/mhchem · Desktop / Tablet / Mobile responsive views    │
+│                 Axios (JWT Bearer in sessionStorage)           │
+└───────────────────────────────┬────────────────────────────────┘
+                                │ HTTPS REST API
+┌───────────────────────────────▼────────────────────────────────┐
+│                    BACKEND (Render / Gunicorn)                 │
+│     Django 6.0.3 + DRF 3.15 + SimpleJWT + drf-spectacular      │
+│                                                                │
+│  core  ·  schools  ·  users  ·  content  ·  papers  ·  attempts │
+│  generation  ·  content_ingestion  ·  pyq                      │
+│                                                                │
+│  Node.js MathJax SVG Worker (papers/mathjax_worker/render.mjs) │
+└──┬────────────────────┬────────────────────┬───────────────────┘
+   │                    │                    │
+   ▼                    ▼                    ▼
+PostgreSQL (Neon)   Redis (optional)     External Services
++ LocMem fallback   cache backend        • Gemini API (primary) + Groq (failover)
+                                         • Google Drive (diagrams, PYQ visuals, PDFs)
+                                         • GitHub Actions / HF Spaces (document_ai_worker)
+                                         • SMTP / Vercel email bridge (password reset)
 ```
 
 ---
 
-## Backend App Map
+## Backend App Map (9 Local Apps)
 
 | App | Models | Key Responsibility |
 |-----|--------|--------------------|
-| `core` | `AuditLog` | Shared base models (`TimestampedModel`), append-only audit log, `log_action()` helper |
-| `schools` | `School` | Multi-tenancy boundary. Every non-Super-Admin belongs to a School |
-| `users` | `User`, `Capability`, `UserCapability` | Auth, JWT, 12 capabilities, role computation, scoped querysets |
-| `content` | `Book`, `Chapter`, `Topic`, `Question`, `QuestionValidationHistory` | Question bank with full validation workflow (DRAFT→APPROVED) |
-| `papers` | `Paper`, `PaperVersion`, `Delivery` | Paper assembly, immutable versioning, print/online delivery |
-| `attempts` | `Attempt`, `Answer` | Student sittings, auto-grading MCQ, teacher grading descriptive |
-| `generation` | *(no DB models)* | Pluggable generation service interface. Currently wraps `content.filters` |
-| `content_ingestion` | `IngestionJob`, `IngestionJobPage`, `GeminiResultCache` | PDF document upload, queue dispatch, page batch caching, and worker webhook processing |
+| `core` | `TimestampedModel` *(abstract)*, `AuditLog`, `AIModelDailyUsage`, `AIModelQuotaOverride`, `Notification` | Request-ID middleware, audit logging, polling notification center, unified Gemini/Groq quota & cooldown tracking, pagination, throttles, health/readiness probes, smoke test |
+| `schools` | `School`, `ClassSection`, `ClassSubjectTeacher` | Multi-tenancy boundary (`SCHOOL`/`COLLEGE`/`COACHING`/`HYBRID`), school policy toggles (`question_bank_enabled`, `validation_workflow_enabled`, `pyq_analysis_enabled`, `upload_material_enabled`, `exam_security_enabled`), Excel bulk import |
+| `users` | `User`, `Capability`, `UserCapability`, `TierProgressionLog`, `StudentSubjectTier`, `TierRequest` | Auth, JWT rotation/blacklisting, `16` capabilities, explicit role field + computed `role_label`, demo ticket launch, proficiency tiers 1–10, subject tracks, teacher routing, approval-based tier requests |
+| `content` | `Book`, `Chapter`, `Topic`, `Question`, `QuestionValidationHistory`, `QuestionVariant` | Multi-board question bank (`9` question types), full-text search, cached browse endpoints, DEO→Validator workflow (`DRAFT → SUBMITTED → UNDER_VALIDATION → CORRECTION_REQUIRED → APPROVED / REJECTED`) |
+| `papers` | `Paper`, `PaperVersion`, `Delivery`, `PaperGenerationJob`, `PdfInspectionJob`, `PaperExportJob` | Paper assembly, immutable finalized snapshots, async generation/inspection/ZIP export jobs, random versions (shuffle / AI-paraphrase), tiered delivery, custom evaluation papers, MathJax SVG PDF & DOCX exports |
+| `attempts` | `Attempt`, `Answer`, `QuestionRubricCache`, `AnswerGradeCache`, `AutoGradingJob` | Student sittings, negative marking, proctoring analytics, layered deterministic evaluator (Layers 0–2), batched async AI grader (Layers 3–4), batch results hub, `.xlsx` gradebooks, scorecard PDF, approval-based progression |
+| `generation` | *(no DB models)* | Service boundary (`seeded_bank`, `llm`/`gemini`), Gemini→Groq routing, token budget, duplicate detector, 15-language multilingual & bilingual pipeline, LaTeX validator, tier variant engine, `exam_orchestrator.py` |
+| `content_ingestion` | `CanonicalPdfDocument`, `PageFingerprint`, `PdfQuestionPoolItem`, `IngestionJob`, `ExtractedChapter`, `ExtractedPage`, `ExtractedItem`, `GeminiResultCache` | PDF ingestion (≤100 MB, ≤250p), SHA-256 canonical dedup & page fingerprinting, incremental question pooling, Google Drive OAuth2 storage, local/remote extractors, HMAC webhooks, Gemini DB cache |
+| `pyq` | `PastPaperDocument`, `PyqAnalysisReport` | Zero-binary PYQ upload & import, Drive visual asset cropping (max 10/paper), lexical + Gemini semantic clustering, textbook enrichment, report publishing gates, `.docx` summary-notes export |
 
 ---
 
 ## Authorization Model
 
-> **CRITICAL**: There are NO role fields. Role is computed from capabilities.
+Access control uses **atomic capabilities** checked via `user.has_capability("CAP_NAME")` (backend) and `hasCapability("CAP_NAME")` (frontend). Note that `users.User` stores an optional `role` string for UI/profile context and `role_label` is computed for display only — **never** use `role_label` for authorization decisions.
 
-```
-User
- └── UserCapability (grant records)
-       └── Capability (12 fixed names)
+### The 16 Capabilities (`users.models.CapabilityName`)
 
-user.has_capability("CREATE_PAPER")  ← always use this
-user.role_label                      ← display only, never for auth decisions
-```
-
-### The 12 Capabilities
-
-| Capability | Who Has It |
+| Capability | Typical Holders |
 |---|---|
 | `CREATE_SCHOOL` | Super Admin |
 | `CREATE_SCHOOL_ADMIN` | Super Admin |
-| `CREATE_TEACHER` | Super Admin, School Admin |
+| `CREATE_TEACHER` | School Admin *(intentionally omitted from Super Admin defaults)* |
 | `CREATE_STUDENT` | Super Admin, School Admin, Teacher |
-| `GENERATE_SELECT_QUESTIONS` | Teacher |
-| `CREATE_PAPER` | Teacher |
-| `ASSIGN_TEST` | Teacher |
-| `ATTEMPT_TEST` | Student |
-| `VIEW_OWN_RESULT` | Student |
-| `VIEW_SCHOOL_WIDE_CONTROLS` | School Admin |
-| `DATA_ENTRY_OPERATOR` | DEO |
-| `VALIDATOR` | Validator |
+| `GENERATE_SELECT_QUESTIONS` | Super Admin, QBM; optional for Teacher/DEO/Validator when `school.question_bank_enabled=True` |
+| `CREATE_PAPER` | Super Admin, Teacher |
+| `ASSIGN_TEST` | Super Admin, Teacher |
+| `ATTEMPT_TEST` | Super Admin, Student |
+| `VIEW_OWN_RESULT` | Super Admin, Student |
+| `VIEW_SCHOOL_WIDE_CONTROLS` | Super Admin, School Admin |
+| `INGEST_GLOBAL_QUESTIONS` | Super Admin, QBM |
+| `DATA_ENTRY_OPERATOR` | Super Admin, QBM, DEO, Dual DEO+Validator |
+| `VALIDATOR` | Super Admin, QBM, Validator, Dual DEO+Validator |
+| `UPLOAD_STUDY_MATERIAL` | Super Admin; school-policy managed for Teachers/Students/Admins |
+| `VIEW_PYQ_INSIGHTS` | Super Admin; school-policy managed (`/api/schools/{id}/pyq-policy/`) for Teachers/Students |
+| `MANAGE_PYQ_PAPERS` | Super Admin; school-policy managed (`/api/schools/{id}/pyq-policy/`) for Teachers |
+
+> **Note**: `VIEW_PYQ_INSIGHTS` and `MANAGE_PYQ_PAPERS` are intentionally absent from `UserViewSet.ROLE_ALLOWED_CAPABILITIES` for non-Super-Admin roles; manage them via `/api/schools/{id}/pyq-policy/`. Also, `Super Admin` defaults grant 15 of the 16 capabilities (excluding `CREATE_TEACHER`).
 
 ---
 
-## API Endpoint Map (Quick Reference)
+## API Endpoint Map
 
-### Auth
+Interactive OpenAPI docs are served at `/api/docs/` and `/api/redoc/` (schema at `/api/schema/`).
+
+### Health, Core & Notifications (`core/`)
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/api/auth/login/` | Returns access + refresh JWT |
-| POST | `/api/auth/logout/` | Blacklists refresh token |
-| GET | `/api/auth/me/` | Current user profile + capabilities |
-| POST | `/api/auth/token/refresh/` | Rotate access token |
-| POST | `/api/auth/password-reset/` | Send reset email |
-| POST | `/api/auth/password-reset/confirm/` | Confirm with token |
+| GET | `/`, `/healthz/`, `/readyz/` | API root and platform liveness/readiness probes |
+| GET | `/api/health/` | Liveness (`?deep=true` for readiness) |
+| GET | `/api/health/readiness/` | Deep probe (DB latency, cache, disk, generation/AI config) |
+| GET | `/api/audit-logs/` | Super Admin; filters: `category`, `action`, `search` |
+| GET | `/api/benchmark-results/` | Super Admin (`CREATE_SCHOOL`); reads `benchmark_results/progress_state.json` |
+| GET, PATCH | `/api/ai-quota/` | Super Admin; Gemini/Groq usage, overrides, `reset_cooldowns`, `reset_today` |
+| GET | `/api/notifications/` | `?tab=all\|unread&limit=30` (Super Admins receive none) |
+| GET | `/api/notifications/unread-count/` | Unread badge count |
+| POST | `/api/notifications/{id}/read/` | Mark single notification read |
+| POST | `/api/notifications/mark-all-read/` | Mark all read |
+| POST | `/api/notifications/auto-read/` | Route/target-based auto-read |
 
-### Users
+### Auth & Users (`users/`)
 | Method | Path | Notes |
 |---|---|---|
-| GET/POST | `/api/users/` | Scoped by school/created_by |
-| PATCH | `/api/users/{id}/` | Update user |
-| POST/DELETE | `/api/users/{id}/permissions/` | Grant/revoke capability (Super Admin only) |
+| POST | `/api/auth/login/`, `/api/auth/logout/`, `/api/auth/token/refresh/` | JWT issuance, blacklist logout, rotation |
+| GET, PATCH | `/api/auth/me/` | Current profile + capabilities |
+| POST | `/api/auth/change-password/` | Authenticated password change (`min_length=8` in serializer) |
+| POST | `/api/auth/password-reset/request/`, `/api/auth/password-reset/confirm/` | SMTP or Vercel email bridge fallback |
+| POST | `/api/auth/demo-ticket/`, `/api/auth/demo-consume/` | Signed 60s single-use demo persona launch |
+| GET, POST | `/api/users/` | Scoped user list/create (standalone `school_admin` blocked) |
+| GET | `/api/users/stats/` | Scoped user counts |
+| GET, PATCH | `/api/users/{id}/` | Retrieve/update user within scope |
+| POST | `/api/users/{id}/permissions/` | Grant capability (`CREATE_SCHOOL_ADMIN`) |
+| DELETE | `/api/users/{id}/permissions/{capability}/` | Revoke capability (`CREATE_SCHOOL_ADMIN`) |
+| GET | `/api/users/tiers/` | Tier definitions (1–10) & metadata |
+| POST | `/api/users/bulk-tier/`, `/api/users/{id}/toggle-tier-lock/` | Bulk tier update & lock toggle |
+| GET | `/api/users/my-subject-tiers/` | Student's per-subject tier tracks |
+| POST | `/api/users/subject-tiers/assign/` | Assign/update subject tier |
+| GET | `/api/users/{id}/progression-history/` | `TierProgressionLog` history |
+| GET, POST | `/api/users/tier-requests/` | List/create `TierRequest` (teacher-scoped on GET) |
+| GET | `/api/users/tier-requests/eligible-subjects/` | Student eligible subjects |
+| GET | `/api/users/tier-requests/{id}/` | Request detail |
+| POST | `/api/users/tier-requests/{id}/{decide,allow-exam,attach-delivery,cancel}/` | Request workflow actions |
 
-### Content
+### Schools, Classes & Bulk Import (`schools/`)
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/books/` | Active books |
-| GET | `/api/chapters/?book_id=` | Filter by book |
-| GET | `/api/topics/?chapter_id=` | Filter by chapter |
-| GET | `/api/questions/` | All filters combinable (topic, difficulty, type, level, marks) |
-| POST | `/api/questions/{id}/validate/` | Validator: APPROVE / SEND_FOR_CORRECTION / REJECT |
-| PATCH | `/api/questions/{id}/validator-metadata/` | Validator: edit topics/difficulty/marks only |
-| POST | `/api/questions/{id}/resubmit/` | DEO: edit & resubmit after correction request |
-| GET | `/api/questions/validation-queue/` | Validator queue (filterable) |
-| GET | `/api/questions/{id}/validation-history/` | Chronological audit log |
+| GET, POST, PATCH, DELETE | `/api/schools/`, `/api/schools/{id}/` | Tenant CRUD (create requires atomic `admin` payload) |
+| GET, POST | `/api/schools/{id}/upload-policy/` | Bulk `UPLOAD_STUDY_MATERIAL` policy (Super Admin) |
+| GET, POST | `/api/schools/{id}/pyq-policy/` | PYQ audience policy (`NONE`/`TEACHERS`/`STUDENTS`/`BOTH`) |
+| GET, POST | `/api/schools/{id}/feature-policy/` | `upload_material_enabled`, `exam_security_enabled` |
+| GET, POST, PATCH, DELETE | `/api/schools/classes/`, `/api/schools/classes/{id}/` | `ClassSection` CRUD |
+| GET, POST, DELETE | `/api/schools/classes/{id}/subject-teachers/` | `ClassSubjectTeacher` assignments |
+| GET | `/api/schools/classes/{id}/students/` | Roster for a class section |
+| GET | `/api/schools/classes/my-assignments/` | Teacher's assigned classes/subjects |
+| GET | `/api/schools/import/template/?type=student\|teacher` | Download Excel template |
+| GET | `/api/schools/import/capacity/?school_id=` | Remaining student/teacher seat capacity |
+| POST | `/api/schools/import/students/`, `/api/schools/import/teachers/` | Multipart `.xlsx` bulk import |
 
-### Papers & Delivery
+### Content & Validation Workflow (`content/`)
 | Method | Path | Notes |
 |---|---|---|
-| GET/POST | `/api/papers/` | Scoped by role |
-| GET | `/api/papers/{id}/` | Paper detail + version summaries |
-| POST | `/api/papers/{id}/select-questions/` | Preview candidates (no persistence) |
-| GET/POST | `/api/papers/{id}/versions/` | List / create version |
-| GET | `/api/papers/{id}/versions/{vid}/` | Full snapshot |
-| POST | `/api/papers/{id}/versions/{vid}/finalize/` | Lock version for delivery |
-| POST | `/api/papers/{id}/versions/{vid}/clone/` | Create Version B |
-| POST | `/api/papers/{id}/versions/{vid}/deliver/` | Create Delivery (PRINT or ONLINE) |
-| GET | `/api/papers/{id}/versions/{vid}/print/` | Print layout |
+| GET | `/api/boards/`, `/api/books/?board=`, `/api/chapters/?book_id=`, `/api/topics/?chapter_id=` | Signal-invalidated cached curriculum tree (600s) |
+| GET | `/api/questions/` | Combinable filters, FTS with `icontains` fallback, optional pagination |
+| GET | `/api/questions/stats/` | Question bank stats (cached 120s) |
+| GET | `/api/questions/validation-queue/` | Filterable queue (`?status=ALL` supported) |
+| POST | `/api/questions/ingest/` | Create/submit question (DEO / QBM) |
+| GET, PATCH, DELETE | `/api/questions/{id}/` | Detail/edit (validator content edits blocked with 403) |
+| POST | `/api/questions/{id}/variants/` | Create question variant |
+| POST | `/api/questions/{id}/validate/` | `APPROVE` / `SEND_FOR_CORRECTION` / `REJECT` |
+| PATCH | `/api/questions/{id}/validator-metadata/` | Validator edits metadata only (cascades difficulty to variants) |
+| POST | `/api/questions/{id}/resubmit/` | DEO edit & resubmit (`revision++`) |
+| GET | `/api/questions/{id}/validation-history/` | Chronological `QuestionValidationHistory` |
 
-### Deliveries & Attempts
+### Papers, Versioning, Delivery & Exports (`papers/`)
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/deliveries/` | Student: assigned; Teacher: created |
-| GET | `/api/deliveries/{id}/` | Detail + `my_attempt` for student |
-| GET | `/api/deliveries/{id}/start/` | Start or resume attempt |
-| GET | `/api/deliveries/{id}/results/` | Teacher results roster |
+| GET, POST, PATCH, DELETE | `/api/papers/`, `/api/papers/{id}/` | Paper shell CRUD |
+| GET | `/api/papers/{id}/language-report/` | Language & bilingual coverage report |
+| POST | `/api/papers/{id}/select-questions/` | Preview/generate candidates via `generation` service |
+| POST | `/api/papers/inspect-pdf/`, `/api/papers/inspect-pdf-async/` | Sync or RAM-safe async PDF inspection |
+| GET / POST | `/api/papers/inspect-jobs/{job_id}/`, `.../cancel/` | Poll/cancel `PdfInspectionJob` |
+| GET | `/api/papers/diagram-asset/{figure_id}/` | Serve diagram asset |
+| POST | `/api/papers/custom-diagram-upload/` | Upload diagram (≤10 MB, PNG/JPG/WebP/SVG) |
+| GET | `/api/papers/all-tier-questions/` | Browse bank + school version questions across tiers 1–10 |
+| POST | `/api/papers/custom-evaluation-paper/` | Create custom eval paper + delivery + optional `TierRequest` link |
+| POST | `/api/papers/{id}/generate-async/`, `.../generate-tiered-async/` | Start async single or tiered generation |
+| GET / POST | `/api/papers/{id}/generation-jobs/{job_id}/`, `.../cancel/` | Poll/cancel `PaperGenerationJob` |
+| GET, POST | `/api/papers/{id}/versions/`, `/api/papers/{id}/versions/{vid}/` | Create/inspect `PaperVersion` |
+| POST | `/api/papers/{id}/versions/{vid}/finalize/`, `/api/papers/{id}/finalize-all/` | Lock snapshot(s) |
+| POST | `/api/papers/{id}/versions/{vid}/clone/` | Clone alternate version |
+| POST | `/api/papers/{id}/versions/{vid}/deliver/` | Deliver `PRINT` or `ONLINE` |
+| GET | `/api/papers/{id}/versions/{vid}/print/`, `.../answer-key/` | Structured paper & answer key JSON |
+| GET | `/api/papers/{id}/versions/{vid}/export-pdf/`, `.../export-docx/` | MathJax SVG PDF & Word DOCX downloads |
+| GET | `/api/papers/{id}/tier-coverage/` | Tier coverage, rosters & opt-outs |
+| POST | `/api/papers/{id}/deliver-tiered/` | Tier-locked random dispatch (`batch_id`) |
+| POST | `/api/papers/{id}/create-random-versions/`, `.../deliver-random-versions/` | Untiered shuffled / AI-paraphrased sets |
+| GET | `/api/papers/{id}/export-tiered-zip/` | Sync ZIP export |
+| POST / GET | `/api/papers/{id}/export-pack-async/`, `.../export-jobs/{job_id}/`, `.../cancel/`, `.../download/` | Async disk-backed ZIP print-pack |
+| GET | `/api/papers/{id}/delivery-summary/` | Paper delivery summary |
+| GET | `/api/deliveries/`, `/api/deliveries/{id}/` | Scoped deliveries (`my_attempt` for students) |
+
+### Attempts, Batch Results & Grading (`attempts/`)
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/deliveries/grouped/` | Paginated grouped deliveries (batches) |
+| GET | `/api/deliveries/batch/{batch_id}/results/`, `.../export-gradebook/` | Unified Batch Results Hub & multi-sheet `.xlsx` |
+| GET | `/api/deliveries/{id}/exam-overview/` | Shared section & instruction metadata |
+| GET | `/api/deliveries/{id}/start/` | Start or resume online attempt |
+| GET | `/api/deliveries/{id}/results/`, `.../export-gradebook/`, `.../proctoring-report/` | Single-delivery roster, `.xlsx`, integrity analytics |
+| POST | `/api/deliveries/{id}/batch-evaluate/` | Trigger batch AI evaluation across delivery |
 | PATCH | `/api/attempts/{id}/answers/{qid}/` | Incremental auto-save |
-| POST | `/api/attempts/{id}/submit/` | Submit + auto-grade MCQ |
-| GET | `/api/attempts/{id}/result/` | Student/teacher result view |
-| POST | `/api/attempts/{id}/answers/{qid}/grade/` | Teacher grades descriptive answer |
+| POST | `/api/attempts/{id}/submit/` | Submit + Layers 0–2 deterministic grade + enqueue AI grader |
+| POST | `/api/attempts/{id}/proctoring-warning/` | Log proctoring violation |
+| GET | `/api/attempts/{id}/result/` | Student/teacher result view (self-heals stuck AI jobs) |
+| GET | `/api/attempts/{id}/download-scorecard/` | Official Student Scorecard PDF |
+| POST | `/api/attempts/{id}/answers/{qid}/grade/` | Manual grade / override (clears negative deduction, records calibration example) |
+| POST | `/api/attempts/{id}/accept-ai-grades/`, `.../rerun-ai-grade/` | Accept or re-queue AI grading |
 
-### Document Ingestion
+### Document Ingestion (`content_ingestion/`)
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/api/ingest/jobs/` | Upload PDF (multipart/form-data), enforces 100MB / 250-page limits |
-| GET | `/api/ingest/jobs/{id}/` | Poll job status, progress %, and completed page numbers |
-| POST | `/api/ingest/webhook/` | HMAC-signed worker webhook: `BATCH_PAGES`, `PROGRESS`, `GET_RESUME_STATE`, `COMPLETED`, `FAILED` |
-| POST | `/api/ingest/cache/gemini/` | Read/write persistent Gemini transcription cache in Neon database |
+| GET, POST | `/api/ingest/jobs/` | List / upload PDF (≤100 MB, ≤250p) |
+| POST | `/api/ingest/jobs/enqueue-all/` | Enqueue pending jobs |
+| GET, DELETE | `/api/ingest/jobs/{id}/` | Job status, progress, completed pages |
+| POST | `/api/ingest/jobs/{id}/{reset,enqueue,process-chunk}/` | Reset, dispatch, or local chunk execution |
+| GET | `/api/ingest/jobs/{id}/source-pdf/` | Stream source PDF (signed token or uploader) |
+| POST | `/api/ingest/jobs/{id}/webhook/` | HMAC-SHA256 signed callback (`GET_RESUME_STATE`, `PROGRESS`, `BATCH_PAGES`, `FAILED`, completion) |
+| GET | `/api/ingest/jobs/{id}/pages/`, `.../export-json/` | Extracted pages & full JSON export |
+| GET | `/api/ingest/items/` | Extracted learning items |
+| GET, POST | `/api/ingest/cache/gemini/` | DB-persisted Gemini cache *(currently unauthenticated — see Security Notes)* |
 
----
-
-## Frontend Page Map
-
-### Desktop Pages (`src/pages/`)
-| Route | Page | Capability Guard |
+### PYQ Insights (`pyq/`)
+| Method | Path | Notes |
 |---|---|---|
-| `/login` | `LoginPage` | None |
-| `/reset-password` | `ResetPasswordPage` | None |
-| `/` | Redirects to dashboard | — |
-| `/dashboard/super-admin` | `SuperAdminDashboard` | `CREATE_SCHOOL` |
-| `/dashboard/school-admin` | `SchoolAdminDashboard` | `VIEW_SCHOOL_WIDE_CONTROLS` |
-| `/dashboard/teacher` | `TeacherDashboard` | `CREATE_PAPER` |
-| `/dashboard/student` | `StudentDashboard` | `ATTEMPT_TEST` |
-| `/dashboard/qbm` | `QBMDashboard` | `INGEST_GLOBAL_QUESTIONS` or `DATA_ENTRY_OPERATOR` or `VALIDATOR` |
-| `/papers/new` | `PaperSetupPage` | `CREATE_PAPER` |
-| `/papers/:id` | `PaperDetailPage` | `CREATE_PAPER` |
-| `/papers/:id/configure` | `PaperConfigurePage` | `CREATE_PAPER` |
-| `/papers/:id/review` | `QuestionReviewPage` | `CREATE_PAPER` |
-| `/papers/:id/versions/:vid` | `VersionDetailPage` | `CREATE_PAPER` |
-| `/papers/:id/versions/:vid/deliver` | `DeliveryPage` | `ASSIGN_TEST` |
-| `/papers/:id/versions/:vid/print` | `PrintViewPage` | `CREATE_PAPER` |
-| `/deliveries/:id/attempt` | `TestAttemptPage` | `ATTEMPT_TEST` |
-| `/deliveries/:id/results` | `ResultsRosterPage` | `ASSIGN_TEST` or `CREATE_PAPER` |
-| `/attempts/:id/grade` | `GradeAttemptPage` | `ASSIGN_TEST` or `CREATE_PAPER` |
-| `/attempts/:id/result` | `ResultPage` | `VIEW_OWN_RESULT` or `ASSIGN_TEST` |
-| `/profile` | `ProfilePage` | None (authenticated) |
-
-> Each page above has **Mobile** and **Tablet** counterparts in `pages/mobile/` and `pages/tablet/`.
+| GET | `/api/pyq/papers/`, `/api/pyq/papers/{id}/` | List / detail / delete past papers |
+| POST | `/api/pyq/papers/upload-batch/` | Zero-storage upload (≤10 files × 25 MB, `combine_images`, `is_global`) |
+| POST | `/api/pyq/papers/import-version/` | Import finalized `PaperVersion` |
+| DELETE | `/api/pyq/papers/{id}/visuals/{asset_id}/` | Delete Drive visual asset & sync reports |
+| GET | `/api/pyq/reports/`, `/api/pyq/reports/{id}/` | List / detail / update / delete reports |
+| POST | `/api/pyq/reports/analyze/` | Run lexical + Gemini clustering & textbook enrichment |
+| GET | `/api/pyq/reports/{id}/export-docx/` | Export A4 `.docx` summary notes |
 
 ---
 
-## Data Flow: Teacher Creates & Delivers a Paper
+## Frontend Route Map (`frontend/src/routes.tsx`)
 
+All routes are lazy-loaded via `React.lazy`. Each major page has desktop, tablet (`pages/tablet/`), and mobile (`pages/mobile/`) counterparts selected via `useBreakpoint()`.
+
+| Route | Guard | Purpose |
+|---|---|---|
+| `/login`, `/reset-password`, `/demo/launch` | Public | Auth & signed demo ticket consumer |
+| `/` | Authenticated | Capability-based redirect to role dashboard |
+| `/dashboard/super-admin` | `CREATE_SCHOOL` | Schools, policies, users, audit logs, AI quota |
+| `/superadmin/benchmark-results`, `/benchmark-results` | `CREATE_SCHOOL` | SLM benchmarks *(nav link gated by `SHOW_SLM_BENCHMARKS_UI=false`)* |
+| `/dashboard/school-admin` | `VIEW_SCHOOL_WIDE_CONTROLS` | School staff, classes, bulk imports, PYQ policy |
+| `/dashboard/teacher` | `CREATE_PAPER` | Papers, deliveries, my class, results |
+| `/dashboard/student` | `ATTEMPT_TEST` | Assigned exams, results, proficiency tracks |
+| `/dashboard/qbm` | `INGEST_GLOBAL_QUESTIONS \| DATA_ENTRY_OPERATOR \| VALIDATOR` | Question bank management hub |
+| `/qbm/my-submissions` | `DATA_ENTRY_OPERATOR` | DEO submissions & resubmissions |
+| `/qbm/validation-queue` | `VALIDATOR` | Validator review queue |
+| `/papers/new`, `/papers/:id`, `/papers/:id/configure`, `/papers/:id/review` | `CREATE_PAPER` | Paper creation, PDF/bank config & question review |
+| `/papers/:id/versions/:versionId`, `.../print` | `CREATE_PAPER` | Snapshot viewer, finalize/clone, print/PDF/DOCX |
+| `/papers/:id/versions/:versionId/deliver`, `/papers/:id/deliver-tiered` | `ASSIGN_TEST` | Online/print & tier-locked delivery |
+| `/deliveries/:id/attempt` | `ATTEMPT_TEST` | Online exam sitting (countdown, auto-save, proctoring) |
+| `/deliveries/batch/:batchId/results`, `/deliveries/:id/results` | `ASSIGN_TEST \| CREATE_PAPER \| VIEW_SCHOOL_WIDE_CONTROLS` | Unified batch & single results rosters |
+| `/attempts/:id/grade` | `ASSIGN_TEST \| CREATE_PAPER \| VIEW_SCHOOL_WIDE_CONTROLS` | Manual/AI-assisted grading & navigation |
+| `/attempts/:id/result` | `VIEW_OWN_RESULT \| ASSIGN_TEST \| CREATE_PAPER \| VIEW_SCHOOL_WIDE_CONTROLS` | Result breakdown & scorecard download |
+| `/dataset-ingestion` | `UPLOAD_STUDY_MATERIAL \| CREATE_SCHOOL` (+ policy guard) | PDF ingestion console |
+| `/pyq-insights` | `VIEW_PYQ_INSIGHTS \| MANAGE_PYQ_PAPERS \| CREATE_SCHOOL` | Past paper analysis & reports |
+| `/my-levels` | `ATTEMPT_TEST` | Student subject tier tracks & requests |
+| `/tier-requests`, `/papers/custom-eval` | Teacher-only + `CREATE_PAPER \| ASSIGN_TEST` | Review tier requests & build custom eval papers |
+| `/profile` | Authenticated | Profile, password, capabilities, sign-out |
+
+---
+
+## Core Data Flows
+
+### 1. Layered Answer Evaluation & AI Grading
+```text
+POST /api/attempts/{id}/submit/
+  ├─► Layer 0: Blank / unanswered check
+  ├─► Layer 1: Rule engine (MCQ/T-F/MSQ/Match/NUMERICAL unit-conv/chemical eq/fuzzy text)
+  ├─► Layer 2: AST-sandboxed multi-point math equivalence (regional digits supported)
+  └─► Unresolved descriptive answers → enqueue AutoGradingJob (DB-backed worker)
+        ├─► Check AnswerGradeCache (question_hash, response_hash)
+        ├─► Layers 3–4: Batched rubric-first AI grader (Gemini → Groq failover, injection shield)
+        ├─► Confidence < 0.75 → AI_NEEDS_REVIEW
+        └─► Teacher override → clears negative_deduction + records calibration example
 ```
-1. Teacher → POST /api/papers/           → Paper (DRAFT)
-2. Teacher → POST /api/papers/:id/select-questions/ → Preview questions (no DB write)
-3. Teacher → POST /api/papers/:id/versions/        → PaperVersion (DRAFT, snapshot stored)
-4. Teacher → POST /api/papers/:id/versions/:vid/finalize/ → PaperVersion (FINALIZED)
-5. Teacher → POST /api/papers/:id/versions/:vid/deliver/  → Delivery (ONLINE, students assigned)
-6. Student → GET  /api/deliveries/:id/start/       → Attempt created (IN_PROGRESS)
-7. Student → PATCH /api/attempts/:id/answers/:qid/ → Answer saved (auto-save)
-8. Student → POST  /api/attempts/:id/submit/       → MCQ auto-graded, SUBMITTED
-9. Teacher → POST  /api/attempts/:id/answers/:qid/grade/ → Descriptive graded, EVALUATED
-10. Student → GET  /api/attempts/:id/result/       → View final score
+
+### 2. Document Ingestion & Worker Flow
+```text
+Upload PDF (≤100 MB, ≤250p) → POST /api/ingest/jobs/
+  ├─► SHA-256 check → CanonicalPdfDocument / PageFingerprint reuse
+  ├─► Queue guard: MAX_CONCURRENT_DISPATCHES=2 (excess jobs stay PENDING)
+  ├─► Dispatch: GitHub Actions (workflow_dispatch on DISPATCH_REF; 422 fallback to repository_dispatch)
+  │             OR HF Spaces Docker (DOCUMENT_AI_MICROSERVICE_URL)
+  └─► Worker (document_ai_worker/cli_extractor.py)
+        ├─► GET_RESUME_STATE → extracts only missing pages
+        ├─► Docling / TextbookPipeline / HandwritingPipeline + legacy Indic AST font engine
+        ├─► Uploads diagrams to Google Drive (parallel threads)
+        └─► Streams BATCH_PAGES (chunks of 15) & final HMAC-SHA256 webhook (8 retries, ~165s wait)
+```
+
+### 3. Approval-Based Subject Tier Progression
+```text
+Attempt evaluated (single-subject paper)
+  └─► attempts.progression.evaluate_student_progression()
+        ├─► Updates streaks & EWMA rolling average on StudentSubjectTier (never auto-changes tier!)
+        ├─► Flags eligible_for_upgrade / eligible_for_downgrade / support_flag
+        └─► Student submits TierRequest → routed to subject teacher → optional custom eval paper → teacher decision
 ```
 
 ---
 
-## Data Flow: DEO → Validator → Approved Question Bank
+## Key Design Rules & Security Notes
 
-```
-1. DEO      → POST /api/questions/               → Question (DRAFT)
-2. DEO      → PATCH /api/questions/:id/          → Question status: SUBMITTED
-3. Validator → GET  /api/questions/validation-queue/ → See queue
-4. Validator → POST /api/questions/:id/validate/ → APPROVE / SEND_FOR_CORRECTION / REJECT
-   If CORRECTION_REQUIRED:
-5. DEO      → POST /api/questions/:id/resubmit/  → Back to SUBMITTED (revision++)
-   Repeat 4-5 as needed until APPROVED
-6. APPROVED questions enter the paper-building pool (when school validation_workflow_enabled=True)
-```
-
----
-
-## Document Ingestion & Document AI Worker Subsystem
-
-```
-┌─────────────────┐       Upload PDF (≤100MB, ≤250p)      ┌─────────────────────────┐
-│ Teacher / Admin ├──────────────────────────────────────►│  Django Backend (Render)│
-└─────────────────┘                                       │    content_ingestion    │
-                                                          └───────────┬─────────────┘
-                                                                      │ Dispatches job
-                                                                      ▼ (Guard: max 2 concurrent)
-                                                          ┌─────────────────────────┐
-                                                          │ GitHub Actions Runner / │
-                                                          │  Ephemeral Docker Pod   │
-                                                          │   (document_ai_worker)  │
-                                                          └───────────┬─────────────┘
-                                                                      │
-                ┌─────────────────────────────────────────────────────┼──────────────────────────────────┐
-                ▼                                                     ▼                                  ▼
-      [Document Classifier]                                 [Extraction Engines]               [Gemini Client]
-- Rules + heuristic signals                          - TextbookPipeline (column order,       - Singleton instance
-- Categories: FULL_BOOK, SINGLE_CHAPTER,               header/footer suppression,            - gemini-3.8-flash default
-  NEWSPAPER, HANDWRITTEN_NOTES,                        diagrams with ≥60px filter)           - Strict JSON schema, temp 0
-  WORKSHEET_OR_EXAM, MAGAZINE                        - LegacyFontConverter (Chanakya/        - Rate limit (2/s), backoff
-                                                       KrutiDev → clean Unicode Hindi)       - GEMINI_CALL_CAP = 20
-                                                     - TocExtractor (Bookmarks → Gemini →    - Cache in Neon DB via API
-                                                       Regex fallback; offset calibration;   - Privacy notice: Google free
-                                                       behind TOC_V2_ENABLED flag)             tier may use data for training
-                                                     - HandwritingPipeline (Vision AI OCR)
-                │                                                     │                                  │
-                └─────────────────────────────────────────────────────┼──────────────────────────────────┘
-                                                                      │
-                                                                      ▼ Batch every 15 pages / retrying webhook
-                                                          ┌─────────────────────────┐
-                                                          │  Webhook / Batch Pages  │
-                                                          │  (Cold-start resilient) │
-                                                          └───────────┬─────────────┘
-                                                                      │
-                                                                      ▼ Stored in Neon PostgreSQL
-                                                          ┌─────────────────────────┐
-                                                          │ IngestionJobPage Cache  │
-                                                          │ (Resumes on crash/retry)│
-                                                          └─────────────────────────┘
-```
-
-### Ingestion Safety, Privacy & Resilience
-1. **Runner Minute Protection**: `MAX_CONCURRENT_DISPATCHES = 2` holds excess jobs as `PENDING`, preventing Actions quota exhaustion.
-2. **Cold-Start Resilience**: The worker retries webhooks up to 8 times with progressive backoff (delays: 5s, 10s, 15s, 20s, 25s, 30s, 30s, 30s = ~165s max tolerance) to gracefully wait for Render free-tier instances to spin up from sleep (~60s).
-3. **Crash Resumption**: Worker queries `GET_RESUME_STATE` before extracting, and streams pages in batches of 15 (`BATCH_PAGES`). If an ephemeral runner dies, a restarted runner resumes immediately from the last saved page without repeating work or burning LLM calls.
-4. **LLM Cost & Quota Protection**: `GeminiClient` enforces a hard cap of 20 calls per job (`GEMINI_CALL_CAP`), rate-limits to 2 req/sec, and retries 429/5xx errors with jitter. If quota is exhausted or the API key is missing, affected pages are flagged `needs_review=True` while the job successfully finishes.
-5. **Data Privacy Disclosure**: Google's free API tier terms allow Google to use submitted prompts and outputs for model training. Teachers and administrators must be notified before uploading student-identifiable material.
+1. **Capability-first authz** — always call `has_capability()` / `hasCapability()`, never branch on `role_label`.
+2. **Immutable finalized snapshots** — once `PaperVersion.status == FINALIZED`, never mutate `question_snapshot`.
+3. **Approved question gate** — when `School.validation_workflow_enabled=True`, only `APPROVED` questions enter paper selection.
+4. **Generation service boundary** — keep LLM/bank generation logic inside `generation/`; resolve via `generation.factory.get_generation_service()`.
+5. **Scoped querysets & audit logging** — enforce tenant scoping and log state changes with `core.audit.log_action()`.
+6. **Super Admins never receive notifications** — enforced in `core/notifications.py` and `NotificationContext.tsx`.
+7. **Known gaps to keep in mind**:
+   - `POST/GET /api/ingest/cache/gemini/` currently has `authentication_classes=[]` and `permission_classes=[]`.
+   - `frontend/api/send-email.js` contains hardcoded fallback credentials; rely on env vars in production and remove hardcoded fallbacks.
+   - `document_ai_worker/cli_extractor.py` imports `re` inside `download_file()` rather than module scope, which affects the Gemini rescue block when triggered.
+   - `document_ai_worker/engine/document_classifier.py` defaults `GEMINI_MODEL` to `gemini-2.0-flash`, while `gemini_client.py` defaults to `gemini-3.8-flash` and `settings/base.py` defaults `GEMINI_MODEL_NAME` to `gemini-3.5-flash-lite`.
 
 ---
 
-## Key Design Rules (Must Not Break)
-
-1. **No role fields** — use `has_capability()` everywhere, never `role_label` for logic
-2. **PaperVersion is immutable once FINALIZED** — never mutate the `question_snapshot`
-3. **Approved question gate** — when `School.validation_workflow_enabled=True`, only `APPROVED` questions can be used in papers
-4. **Generation service boundary** — do NOT add question generation logic to `papers` or `content` apps. All generation goes through `generation.factory.get_generation_service()`
-5. **Scoped querysets** — all user-facing querysets must go through `ScopedUserQuerysetMixin` or equivalent scope filter
-6. **Audit logging** — every state-changing action must call `log_action(user, "domain.verb", target)`
-7. **Motion tokens** — frontend animations must only use values from `src/lib/motion.ts`, never inline
-
----
-
-## Environment Variables (Quick Reference)
+## Environment Variables Reference
 
 ```env
-# Django
+# Django core
 SECRET_KEY=
 DEBUG=False
 ALLOWED_HOSTS=yourdomain.com
 DATABASE_URL=postgres://...
+CONN_MAX_AGE=60
+CONN_HEALTH_CHECKS=True
+DB_CONNECT_TIMEOUT=10
+REDIS_URL=
+CACHE_TIMEOUT=300
+LOG_LEVEL=INFO
+FRONTEND_URL=https://question-gen-alpha.vercel.app
+CORS_ALLOWED_ORIGINS=https://question-gen-alpha.vercel.app
 
-# Email (for password reset)
+# Throttling
+THROTTLE_ANON_RATE=120/minute
+THROTTLE_USER_RATE=1200/minute
+THROTTLE_AUTH_RATE=15/minute
+THROTTLE_EXAM_SUBMIT_RATE=10/minute
+
+# Generation & AI providers
+GENERATION_SERVICE_BACKEND=seeded_bank
+GEMINI_API_KEY=
+GEMINI_MODEL_NAME=gemini-3.5-flash-lite
+GROQ_API_KEY=
+GROQ_MODEL_NAME=openai/gpt-oss-120b
+DISABLE_MATHJAX_SVG=0
+
+# Email (password reset; console backend used if unset)
 EMAIL_HOST=smtp.gmail.com
 EMAIL_PORT=587
 EMAIL_USE_TLS=True
-EMAIL_HOST_USER=noreply@company.com
-EMAIL_HOST_PASSWORD=app-password-here
-DEFAULT_FROM_EMAIL=noreply@company.com
+EMAIL_HOST_USER=
+EMAIL_HOST_PASSWORD=
+DEFAULT_FROM_EMAIL=noreply@questiongen.local
 
-# Frontend URL (for reset links)
-FRONTEND_URL=https://yourapp.vercel.app
-
-# Generation backend
-GENERATION_SERVICE_BACKEND=seeded_bank
-
-# Document Ingestion & AI Worker
-INGESTION_WEBHOOK_SECRET=your-secure-webhook-hmac-secret
+# Document Ingestion, Drive & Worker
+DOCUMENT_EXTRACTOR_BACKEND=auto
+DOCUMENT_AI_MICROSERVICE_URL=
+GOOGLE_DRIVE_FOLDER_ID=
+GOOGLE_DRIVE_USER_TOKEN_FILE=google_drive_token.json
+GOOGLE_DRIVE_USER_TOKEN_JSON=
+STORE_DIAGRAMS_LOCAL=False
+GITHUB_DISPATCH_TOKEN=
+GITHUB_DISPATCH_REPO=queraai/QuestionGen
+DISPATCH_REF=main
+BACKEND_BASE_URL=https://your-backend.onrender.com
+INGESTION_WEBHOOK_SECRET=
 MAX_CONCURRENT_DISPATCHES=2
-TOC_V2_ENABLED=false
-GEMINI_API_KEY=your-gemini-api-key
-GEMINI_MODEL=gemini-3.8-flash
-GEMINI_CALL_CAP=20
-```
+LEGACY_REVIEW_REQUIRED=True
+TOC_V2_ENABLED=False
 
-```env
-# Frontend (.env in frontend/)
-VITE_API_BASE_URL=https://your-django-backend.com
+# Frontend (frontend/.env)
+VITE_API_BASE_URL=https://your-backend.onrender.com
 ```
 
 ---
 
-## Test Suites
+## Test Suites Summary
 
-| File / Command | Count | Covers |
-|---|---|---|
-| `users/tests.py` | — | Auth, capabilities, scoping |
-| `papers/tests.py` | 16 | Paper, version, delivery, clone, finalize |
-| `attempts/tests.py` | 16 | Attempt, auto-grade, teacher grade, result |
-| `generation/tests.py` | 12 | Service interface, seeded bank, factory |
-| `content/test_validation_workflow.py` | 9 | State machine, DEO/Validator, gate enforcement |
-| `content_ingestion/tests.py` | 8 | Job upload, limits, HMAC webhooks, batching, Gemini cache |
-| `eval/test_harness.py` | 10 | Classifier, metrics, confusion matrix, regression guard |
-| `eval/test_legacy_font_lines.py` | 12 | Walkman-Chanakya & KrutiDev Hindi font mapping & nuktas |
-| `eval/test_gemini_retry.py` | 10 | Gemini rate limit, backoff, and mock fallback |
-| `eval/test_toc_v2.py` | 5 | Multilingual TOC regex, page offset calibration, validation |
-| `eval/test_gemini_hardening.py` | 6 | Startup validation, per-job call cap, DB cache persistence |
-| `python -m eval.run --mode fast` | 3 samples | Golden samples regression harness (Hindi, Newspaper, Single Chapter) |
-
-Run Django backend tests: `python manage.py test`
-Run Document AI unit tests: `python -m unittest discover -s eval -p "test_*.py"`
-Run Golden evaluation harness: `python -m eval.run --mode fast`
-
----
-
-## Demo Users (from `seed_demo_users` + `seed_task8_demo`)
-
-| Username | Role | Password |
-|---|---|---|
-| `superadmin` | Super Admin | `admin123` |
-| `schooladmin1` | School Admin | `admin123` |
-| `teacher1` | Teacher | `admin123` |
-| `student1` | Student | `admin123` |
-| `deo1` | Data Entry Operator | `admin123` |
-| `validator1` | Validator | `admin123` |
-| `dualuser1` | DEO & Validator | `admin123` |
-| `teacher_direct` | Teacher (validation disabled school) | `admin123` |
+| Area | Files | Tests | Command |
+|---|---:|---:|---|
+| `attempts` | 7 | 71 | `python manage.py test attempts` |
+| `content` | 2 | 16 | `python manage.py test content` |
+| `content_ingestion` | 1 | 42 | `python manage.py test content_ingestion` |
+| `core` | 2 | 22 | `python manage.py test core` |
+| `generation` | 3 | 54 | `python manage.py test generation` |
+| `papers` | 5 | 72 | `python manage.py test papers` |
+| `pyq` | 1 | 10 | `python manage.py test pyq` |
+| `schools` | 2 | 17 | `python manage.py test schools` |
+| `users` | 2 | 44 | `python manage.py test users` |
+| **Django Total** | **25** | **348** | `python manage.py test` |
+| `eval` unit tests | 6 | 55 | `python -m unittest discover -s eval -p "test_*.py"` *(46 run in CI)* |
+| Golden harness | 3 active PDFs | — | `python -m eval.run --mode fast` |

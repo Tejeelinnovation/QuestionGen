@@ -1,228 +1,162 @@
 # Design System Reference
-**Question Generation System — UI Redesign**
+**Question Generation System — Frontend UI**
 
-> This is the authoritative reference for all redesign prompts (2-8).
-> All tokens are defined in `frontend/src/index.css` as Tailwind v4 `@theme` variables.
-> Never scatter raw hex values through components - always use the named token classes.
+> Authoritative tokens live in `frontend/src/index.css` as Tailwind v4 `@theme` variables.
+> Prefer named token classes over raw hex values, and see [Known Drift](#known-drift--audit-notes)
+> below for areas where existing code diverges from this specification.
 
 ---
 
-## Design Tokens
+## Design Tokens (`frontend/src/index.css`)
 
 ### Color Palette
 
 | Token Name | Class | Hex | Usage |
 |---|---|---|---|
-| `--color-bg` | `bg-bg` | `#F7F5F1` | Page background - warm off-white |
-| `--color-ink` | `text-ink` | `#111111` | Body text - near-black |
-| `--color-forest` | `bg-forest` / `text-forest` | `#1F4D3A` | Primary accent - deep forest green |
-| `--color-ember` | `bg-ember` / `text-ember` | `#E8632C` | Secondary accent - burnt orange |
-| `--color-lime` | `bg-lime` / `text-lime` | `#D4F547` | Tertiary accent - electric lime (SPARINGLY) |
-| `--color-grape` | `bg-grape` / `text-grape` | `#8B7BC7` | Muted accent - dusty purple (tags/pills ONLY) |
+| `--color-bg` | `bg-bg` | `#F7F5F1` | Page background — warm off-white |
+| `--color-ink` | `text-ink` | `#111111` | Body text — near-black |
+| `--color-forest` | `bg-forest` / `text-forest` | `#1F4D3A` | Primary accent — deep forest green |
+| `--color-ember` | `bg-ember` / `text-ember` | `#E8632C` | Secondary accent — burnt orange |
+| `--color-lime` | `bg-lime` / `text-lime` | `#D4F547` | Tertiary accent — electric lime (sparingly) |
+| `--color-grape` | `bg-grape` / `text-grape` | `#8B7BC7` | Muted accent — dusty purple (tags/pills) |
 | `--color-surface` | `bg-surface` | `#FFFFFF` | Card surfaces |
-| `--color-border` | `border-border` | `#E2DDD7` | Subtle warm borders |
+| `--color-surface-muted` | `bg-surface-muted` | `#F0EDE8` | Subtle muted surface |
+| `--color-border` | `border-border` | `#E2DDD7` | Warm subtle border |
+| `--color-border-strong` | `border-border-strong` | `#C8C2BB` | Emphasized border |
+
+Pill utility variants in `index.css`: `.pill`, `.pill-forest`, `.pill-ember`, `.pill-grape`, `.pill-lime`, `.pill-muted`, `.pill-teal` (`#0F766E`).
 
 ### Typography
 
-| Token | Value | Used for |
-|---|---|---|
-| `--font-heading` | `"Space Grotesk", system-ui, sans-serif` | h1-h6, hero text, card titles |
-| `--font-body` | `"Inter", system-ui, sans-serif` | Body copy, labels, inputs |
-| `--font-mono` | `"JetBrains Mono", monospace` | Code blocks, IDs |
+| Token | Value | Loaded in `index.html`? | Used for |
+|---|---|---|---|
+| `--font-heading` | `"Space Grotesk", system-ui, sans-serif` | Yes (400;500;600;700) | h1–h6, hero text, card titles |
+| `--font-body` | `"Inter", system-ui, sans-serif` | Yes (400;500;600) | Body copy, labels, inputs |
+| `--font-mono` | `"JetBrains Mono", "Fira Code", monospace` | **No** (system monospace fallback) | Code blocks, IDs |
 
-### Border Radius Scale
+### Border Radius, Spacing & Shadows
 
-NOT every element gets the same radius (explicitly banned).
+| Category | Token | Value | Use on |
+|---|---|---|---|
+| Radius | `--radius-sm` | `6px` | Small badges, tooltips |
+| Radius | `--radius-card` | `12px` | Card components |
+| Radius | `--radius-lg` | `16px` | Large panels, modals |
+| Radius | `--radius-pill` | `9999px` | Buttons, filter pills, tags |
+| Spacing | `--spacing-18` / `22` / `26` | `4.5rem` / `5.5rem` / `6.5rem` | Layout spacing extensions |
+| Shadow | `--shadow-card` / `--shadow-float` / `--shadow-none` | CSS tokens | Card, floating surface, flat states |
 
-| Token | Value | Use on |
-|---|---|---|
-| `--radius-sm` | `6px` | Small badges, tooltips |
-| `--radius-card` | `12px` | All card components |
-| `--radius-lg` | `16px` | Large panels, modals |
-| `--radius-pill` | `9999px` | Buttons, filter pills, tags |
-
----
-
-## Reference Image Mapping
-
-Each reference image applies to ONLY its designated area. Do not blend styles.
-
-| Image | File | Apply to |
-|---|---|---|
-| 01 | 01_truus_category_cards.jpg | Dashboard summary cards |
-| 02 | 02_englishconnect_pills.jpg | Filter/config pill buttons |
-| 03 | 03_tennis_program_cards.jpg | Book/Chapter browse cards |
-| 04 | 04_givingli_bento_grid.jpg | Dashboard bento-grid layout |
-| 05 | 05_brandbook_skip.jpg | NOT APPLICABLE - ignore |
-| 06 | 06_digital_library_hero.jpg | Print View hero + empty states |
-| 07 | 07_tbh_app_skip.jpg | NOT APPLICABLE - ignore |
-| 08 | 08_portfolio_typography.jpg | Login page + page headers |
-| 09 | 09_blog_cards.jpg | Papers/Versions list cards |
-| 10 | 10_pulse_fitness_stats.jpg | Dashboard stat highlight sections |
-| 11 | 11_jobstobe_staggered_cards.jpg | Question type/difficulty selectors |
-| 12 | 12_thankyou_confirmation.jpg | Success/confirmation states |
-| 13 | 13_eduflex_hero.jpg | Login/landing hero elements |
+Also included in `index.css`: `.skeleton-shimmer`, `.progress-active-stripe`, hero animation keyframes, and a full `@media print` A4 stylesheet. **Dark mode is not implemented.**
 
 ---
 
-## Breakpoint Architecture
+## Responsive Layout Architecture
 
-### Hook: useBreakpoint()
+### Hook: `useBreakpoint()` (`frontend/src/hooks/useBreakpoint.ts`)
+Returns `'mobile' | 'tablet' | 'desktop'` via `ResizeObserver` on `document.documentElement` + window resize events.
 
-Location: `frontend/src/hooks/useBreakpoint.ts`
-Returns: `'mobile' | 'tablet' | 'desktop'`
-
-| Breakpoint | Width | Layout |
+| Breakpoint | Width | Actual Layout Component |
 |---|---|---|
-| mobile | <= 767px | Bottom nav, full-width single column |
-| tablet | 768-1024px | Collapsible sidebar, 2-column grid |
-| desktop | > 1024px | Persistent sidebar, multi-column bento grid |
+| `mobile` | `<= 767px` | `layouts/mobile/MobileLayout.tsx` — bottom tab bar, single-column flow |
+| `tablet` | `768–1024px` | `layouts/tablet/TabletLayout.tsx` — sticky top bar + slide-out navigation drawer |
+| `desktop` | `> 1024px` | `layouts/desktop/DesktopLayout.tsx` — **sticky top horizontal navbar** (no sidebar) |
 
-Implementation: ResizeObserver on document.documentElement + window resize event.
-
-### Hook: useExamCountdown()
-
-Location: `frontend/src/hooks/useExamCountdown.ts`
-Counts down to the `available_until` deadline of a Delivery. Automatically disables answer inputs and triggers a submit prompt when time expires.
-
-### Hook: useExamProctoring()
-
-Location: `frontend/src/hooks/useExamProctoring.ts`
-Detects tab-switch (Page Visibility API) and window focus-loss events during a live exam sitting. Used exclusively on `TestAttemptPage` and its mobile/tablet counterparts — NOT on any other screen.
-
-### Layout Folder Structure
-
-```
-src/layouts/
-├── AppLayout.tsx
-├── desktop/DesktopLayout.tsx   <- built in Prompt 2
-├── tablet/TabletLayout.tsx     <- built in Prompt 2
-└── mobile/MobileLayout.tsx     <- built in Prompt 2
-```
+`layouts/AppLayout.tsx` selects the active layout shell and wraps lazy-loaded pages (which have responsive counterparts under `src/pages/mobile/` and `src/pages/tablet/`).
 
 ---
 
-## BANNED PATTERNS (never use)
+## Component Inventory (`frontend/src/components/`, 79 files)
 
-1. Purple-to-pink or blue-to-purple gradient backgrounds
-2. Emoji used as icons or decoration
-3. Generic glassmorphism cards (blurred translucent white)
-4. Every element having identical border-radius
-5. Centered-everything layouts with no asymmetry
-6. Icon-in-a-colored-circle badge repeated for every feature
-7. 3D isometric illustration style graphics
-8. Uniform drop-shadows applied equally to every card
+### UI Primitives (`src/components/ui/`, 27 files)
+- **shadcn/ui (`radix-nova` preset)**: `badge`, `button`, `card`, `dialog`, `dropdown-menu`, `input`, `select`, `table`, `tabs`
+- **Layout & Motion**: `animated-card`, `bento-grid`, `pagination`, `skeleton`, `RouteErrorBoundary`, `ConfirmDeleteModal`
+- **Form Controls**: `custom-select` (auto-search when `options.length > 7`, auto-flip upward when `<220px` below, keyboard/touch support, optional badge), `searchable-select`, `searchable-subject-select`, `phone-input`, `ScheduleDateTimePicker`
+- **Academic & Rich Rendering**: `MathText` (KaTeX + `mhchem`, markdown tables, Match-the-Following, fenced blocks, RTL `dir="auto"`), `MathToolbar`, `ChemicalStructure` (SMILES), `CladogramTree` (taxonomy trees), `GeographyMapWork` (maps), `VisualDiagramCard`, `JobDurationTimer`
 
-## REQUIRED PATTERNS (always include)
+### Domain Component Folders
+| Folder | Count | Key Components |
+|---|---:|---|
+| `ai-quota/` | 7 | Super Admin Gemini/Groq usage & cooldown controls |
+| `attempts/` | 8 | Exam sitting, `ConfirmSubmitModal`, grading & result controls |
+| `audit/` | 1 | `SuperAdminAuditLogViewer` |
+| `dashboards/` | 1 | `DemoAccountsCard` |
+| `landing/` | 7 | Login / landing visual components |
+| `notifications/` | 1 | `NotificationBell` (desktop popover, tablet drawer, mobile sheet) |
+| `papers/` | 4 | Printable sheet, question replacement, paper controls |
+| `profile/` | 2 | `EditProfileModal`, `ChangePasswordModal` |
+| `qbm/` | 5 | `DEOSubmissionsView`, `ValidatorQueueView`, `ValidatorReviewModal`, `ValidationHistoryDrawer`, `ValidationStatusBadge` |
+| `schools/` | 6 | `BulkImportModal`, `ClassManagementView`, `CreateSchoolDrawer`, `EditSchoolModal`, policy controls |
+| `teachers/` | 2 | `TeacherClassesSection` and teacher helpers |
+| `users/` | 8 | `CreateUserDrawer`, `UpdateUserModal`, `PermissionManager`, user controls |
 
-1. Asymmetric grid layouts - bento-style, mismatched card sizes (refs 4, 9, 11)
-2. Color as functional blocking - whole card in flat accent color (ref 1)
-3. Typography as design element - big bold headlines doing structural work (refs 8, 6)
-4. Purposeful motion - hover lifts, staggered entrance, smooth transitions
-5. Lucide React outline icons ONLY
-6. Warm background #F7F5F1 on every page
+### Key Hooks (`frontend/src/hooks/`, 16 files)
+- **Layout & Exam**: `useBreakpoint`, `useExamCountdown`, `useExamProctoring`, `useExamNavigationState`, `useOfflineExamSync`, `useStudentResultSections`, `useTeacherGradingNavigation`
+- **Jobs & Progress**: `useAsyncPaperGeneration`, `useAsyncPdfInspection`, `useLiveProgressTiming`, `usePackExportJob`
+- **Domain Controllers**: `useBatchResults`, `usePaperLanguageReport`, `useQBMDashboard`, `useTeacherMyClass`, `useTieredDeliveryController`
 
----
-
-## Component Inventory
-
-### shadcn/ui Components
-button, card, table, input, select, tabs, dialog, badge, dropdown-menu
-All in: `src/components/ui/`
-Icon library: lucide-react (Nova preset)
-
-### Custom Components
-- `src/components/ui/bento-grid.tsx` - BentoGrid + BentoCard (ref image 04)
-- `src/components/ui/animated-card.tsx` - AnimatedCard with stagger entrance (refs 09, 11)
-
-### Utility
-- `src/lib/utils.ts` - cn() helper (clsx + tailwind-merge)
-- `src/lib/motion.ts` - Single source of truth for motion tokens, physics & utilities
-- `src/hooks/useBreakpoint.ts` - Breakpoint detection hook
+### Utilities (`src/lib/` & `src/utils/`)
+- `src/lib/motion.ts` — single source of truth for motion tokens, physics, and stagger utilities
+- `src/lib/utils.ts` — `cn()` helper (`clsx` + `tailwind-merge`)
+- `src/lib/groupDeliveries.ts` — delivery batch grouping
+- `src/utils/latexSanitizer.ts`, `academicText.ts`, `examSections.ts`, `paperSectionUtils.ts`, `versionSectionUtils.ts`, `versionLabelUtils.ts`, `dateUtils.ts`, `errorUtils.ts`, `studentSort.ts`, `userPermissions.ts`
 
 ---
 
 ## Motion & Animation System
 
-All motion across desktop, tablet, and mobile is centralized in `src/lib/motion.ts` and `src/index.css`.
-Components must NEVER scatter hardcoded duration, delay, or easing values.
-
-### Motion Tokens Summary
+Centralized in `frontend/src/lib/motion.ts` and `frontend/src/index.css`:
 
 | Token | Desktop / Tablet | Mobile (Touch) | Purpose |
 |---|---|---|---|
-| **Stagger Delay** | `60ms` per item | `40ms` per item | Sequential list/grid entrance pacing |
-| **Entrance Duration** | `300ms` | `200ms` | Smooth card & section entrance |
-| **Entrance Easing** | `cubic-bezier(0.16, 1, 0.3, 1)` | `ease-out` | Decelerating natural arrival |
-| **Entrance Transform** | `translateY(12px) -> 0` | `translateY(6px) -> 0` | Lighter vertical displacement on mobile |
-| **Hover-Lift Transform** | `-translate-y-1` (-4px) | N/A (Touch) | Standard elevation on mouse hover |
-| **Hover-Lift Shadow** | `hover:shadow-md` | N/A (Touch) | Elevated card depth on hover |
-| **Hover-Lift Timing** | `200ms ease-out` | N/A (Touch) | Snappy, non-sluggish hover response |
-| **Card Touch Press** | `active:scale-[0.99]` | `active:scale-[0.99]` | Tactile compression on touch tap |
-| **Button Touch Press** | `active:scale-95` | `active:scale-95` | Instant tactile feedback on button clicks |
-| **Press Duration** | `100ms ease-out` | `100ms ease-out` | Snappy tap return |
+| Stagger Delay | `60ms` per item | `40ms` per item | Sequential list/grid entrance |
+| Entrance Duration | `300ms` | `200ms` | Card & section entrance (`--duration-enter*`) |
+| Entrance Easing | `cubic-bezier(0.16, 1, 0.3, 1)` | `ease-out` | Decelerating arrival |
+| Entrance Transform | `translateY(12px) → 0` | `translateY(6px) → 0` | Vertical displacement |
+| Hover-Lift | `-translate-y-1`, `hover:shadow-md`, `200ms ease-out` | N/A | Interactive card elevation |
+| Press Feedback | `active:scale-[0.99]` (card) / `active:scale-95` (button), `100ms ease-out` | Same | Tactile press |
 
-### Explicitly Non-Animated Scope
-
-To preserve performance, clarity, and focus, the following elements MUST NOT have entrance or morphing animations:
-1. **Action Buttons**: Buttons must feel crisp and instant. No sluggish transitions or width morphing (`duration-100` active press only).
-2. **Form Inputs**: Focus rings and borders switch with instant feedback (`transition-colors duration-100`). No sliding labels or layout morphs.
-3. **Test Attempt Screen**: Under strict minimal-motion constraints (Prompt 4). Deliberately **no** card entrance animations and **no** hover-lifts during exams to prevent visual fatigue and support cognitive calm.
-
-### Usage in Components
-
-```tsx
-import { getStaggerDelay, MOTION, CARD_MOTION } from '@/lib/motion';
-
-// 1. Staggered list items
-{items.map((item, idx) => (
-  <div
-    key={item.id}
-    style={getStaggerDelay(idx)}
-    className={`animate-card-enter bg-surface border border-border rounded-card p-5 shadow-card ${MOTION.hoverLift.className} ${MOTION.touch.card.className}`}
-  >
-    ...
-  </div>
-))}
-
-// 2. Or using pre-bundled classes:
-<div className={`animate-card-enter ${CARD_MOTION.interactive}`}>
-  ...
-</div>
-```
+**Non-animated scope**: action buttons (press only), form inputs (instant color/ring transition), and `TestAttemptPage` (minimal motion to prevent cognitive fatigue during exams).
 
 ---
 
-## User Management & Profile Patterns
+## Core UX Patterns
 
-### 1. Slide-in Drawer & Update Modal Pattern (`UpdateUserModal`, `CreateUserDrawer`, `CreateSchoolDrawer`)
+### 1. User Management & Permissions (`CreateUserDrawer`, `UpdateUserModal`, `PermissionManager`)
+- Slide-in drawer/sheet on desktop, elevated modal on tablet, full-screen overlay on mobile.
+- Edit actions gated by `canEditUser(currentUser, targetUser)`.
+- `PermissionManager` is visible only to `CREATE_SCHOOL_ADMIN` holders and triggers instant `POST /api/users/{id}/permissions/` / `DELETE /api/users/{id}/permissions/{cap}/` toggles with rollback on error.
 
-- **Anatomy**:
-  - Avoids the banned "centered floating card" cliché. Uses right-anchored slide-in sheet / drawer on Desktop, high-elevation full modal on Tablet, and full-screen overlay sheet on Mobile (`max-w-xl` slide-in panel).
-  - Pre-fills current entity data by retrieving the user/school details via `GET /api/users/{id}/`.
-  - Submits via `PATCH /api/users/{id}/` without sending immutable fields (e.g. username/role).
-  - Scoped Edit Affordance: creator scoping logic is encapsulated in `canEditUser(currentUser, targetUser)`. Edit buttons across all roster cards are conditionally rendered so users cannot attempt out-of-scope modifications.
-  - Super Admin Privilege: Super Admin sees a dedicated "Permissions" tab in `UpdateUserModal` to manage user capabilities dynamically.
+### 2. Notifications & Toasts
+- **Toast System (`src/context/ToastContext.tsx`)**: `useToast()` exposes `showToast`, `success`, `error`, `info`, `warning`, `removeToast` (default `4500ms`, top-center stack).
+- **Notification Center (`src/context/NotificationContext.tsx`, `NotificationBell.tsx`)**: **disabled/hidden for Super Admin**. Polls unread count every `30s` and on window focus, supports `all`/`unread` tabs, mark-read/mark-all-read, and route-based auto-read (`/tier-requests`, `/my-levels`, `/attempts/:id/(grade|result)`, `/deliveries/:id/(attempt|results)`, `/qbm/*`, `/pyq-insights`).
 
-### 2. Permission Management Pattern (`PermissionManager`)
+### 3. Academic & Multilingual Math Rendering (`MathText.tsx`)
+- Powered by **KaTeX + `mhchem`** (`\ce{...}`) — no MathJax in the browser.
+- Supports `$..$`, `$$..$$`, `\(..\)`, `\[..\]`, un-delimited LaTeX repair, markdown pipe tables, 2-column Match-the-Following tables, fenced code blocks (`smiles`/`chemical` → `ChemicalStructure`, `cladogram`/`taxonomy`/`tree` → `CladogramTree`, `mapwork`/`map` → `GeographyMapWork`), inline code, `**bold**`, and `dir="auto"` RTL.
 
-- **Anatomy & Gating**:
-  - Exclusively available to users holding `CREATE_SCHOOL_ADMIN` capability (Super Admin).
-  - Displays all 10 canonical capabilities categorized by domain (`Administration`, `Curriculum`, `Execution`, `Grading`).
-  - Distinguishes baseline default profile permissions (e.g., `grant_teacher_defaults`) from custom granted capabilities via visual badge tags (`Default Profile` vs `Custom Granted`).
-  - Instant toggle switches: Each toggle click immediately issues `POST /api/users/{id}/permissions/` (grant) or `DELETE /api/users/{id}/permissions/{cap}/` (revoke) with optimistic state feedback and error rollback, eliminating redundant "save changes" friction.
+### 4. Profile Page (`/profile`)
+- Single profile entry point across desktop navbar, tablet header/drawer, and mobile bottom tab bar.
+- Displays identity, school branch, creator provenance, read-only capability matrix, password change, and sign-out confirmation.
 
-### 3. Profile Page & Navigation Architecture (`/profile`)
+---
 
-- **Navbar Clutter Removal**:
-  - Replaced inline cluttered username, role badges, and floating sign-out buttons in top/side headers with a single unified Profile entry point:
-    - **Desktop**: Clean interactive avatar pill at top right of persistent navbar (`/profile`).
-    - **Tablet**: Touch-friendly profile avatar pill in top bar and collapsible menu item.
-    - **Mobile**: Dedicated `/profile` navigation icon in bottom tab bar.
-- **Profile Screen Layout**:
-  - Displays user identity (Full Name, Username, Email, School branch, Role label, User ID, Date Joined).
-  - Contextual Provenance: Displays "Created by @creator" when user was provisioned by an admin/teacher.
-  - Read-Only Capability Matrix: Transparently lists all granted capabilities for the user without self-granting affordances.
-  - Primary Session Termination: Houses the official, styled Sign Out button with full modal confirmation.
+## Design Guidelines
 
+**Avoid**: purple/blue decorative gradients, emoji as UI icons, unnecessary glassmorphism on cards, uniform border-radius everywhere, identical heavy drop shadows on every card.
 
+**Prefer**: asymmetric bento layouts, flat functional accent blocking, strong heading typography (`Space Grotesk`), purposeful motion from `src/lib/motion.ts`, `lucide-react` outline icons, and warm `#F7F5F1` canvas background.
+
+---
+
+## Known Drift / Audit Notes
+
+These verified mismatches currently exist in `frontend/src/` and are worth tracking during future cleanup:
+
+1. **shadcn base components**: All 9 base primitives in `src/components/ui/` still reference undefined template vars (`bg-primary`, `bg-muted`, `text-muted-foreground`, `bg-destructive`, `border-ring`, `bg-background`, `text-foreground`); `badge.tsx` uses `rounded-4xl`.
+2. **Custom cards**: `bento-grid.tsx` and `animated-card.tsx` hardcode `rounded-xl`, `bg-white`, `border-ink/10`.
+3. **Raw hex & palette leaks**: 14 files contain raw hex values (incl. `ToastContext.tsx` and `.progress-active-stripe`), and 63 files use default Tailwind palette classes (`gray`/`slate`/`zinc`/`emerald`/`indigo`/`purple`/`blue`/`amber`/`teal`).
+4. **Backdrop blur & gradients**: 53 files use `backdrop-blur` (incl. layouts and `ToastContext.tsx`), and 2 files use gradient classes.
+5. **Icon leak**: `TabletLayout.tsx` renders Unicode `☰` instead of a Lucide icon for the menu button.
+6. **Leftover `dark:` classes**: 18 `dark:` class occurrences remain across 11 files even though dark mode is not implemented.
+7. **Font loading**: `index.html` loads `Space Grotesk` and `Inter` only; `JetBrains Mono` / `Fira Code` are not loaded.
+8. **`PermissionManager` capability coverage**: `src/types/index.ts` defines **16** capabilities, while `PermissionManager.tsx` currently displays **13** across 3 categories (`Administration`, `Curriculum & Papers`, `Examination & Results`), omitting `INGEST_GLOBAL_QUESTIONS`, `VIEW_PYQ_INSIGHTS`, and `MANAGE_PYQ_PAPERS`.
+9. **Legacy dev badge CSS**: `.breakpoint-badge` rules remain in `index.css` despite being retired from the UI.

@@ -1,6 +1,6 @@
 # Evaluation Harness Documentation (`eval/`)
 
-This directory contains the golden testing dataset, metrics documentation, regression checking harness, and evaluation test suite for the Document Ingestion & Extraction pipeline.
+Golden sample dataset, regression checking harness, metrics changelog, and unit test suites for the Document Ingestion & Extraction pipeline.
 
 ---
 
@@ -8,59 +8,54 @@ This directory contains the golden testing dataset, metrics documentation, regre
 
 ```text
 eval/
-├── golden/                     # Golden sample test documents and ground truth
-│   ├── MANIFEST.json           # Sample metadata, SHA256 checksums, and path mappings
-│   ├── newspaper_36p/          # Times of India 36-page broadsheet edition
-│   ├── single_chapter/         # NCERT Class 11 Sociology Chapter 1 (kesy101.pdf)
-│   ├── hindi_gujarati_book/    # NCERT Class 11 Hindi Antara Chapter 1 (khat101.pdf)
-│   ├── clean_textbook/         # Placeholder: Complete textbook with multi-chapter TOC
-│   ├── worksheet/              # Placeholder: Exam paper or worksheet
-│   ├── scanned_book/           # Placeholder: Scanned textbook PDF
-│   ├── handwritten_sheet/      # Placeholder: Handwritten student/teacher notes
-│   └── magazine/               # Placeholder: Periodical magazine
-├── results/                    # Recorded evaluation runs (JSON artifacts)
-├── METRICS.md                  # Comprehensive mathematical definitions of all metrics
-├── run.py                      # Main evaluation pipeline runner and regression guard
-├── test_harness.py             # Unit tests for the evaluation harness itself
-└── thresholds.json             # Regression tolerance configuration
+├── golden/
+│   ├── MANIFEST.json             # Sample metadata, SHA-256 checksums, candidate local paths
+│   ├── newspaper_36p/            # Active: Times of India 36p broadsheet (sample.pdf + expected.json)
+│   ├── single_chapter/           # Active: NCERT Class 11 Sociology Ch. 1 (sample.pdf + expected.json)
+│   ├── hindi_gujarati_book/      # Active: NCERT Class 11 Hindi Antara Ch. 1 (sample.pdf + expected.json)
+│   ├── clean_textbook/           # Placeholder (expected.json + README.md; awaiting PDF)
+│   ├── worksheet/                # Placeholder (expected.json + README.md; awaiting PDF)
+│   ├── scanned_book/             # Placeholder (expected.json + README.md; awaiting PDF)
+│   ├── handwritten_sheet/        # Placeholder (expected.json + README.md; awaiting PDF)
+│   └── magazine/                 # Placeholder (expected.json + README.md; awaiting PDF)
+├── synthetic/
+│   └── synthetic_textbook_with_toc.pdf
+├── generate_synthetic_book.py    # Synthetic textbook PDF generator
+├── METRICS.md                    # Metric definitions, baseline reconciliation & changelog
+├── run.py                        # Evaluation runner & threshold regression guard
+├── thresholds.json               # Regression tolerance configuration
+├── test_harness.py               # 22 tests: classifier, metrics, confusion matrix, guard
+├── test_text_cleaner.py          #  9 tests: drop-caps, line joins, fragments, glued words
+├── test_legacy_font_lines.py     #  7 tests: legacy Indic font mapping & nuktas
+├── test_gemini_hardening.py      #  6 tests: startup checks, call cap, DB cache persistence
+├── test_gemini_retry.py          #  6 tests: rate limits, backoff, fallback handling
+└── test_toc_v2.py                #  5 tests: multilingual TOC regex & offset calibration
 ```
+
+> `eval/results/` is created automatically on non-`--no-save` runs and is not committed when empty.
 
 ---
 
-## 2. Managing Test PDF Binaries
+## 2. Managing Golden Sample PDFs
 
-To keep the git repository lightweight and prevent git history bloat, **PDF binaries are excluded from git** via `.gitignore`.
-
-### How to place sample PDFs locally:
-1. Refer to `eval/golden/MANIFEST.json` for expected sample filenames and SHA-256 checksums.
-2. Place the corresponding PDF file into its folder under `eval/golden/<sample_name>/sample.pdf`.
-3. Alternatively, `eval/run.py` automatically checks local repository candidate directories configured in `MANIFEST.json`.
+Large PDF binaries are ignored by Git. Refer to `eval/golden/MANIFEST.json` for expected filenames, SHA-256 checksums, and candidate local paths. Place each PDF at `eval/golden/<sample_name>/sample.pdf` (currently `newspaper_36p`, `single_chapter`, and `hindi_gujarati_book` have `sample.pdf` present).
 
 ---
 
-## 3. Running Evaluation
+## 3. Running the Evaluation Harness
 
-### Fast Mode (Default)
-Optimized for local development and CI runs. Extracts all document structure, reading order, layout columns, tables, formulas, and section diagram bounding boxes without generating heavy raster pixel crops:
 ```bash
-python eval/run.py --mode fast
-```
+# Fast mode (default): structure/layout/bbox checks without raster diagram pixel rendering
+python -m eval.run --mode fast
 
-### Full Mode
-Executes complete visual rendering and diagram generation:
-```bash
-python eval/run.py --mode full
-```
+# Full mode: enables raster diagram rendering
+python -m eval.run --mode full
 
-### Targeted Sample Run
-Evaluate a single document folder:
-```bash
-python eval/run.py --sample newspaper_36p
-```
+# Single sample
+python -m eval.run --sample newspaper_36p
 
-### Skipping Persistence / Regression Check
-```bash
-python eval/run.py --no-save
+# Skip saving results JSON & regression check
+python -m eval.run --no-save
 ```
 
 ---
@@ -68,20 +63,32 @@ python eval/run.py --no-save
 ## 4. Running Unit Tests
 
 ```bash
-# Evaluation harness unit tests
-python -m unittest eval/test_harness.py
+# All 55 eval unit tests across 6 files
+python -m unittest discover -s eval -p "test_*.py"
 
-# Ingestion backend tests
+# Exact subset executed in CI (.github/workflows/ci_eval.yml — 46 tests)
+python -m unittest eval.test_harness eval.test_legacy_font_lines eval.test_gemini_retry eval.test_toc_v2 eval.test_gemini_hardening
+
+# Django ingestion app tests (42 tests)
 python manage.py test content_ingestion
 ```
 
+> **CI note**: `.github/workflows/ci_eval.yml` runs on `push`/`pull_request` to `staging` and `main` (Python 3.12, `ubuntu-latest`, Tesseract `hin`+`guj`). It currently omits `eval.test_text_cleaner` (9 tests).
+
 ---
 
-## 5. Metrics Summary
+## 5. Regression Thresholds (`eval/thresholds.json`)
 
-See [`eval/METRICS.md`](METRICS.md) for full details:
-- **`doc_type_correct` & `confidence`**: Multi-modal evidence-based document classifier accuracy.
-- **`toc_precision` & `toc_recall`**: Defined on multi-chapter books. Non-TOC documents report `n/a` and `"correct: no TOC produced"` separately.
-- **`garbage_rate`**: Multi-lingual, script-aware unprintable corruption score (Latin, Devanagari, Gujarati).
-- **`<60px` Tiny Images**: Counted from final output `SectionSchema` diagram items only (not raw PDF clipping streams).
-- **`needs_review_rate`**: Proportion of pages requiring teacher verification.
+| Metric | Max Allowed Regression |
+|---|---|
+| `max_doc_type_accuracy_drop` | `0.00` |
+| `max_toc_precision_drop` | `0.05` |
+| `max_toc_recall_drop` | `0.05` |
+| `max_page_range_accuracy_drop` | `0.05` |
+| `max_garbage_rate_increase` | `0.03` |
+| `max_empty_page_count_increase` | `0` |
+| `max_tiny_image_count_increase` | `5` |
+| `max_needs_review_rate_increase` | `0.05` |
+| `max_runtime_increase_pct` | `0.50` |
+
+See [`METRICS.md`](METRICS.md) for mathematical definitions and standardized baselines.
